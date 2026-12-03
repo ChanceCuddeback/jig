@@ -71,3 +71,15 @@ def test_realized_mesh_is_closed_and_matches_voxel_volume(study):
     fine = fw.verify(study, vals, voxel=2.0).responses["mass"]
     mass_mesh = mesh.volume() * study.material.density * 1e-9
     assert mass_mesh == pytest.approx(fine, rel=0.03)
+
+
+def test_plots_render(study, tmp_path):
+    """Smoke test for viz: the example calls these, and an import break here
+    is otherwise only visible as 'skipping plots'."""
+    pytest.importorskip("matplotlib")
+    from formwork import viz
+    res = fw.optimize(build_study(voxel=8.0), rounds=1, maxiter=2, verbose=False)
+    for name, fn in [("cmp", viz.render_comparison), ("stress", viz.plot_stress)]:
+        fn(res.study, res, tmp_path / f"{name}.png", **({"resolution": 3.0} if name == "cmp" else {}))
+    viz.plot_history(res, tmp_path / "hist.png")
+    assert all((tmp_path / f).stat().st_size > 1000 for f in ["cmp.png", "stress.png", "hist.png"])

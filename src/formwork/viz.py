@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection  # noqa: E402
 
-from .backends.mesh import realize  # noqa: E402
+from .backends.mesh import realize_mesh  # noqa: E402
 
 _INK, _MUTED, _ACCENT = "#1f2933", "#7b8794", "#2f6fdd"
 
@@ -36,7 +36,7 @@ def render_comparison(study, result, path, resolution=1.5):
              ("Optimized", result.final, result.values)]
     for i, (title, ev, vals) in enumerate(cases):
         ax = fig.add_subplot(1, 2, i + 1, projection="3d")
-        draw_mesh(ax, realize(study.geometry, vals, study.domain, resolution),
+        draw_mesh(ax, realize_mesh(study.geometry, vals, study.domain, resolution),
                   color=(0.62, 0.70, 0.80) if i == 0 else (0.40, 0.58, 0.86))
         r = ev.responses
         cons = "   ".join(f"{c.response.label} {r[c.response.label]:.3g} (≤{c.limit:.3g})"
