@@ -44,6 +44,13 @@ class Node:
     def to_json(self, **kw) -> str:
         return json.dumps(self.to_dict(), **kw)
 
+    def save(self, path, indent: int | None = None):
+        """Write this node graph as JSON; ``fw.load(path)`` reads it back."""
+        from pathlib import Path
+        path = Path(path)
+        path.write_text(self.to_json(indent=indent))
+        return path
+
     def content_hash(self) -> str:
         """Stable hash of the node graph (useful for caching and provenance)."""
         return hashlib.sha256(self.to_json(sort_keys=True).encode()).hexdigest()[:16]
@@ -77,6 +84,12 @@ def _collect(x, seen):
     elif isinstance(x, (list, tuple)):
         for i in x:
             _collect(i, seen)
+
+
+def load(path):
+    """Read a node graph (shape, Study, Part, ...) written by ``Node.save``."""
+    from pathlib import Path
+    return from_dict(json.loads(Path(path).read_text()))
 
 
 def from_dict(d, _params: dict | None = None):

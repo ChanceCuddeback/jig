@@ -63,6 +63,7 @@ class Evaluation:
     fields: dict = field(default_factory=dict)   # name -> np.ndarray (Ne,)
     discretization: "Discretization | None" = None
     backend: str = ""
+    wrt: str = "params"   # gradients are w.r.t. "params" or per-element "density"
 
     @property
     def rho(self) -> np.ndarray:
@@ -88,6 +89,12 @@ class Analysis(ABC):
         """Analyse the design at ``values`` (missing params keep their
         defaults).  With ``gradients`` every response is differentiated with
         respect to every bounded Param."""
+
+    @abstractmethod
+    def run_density(self, rho: np.ndarray, gradients: bool = True) -> Evaluation:
+        """Analyse an explicit per-element density field (0 = void, 1 = solid),
+        bypassing the geometry.  Gradients are per element, shape (Ne,).
+        This is what topology optimization (``fw.generate``) drives."""
 
     # Shared helpers --------------------------------------------------------
     def _values(self, values: dict | None) -> dict:
@@ -124,7 +131,7 @@ class AnalysisBackend(ABC):
 # ---------------------------------------------------------------------------
 
 @runtime_checkable
-class Part(Protocol):
+class Realized(Protocol):
     """What every realization returns: at least something that writes STL."""
 
     def save_stl(self, path) -> Path: ...
@@ -140,7 +147,7 @@ class RealizationBackend(ABC):
         return True
 
     @abstractmethod
-    def realize(self, shape, values: dict, domain, **options: Any) -> Part:
+    def realize(self, shape, values: dict, domain, **options: Any) -> Realized:
         """Build ``shape`` at ``values`` inside ``domain``."""
 
     def __repr__(self):

@@ -5,7 +5,7 @@ Realization (manufacturable part): "mesh" (built in), "picogk" (extra: picogk)
 """
 
 from . import jax_backend, mesh, numpy_backend, picogk  # noqa: F401  (registers backends)
-from .base import (Analysis, AnalysisBackend, Evaluation, Part, RealizationBackend,
+from .base import (Analysis, AnalysisBackend, Evaluation, Realized, RealizationBackend,
                    available_backends, get_analysis_backend, get_realization_backend,
                    register_analysis, register_realization)
 from .jax_backend import JaxBackend
@@ -14,7 +14,7 @@ from .numpy_backend import NumpyBackend
 from .picogk import PicoGKBackend
 
 
-def realize(shape, values: dict, domain, backend="mesh", **options) -> Part:
+def realize(shape, values: dict, domain, backend="mesh", **options) -> Realized:
     """Build ``shape`` at ``values`` with a realization backend.
 
     ``realize(..., resolution=1.0)`` meshes with marching cubes (default);
@@ -24,7 +24,7 @@ def realize(shape, values: dict, domain, backend="mesh", **options) -> Part:
 
 
 __all__ = [
-    "Analysis", "AnalysisBackend", "Evaluation", "Part", "RealizationBackend",
+    "Analysis", "AnalysisBackend", "Evaluation", "Realized", "RealizationBackend",
     "NumpyBackend", "JaxBackend", "MeshBackend", "PicoGKBackend", "TriMesh",
     "available_backends", "get_analysis_backend", "get_realization_backend",
     "register_analysis", "register_realization", "realize", "realize_mesh", "sample_sdf",

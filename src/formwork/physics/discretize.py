@@ -50,16 +50,61 @@ class Discretization:
         self.free = np.flatnonzero(mask)
 
     # -- regions ---------------------------------------------------------------
-    def region_nodes(self, region: "Region") -> np.ndarray:
+    def _select(self, region: "Region", pts: np.ndarray) -> np.ndarray:
+        """Nodes inside the selector.  Thin selectors (a face) can fall between
+        node layers when the grid does not line up with them; then the
+        nearest layer, within half a voxel, is taken instead."""
+        d = region.selector.evaluate(pts)
+        sel = d <= 1e-6 + 0.01 * self.grid.h
+        if not sel.any():
+            sel = d <= 0.5 * self.grid.h
+            if sel.any():
+                sel &= d <= d[sel].min() + 0.01 * self.grid.h
+        return sel
+
+    def region_nodes(self, region: "Region", allow_mirrored: bool = False) -> np.ndarray:
+        """Grid nodes inside ``region``.  With a symmetry plane, a region that
+        lies wholly on the mirrored side selects nothing here; that is allowed
+        (its mirror image is the analysed one) only if ``allow_mirrored``."""
         key = id(region)
         if key not in self._region_cache:
-            d = region.selector.evaluate(self.nodes)
-            nodes = np.flatnonzero(d <= 1e-6 + 0.01 * self.grid.h)
-            if nodes.size == 0:
-                raise ValueError(f"region {region.name!r} selects no grid nodes; "
+            self._region_cache[key] = np.flatnonzero(self._select(region, self.nodes))
+        nodes = self._region_cache[key]
+        if nodes.size == 0:
+            mirrored = self.symmetry_axis is not None and np.any(
+                self._select(region, self._mirrored_nodes()))
+            if not (mirrored and allow_mirrored):
+                where = " (it lies on the mirrored side of the symmetry plane)" if mirrored else ""
+                raise ValueError(f"region {region.name!r} selects no grid nodes{where}; "
                                  "enlarge its selector or refine the voxel size")
-            self._region_cache[key] = nodes
-        return self._region_cache[key]
+        return nodes
+
+    @property
+    def symmetry_axis(self) -> int | None:
+        sym = self.study.domain.symmetry
+        return AXES[sym] if sym else None
+
+    def _mirrored_nodes(self) -> np.ndarray:
+        a = self.symmetry_axis
+        m = self.nodes.copy()
+        m[:, a] = 2.0 * self.grid.origin[a] - m[:, a]
+        return m
+
+    def region_weights(self, region: "Region") -> tuple[np.ndarray, np.ndarray]:
+        """Nodes of ``region`` in the analysed model and the share of a load
+        spread evenly over the *full* region that each one carries.  Without
+        symmetry the shares are 1/n.  With it, n counts the mirrored nodes
+        too and nodes on the plane carry half, so the analysed half takes
+        exactly its part of the load wherever the region sits."""
+        nodes = self.region_nodes(region, allow_mirrored=True)
+        a = self.symmetry_axis
+        if a is None:
+            return nodes, np.full(nodes.size, 1.0 / nodes.size)
+        on_plane = np.abs(self.nodes[:, a] - self.grid.origin[a]) < 1e-9
+        mirror_sel = self._select(region, self._mirrored_nodes()) & ~on_plane
+        n_full = nodes.size + int(mirror_sel.sum())
+        w = np.where(on_plane[nodes], 0.5, 1.0) / n_full
+        return nodes, w
 
     def mean_displacement_vector(self, region: "Region", direction) -> np.ndarray:
         """``l`` such that ``l @ u`` is the mean displacement of ``region``
@@ -77,18 +122,17 @@ class Discretization:
         fixed = []
         F = np.zeros(self.ndof)
         for s in self.study.supports:
-            nodes = self.region_nodes(s.region)
+            nodes = self.region_nodes(s.region, allow_mirrored=True)
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
-        dom = self.study.domain
-        if dom.symmetry:  # mirror plane: no normal displacement
-            a = AXES[dom.symmetry]
+        if not any(f.size for f in fixed):
+            raise ValueError("no supports: the structure is free to move")
+        a = self.symmetry_axis
+        if a is not None:  # mirror plane: no normal displacement
             plane = np.flatnonzero(np.abs(self.nodes[:, a] - self.grid.origin[a]) < 1e-9)
             fixed.append(3 * plane + a)
         for ld in self.study.loads:
-            nodes = self.region_nodes(ld.region)
+            nodes, w = self.region_weights(ld.region)
             for i in range(3):
-                F[3 * nodes + i] += ld.total[i] / self.sym_factor / len(nodes)
-        if not fixed:
-            raise ValueError("no supports: the structure is free to move")
+                F[3 * nodes + i] += ld.total[i] * w
         return np.unique(np.concatenate(fixed)), F

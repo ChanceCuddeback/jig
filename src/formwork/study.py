@@ -52,6 +52,7 @@ class Study(Node):
     constraints: list = field(default_factory=list)
     settings: Settings = field(default_factory=Settings)
     name: str = "study"
+    monitor: list = field(default_factory=list)   # responses reported, not constrained
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:
@@ -61,7 +62,8 @@ class Study(Node):
         return {p.name: p.value for p in self.geometry.params()}
 
     def responses(self) -> list[Response]:
-        out = [self.objective.response] + [c.response for c in self.constraints]
+        out = ([self.objective.response] + [c.response for c in self.constraints]
+               + list(self.monitor))
         seen, uniq = set(), []
         for r in out:
             if id(r) not in seen:

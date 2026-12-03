@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 import formwork as fw
-from formwork.backends import Part
+from formwork.backends import Realized
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket import build_study  # noqa: E402
@@ -92,7 +92,7 @@ def test_verify_can_cross_check_on_another_backend(study):
 def test_realization_backends_return_parts(study, tmp_path):
     mesh = fw.realize(study.geometry, study.initial_values(), study.domain,
                       backend="mesh", resolution=2.0)
-    assert isinstance(mesh, Part)
+    assert isinstance(mesh, Realized)
     assert mesh.save_stl(tmp_path / "a.stl").stat().st_size > 84
 
 

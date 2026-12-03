@@ -235,3 +235,23 @@ class Shell(Shape):
 
 def union(*shapes: Shape, blend=0.0) -> Union:
     return Union(list(shapes), as_expr(blend))
+
+
+@dataclass(eq=False)
+class SampledField(Shape):
+    """A signed distance sampled on a regular grid (sample ``i`` at
+    ``origin + h * i``), trilinearly interpolated.  Generated designs are
+    stored this way, so they serialize and combine like any other shape.
+    Values are constants: the field has no design parameters.  Outside the
+    grid the nearest sample is used, so intersect with a box to crop."""
+
+    origin: tuple
+    h: float
+    values: object  # np.ndarray (nx, ny, nz); JSON stores nested lists
+
+    def __post_init__(self):
+        self.origin = tuple(float(v) for v in self.origin)
+        self.values = np.asarray(self.values, float)
+
+    def sdf(self, ctx, p):
+        return ctx.ops.interp_grid(self.values, self.origin, self.h, p)

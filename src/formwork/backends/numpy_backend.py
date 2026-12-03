@@ -78,20 +78,33 @@ class NumpyAnalysis(Analysis):
         dphi = ad.stack_grad(phi, len(design))
         return np.clip(rho, 1e-9, 1.0), dphi * drho_dphi[None, :]
 
-    def run(self, values=None, gradients=True) -> Evaluation:
-        vals = self._values(values)
-        design = [p.name for p in self.study.design_params()] if gradients else []
-        self.rho, drho = self.density(vals, design)
-        self.fem.solve(self.rho)
+    def _physics(self, rho, drho, vals, design, wrt) -> Evaluation:
+        """Solve at density ``rho``; chain response sensitivities through
+        ``drho`` (d rho / d theta), or return them per element if None."""
+        self.rho = rho
+        self.fem.solve(rho)
         res, grads, peaks = {}, {}, {}
         for r in self.study.responses():
             v, dv, peak = self.backend._impls[type(r)](self, r)
             res[r.label] = float(v)
-            grads[r.label] = drho @ dv
+            grads[r.label] = dv if drho is None else drho @ dv
             if peak is not None:
                 peaks[r.label] = float(peak)
-        fields = {"rho": self.rho, "von_mises": self.fem.von_mises()}
-        return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy")
+        fields = {"rho": rho, "von_mises": self.fem.von_mises()}
+        return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt)
+
+    def run(self, values=None, gradients=True) -> Evaluation:
+        vals = self._values(values)
+        design = [p.name for p in self.study.design_params()] if gradients else []
+        rho, drho = self.density(vals, design)
+        return self._physics(rho, drho, vals, design, "params")
+
+    def run_density(self, rho, gradients=True) -> Evaluation:
+        rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
+        ev = self._physics(rho, None, {}, [], "density")
+        if not gradients:
+            ev.gradients = {k: np.zeros(0) for k in ev.gradients}
+        return ev
 
 
 # ---------------------------------------------------------------------------

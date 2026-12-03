@@ -38,7 +38,7 @@ def _require():
 
 
 class PicoGKPart:
-    """A realized PicoGK voxel body (``.voxels``) with formwork's Part API."""
+    """A realized PicoGK voxel body (``.voxels``) with formwork's Realized API."""
 
     def __init__(self, voxels):
         self.voxels = voxels

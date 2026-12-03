@@ -41,6 +41,12 @@ class Ops:
     def minimum(self, a, b): raise NotImplementedError
     def clip(self, x, lo, hi): raise NotImplementedError
 
+    def interp_grid(self, values, origin, h, p):
+        """Trilinear interpolation of a parameter-independent 3D grid of
+        ``values`` (sample i at ``origin + h * i``) at points ``p``; clamps
+        outside the grid."""
+        raise NotImplementedError
+
     # -- derived operations: shared by every backend ---------------------------
     def length(self, *comps):
         s = comps[0] * comps[0]
@@ -80,6 +86,13 @@ class NumpyOps(Ops):
     def clip(self, x, lo, hi): return ad.clip(x, lo, hi)
     def length(self, *comps): return ad.length(*comps)
     def smin(self, a, b, k): return ad.smin(a, b, k)
+
+    def interp_grid(self, values, origin, h, p):
+        from scipy.ndimage import map_coordinates
+        coords = np.stack([(np.asarray(ad.lift(p[i]).v) - origin[i]) / h for i in range(3)])
+        shape = coords.shape[1:]
+        out = map_coordinates(np.asarray(values), coords.reshape(3, -1), order=1, mode="nearest")
+        return ad.Dual(out.reshape(shape))
 
 
 NUMPY_OPS = NumpyOps()

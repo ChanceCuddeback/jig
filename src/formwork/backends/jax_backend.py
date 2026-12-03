@@ -39,6 +39,7 @@ from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 try:  # optional dependency
     import jax
     import jax.numpy as jnp
+    import jax.scipy.ndimage  # noqa: F401
     from jax.scipy.sparse.linalg import cg as _jax_cg
 except ImportError:  # pragma: no cover - depends on environment
     jax = jnp = None
@@ -70,6 +71,10 @@ class JaxOps(Ops):
         # splits it at ties).
         inside = (x > lo) & (x < hi)
         return jnp.where(inside, x, jax.lax.stop_gradient(jnp.clip(x, lo, hi)))
+
+    def interp_grid(self, values, origin, h, p):
+        coords = [(p[i] - origin[i]) / h for i in range(3)]
+        return jax.scipy.ndimage.map_coordinates(jnp.asarray(values), coords, order=1, mode="nearest")
 
     def smin(self, a, b, k):
         k = jnp.asarray(k)
@@ -144,10 +149,11 @@ class JaxAnalysis(Analysis):
                              for r in self.responses if isinstance(r, Displacement)}
         self._solve = self._make_solve()
 
-        fwd = self._forward
-        jac = jax.jacrev(fwd, has_aux=True)
-        self._fwd = jax.jit(fwd) if backend.jit else fwd
-        self._jac = jax.jit(jac) if backend.jit else jac
+        wrap = jax.jit if backend.jit else (lambda f: f)
+        self._fwd = wrap(self._forward)
+        self._jac = wrap(jax.jacrev(self._forward, has_aux=True))
+        self._phys = wrap(self._physics)
+        self._phys_jac = wrap(jax.jacrev(self._physics, has_aux=True))
 
     # -- linear solve with a custom VJP ------------------------------------------
     def _make_solve(self) -> Callable:
@@ -215,6 +221,12 @@ class JaxAnalysis(Analysis):
         c = self.centers
         phi = self.study.geometry.sdf(ctx, (c[:, 0], c[:, 1], c[:, 2]))
         rho = jnp.clip(0.5 * (1.0 - jnp.tanh(phi / d.projection_width)), 1e-9, 1.0)
+        return self._physics(rho, scales)
+
+    def _physics(self, rho, scales):
+        """Element densities -> (responses, aux).  Shared by parametric and
+        density (topology) runs."""
+        d = self.discretization
         scale = d.emin + (1.0 - d.emin) * rho ** d.penal
         u = self._solve(scale)
         sig = u[self.edof] @ self.DB.T                                    # (Ne, 6)
@@ -229,26 +241,40 @@ class JaxAnalysis(Analysis):
         return out, (out, jnp.stack(peaks), rho, vm)
 
     # -- Analysis interface ----------------------------------------------------------
-    def run(self, values=None, gradients=True) -> Evaluation:
-        vals = self._values(values)
-        x = jnp.asarray([float(vals[n]) for n in self.param_names])
-        scales = jnp.asarray([getattr(r, "scale", 1.0) for r in self.responses], dtype=jnp.float64)
-        design = [p.name for p in self.study.design_params()] if gradients else []
-        if gradients:
-            J, (out, peaks, rho, vm) = self._jac(x, scales)
-            cols = [self.param_names.index(n) for n in design]
-            J = np.asarray(J)[:, cols]
-        else:
-            out, (_, peaks, rho, vm) = self._fwd(x, scales)
+    def _scales(self):
+        return jnp.asarray([getattr(r, "scale", 1.0) for r in self.responses], dtype=jnp.float64)
+
+    def _evaluation(self, vals, design, out, peaks, rho, vm, J, wrt):
         out, peaks = np.asarray(out), np.asarray(peaks)
         res, grads, pk = {}, {}, {}
         for i, r in enumerate(self.responses):
             res[r.label] = float(out[i])
-            grads[r.label] = J[i] if gradients else np.zeros(0)
+            grads[r.label] = np.asarray(J[i]) if J is not None else np.zeros(0)
             if not np.isnan(peaks[i]):
                 pk[r.label] = float(peaks[i])
         fields = {"rho": np.asarray(rho), "von_mises": np.asarray(vm)}
-        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax")
+        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt)
+
+    def run(self, values=None, gradients=True) -> Evaluation:
+        vals = self._values(values)
+        x = jnp.asarray([float(vals[n]) for n in self.param_names])
+        design = [p.name for p in self.study.design_params()] if gradients else []
+        J = None
+        if gradients:
+            J, (out, peaks, rho, vm) = self._jac(x, self._scales())
+            J = np.asarray(J)[:, [self.param_names.index(n) for n in design]]
+        else:
+            out, (_, peaks, rho, vm) = self._fwd(x, self._scales())
+        return self._evaluation(vals, design, out, peaks, rho, vm, J, "params")
+
+    def run_density(self, rho, gradients=True) -> Evaluation:
+        rho = jnp.asarray(np.clip(np.asarray(rho, float), 1e-9, 1.0))
+        J = None
+        if gradients:
+            J, (out, peaks, rho, vm) = self._phys_jac(rho, self._scales())
+        else:
+            out, (_, peaks, rho, vm) = self._phys(rho, self._scales())
+        return self._evaluation({}, [], out, peaks, rho, vm, J, "density")
 
 
 # ---------------------------------------------------------------------------

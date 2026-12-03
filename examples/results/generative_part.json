@@ -1,0 +1,229 @@
+{
+  "type": "Part",
+  "domain": {
+    "type": "Domain",
+    "lo": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "hi": [
+      120.0,
+      40.0,
+      80.0
+    ],
+    "voxel": 3.3333333333333335,
+    "symmetry": "y"
+  },
+  "material": {
+    "type": "Material",
+    "name": "AlSi10Mg (LPBF, stress relieved)",
+    "E": 70000.0,
+    "nu": 0.33,
+    "density": 2670.0,
+    "yield_strength": 200.0
+  },
+  "interfaces": [
+    {
+      "type": "BoltHole",
+      "name": "bolt_ll",
+      "at": [
+        0.0,
+        8.0,
+        12.0
+      ],
+      "axis": "-x",
+      "size": "M6",
+      "boss": 4.0,
+      "depth": 8.0,
+      "fixed": true,
+      "head_access": true,
+      "diameter": 0.0
+    },
+    {
+      "type": "BoltHole",
+      "name": "bolt_lr",
+      "at": [
+        0.0,
+        32.0,
+        12.0
+      ],
+      "axis": "-x",
+      "size": "M6",
+      "boss": 4.0,
+      "depth": 8.0,
+      "fixed": true,
+      "head_access": true,
+      "diameter": 0.0
+    },
+    {
+      "type": "BoltHole",
+      "name": "bolt_ul",
+      "at": [
+        0.0,
+        8.0,
+        68.0
+      ],
+      "axis": "-x",
+      "size": "M6",
+      "boss": 4.0,
+      "depth": 8.0,
+      "fixed": true,
+      "head_access": true,
+      "diameter": 0.0
+    },
+    {
+      "type": "BoltHole",
+      "name": "bolt_ur",
+      "at": [
+        0.0,
+        32.0,
+        68.0
+      ],
+      "axis": "-x",
+      "size": "M6",
+      "boss": 4.0,
+      "depth": 8.0,
+      "fixed": true,
+      "head_access": true,
+      "diameter": 0.0
+    },
+    {
+      "type": "LoadPad",
+      "name": "load_pad",
+      "at": [
+        114.0,
+        20.0,
+        80.0
+      ],
+      "normal": "+z",
+      "size": [
+        12.0,
+        14.0
+      ],
+      "force": [
+        0.0,
+        0.0,
+        -3000.0
+      ],
+      "thickness": 4.0
+    },
+    {
+      "type": "KeepOut",
+      "name": "cable_run",
+      "shape": {
+        "type": "Cylinder",
+        "center": [
+          {
+            "type": "Const",
+            "value": 60.0
+          },
+          {
+            "type": "Const",
+            "value": 20.0
+          },
+          {
+            "type": "Const",
+            "value": 30.0
+          }
+        ],
+        "radius": {
+          "type": "Const",
+          "value": 10.0
+        },
+        "height": {
+          "type": "Const",
+          "value": 80.0
+        },
+        "axis": "y"
+      }
+    }
+  ],
+  "objective": {
+    "type": "Minimize",
+    "response": {
+      "type": "Compliance",
+      "name": "compliance"
+    }
+  },
+  "constraints": [
+    {
+      "type": "Constraint",
+      "response": {
+        "type": "Mass",
+        "name": "mass"
+      },
+      "sense": "<=",
+      "limit": 0.1
+    }
+  ],
+  "monitor": [
+    {
+      "type": "Displacement",
+      "region": {
+        "type": "Region",
+        "name": "load_pad",
+        "selector": {
+          "type": "Box",
+          "center": [
+            {
+              "type": "Const",
+              "value": 114.0
+            },
+            {
+              "type": "Const",
+              "value": 20.0
+            },
+            {
+              "type": "Const",
+              "value": 80.0
+            }
+          ],
+          "size": [
+            {
+              "type": "Const",
+              "value": 12.0
+            },
+            {
+              "type": "Const",
+              "value": 14.0
+            },
+            {
+              "type": "Const",
+              "value": 1.0
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        }
+      },
+      "direction": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "name": "tip_deflection"
+    },
+    {
+      "type": "MaxVonMises",
+      "P": 8.0,
+      "relax": 0.5,
+      "scale": 1.0,
+      "name": "max_von_mises"
+    }
+  ],
+  "envelope": null,
+  "process": {
+    "type": "Process",
+    "min_feature": 8.333333333333334
+  },
+  "settings": {
+    "type": "Settings",
+    "penal": 3.0,
+    "emin": 1e-06,
+    "projection_width": 0.5
+  },
+  "name": "generative_bracket"
+}
