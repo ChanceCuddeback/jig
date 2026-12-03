@@ -1,0 +1,31 @@
+"""Pluggable backends.  See ``base.py`` for the interfaces.
+
+Analysis (responses + gradients):  "numpy" (built in), "jax" (extra: jax)
+Realization (manufacturable part): "mesh" (built in), "picogk" (extra: picogk)
+"""
+
+from . import jax_backend, mesh, numpy_backend, picogk  # noqa: F401  (registers backends)
+from .base import (Analysis, AnalysisBackend, Evaluation, Part, RealizationBackend,
+                   available_backends, get_analysis_backend, get_realization_backend,
+                   register_analysis, register_realization)
+from .jax_backend import JaxBackend
+from .mesh import MeshBackend, TriMesh, realize_mesh, sample_sdf
+from .numpy_backend import NumpyBackend
+from .picogk import PicoGKBackend
+
+
+def realize(shape, values: dict, domain, backend="mesh", **options) -> Part:
+    """Build ``shape`` at ``values`` with a realization backend.
+
+    ``realize(..., resolution=1.0)`` meshes with marching cubes (default);
+    ``realize(..., backend="picogk", voxel_size=0.2)`` builds PicoGK voxels.
+    """
+    return get_realization_backend(backend).realize(shape, values, domain, **options)
+
+
+__all__ = [
+    "Analysis", "AnalysisBackend", "Evaluation", "Part", "RealizationBackend",
+    "NumpyBackend", "JaxBackend", "MeshBackend", "PicoGKBackend", "TriMesh",
+    "available_backends", "get_analysis_backend", "get_realization_backend",
+    "register_analysis", "register_realization", "realize", "realize_mesh", "sample_sdf",
+]

@@ -1,0 +1,115 @@
+"""Wall-mounted cantilever bracket.
+
+A vertical plate bolts to a wall (x = 0).  A horizontal arm carries a
+downward load at its tip.  A diagonal strut (gusset) runs from the plate to
+the underside of the arm.  The optimizer chooses six dimensions to minimise
+mass, subject to a stress limit and a tip-deflection limit.
+
+Everything below the imports is a *declaration*: there are no modelling
+steps, only a description of the part and what it must do.
+
+Run:  uv run examples/bracket.py                   (full run, a few minutes)
+      uv run examples/bracket.py --quick           (coarse grid, under a minute)
+      uv run examples/bracket.py --backend jax     (same study on the JAX backend)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import formwork as fw
+from formwork import geometry as G
+
+# --- fixed envelope (mm) -----------------------------------------------------
+L, W, H = 120.0, 40.0, 80.0          # arm reach, bracket width, plate height
+LOAD_N = 3_000.0                      # downward tip load
+MATERIAL = fw.materials.ALSI10MG_AM
+SAFETY_FACTOR = 1.5
+
+
+def build_study(voxel: float = 10.0 / 3.0) -> fw.Study:
+    # --- design parameters: value, bounds, meaning ---------------------------
+    # Lower bounds stay >= 1.5 voxels so every feature is resolved by the FE grid.
+    t_plate = fw.Param("plate_thickness", 8.0, (6.0, 16.0), description="wall plate thickness")
+    t_arm = fw.Param("arm_thickness", 12.0, (6.0, 20.0), description="arm depth")
+    w_arm = fw.Param("arm_width", 30.0, (12.0, 40.0), description="arm width")
+    r_strut = fw.Param("strut_radius", 7.0, (4.0, 14.0), description="gusset radius")
+    z_strut = fw.Param("strut_wall_height", 25.0, (10.0, 60.0), description="gusset foot height on plate")
+    x_strut = fw.Param("strut_arm_reach", 80.0, (30.0, 112.0), description="gusset head position on arm")
+
+    # --- geometry --------------------------------------------------------------
+    plate = G.box_between((0, 0, 0), (t_plate, W, H))
+    arm = G.box_between((0, W / 2 - w_arm / 2, H - t_arm), (L, W / 2 + w_arm / 2, H))
+    strut = G.Capsule(a=(t_plate * 0.5, W / 2, z_strut),
+                      b=(x_strut, W / 2, H - t_arm * 0.5),
+                      radius=r_strut)
+    bracket = G.union(plate, arm, strut, blend=4.0)
+
+    # --- where it is held and loaded (regions are shapes, not faces) -------------
+    # Four M6 bolts at y = W/2 +/- 12, z = 12 and 68: clamped pads on the back face.
+    # The plate must carry load from the strut and arm out to these pads.
+    def bolt_pad(name, z):
+        return fw.Region(name, G.box_between((-1, W / 2 + 7, z - 5), (0.5, W / 2 + 17, z + 5)))
+
+    bolts_low, bolts_high = bolt_pad("bolts_low", 12.0), bolt_pad("bolts_high", 68.0)
+    tip = fw.Region("tip", G.box_between((L - 10, W / 2 - 6, H - 0.5), (L + 1, W / 2 + 6, H + 1)))
+
+    deflection = fw.Displacement(region=tip, direction=(0, 0, -1), name="tip_deflection")
+
+    return fw.Study(
+        name="wall_bracket",
+        geometry=bracket,
+        material=MATERIAL,
+        domain=fw.Domain(lo=(0, 0, 0), hi=(L, W, H), voxel=voxel, symmetry="y"),
+        supports=[fw.Fixed(bolts_low), fw.Fixed(bolts_high)],
+        loads=[fw.Force(tip, (0, 0, -LOAD_N))],
+        objective=fw.Minimize(fw.Mass()),
+        constraints=[
+            fw.MaxVonMises() <= MATERIAL.yield_strength / SAFETY_FACTOR,
+            deflection <= 0.6,
+        ],
+    )
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--quick", action="store_true", help="coarse grid, few iterations")
+    ap.add_argument("--out", default="out/bracket")
+    ap.add_argument("--backend", default="numpy", help="analysis backend: numpy | jax | jax-cg")
+    args = ap.parse_args()
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+
+    study = build_study(voxel=4.0 if args.quick else 10.0 / 3.0)
+    (out / "study.json").write_text(study.to_json(indent=2))
+
+    backend = fw.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
+    result = fw.optimize(study, rounds=1 if args.quick else 3,
+                         maxiter=15 if args.quick else 40, verbose=True, backend=backend)
+    print(result.report())
+
+    # Independent check on a finer grid: optimizers exploit discretization error.
+    fine = fw.verify(study, result.values, voxel=2.5 if args.quick else 2.0, backend=backend)
+    print("\nVerification on a finer grid:")
+    print(fine.summary())
+    (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))
+
+    # Realize initial and optimized designs as watertight meshes.
+    for tag, vals in [("initial", study.initial_values()), ("optimized", result.values)]:
+        mesh = fw.realize(study.geometry, vals, study.domain, resolution=1.0)
+        mesh.save_stl(out / f"bracket_{tag}.stl")
+        print(f"{tag}: {mesh.volume():,.0f} mm^3 -> {out / f'bracket_{tag}.stl'}")
+
+    try:
+        from formwork import viz
+        viz.render_comparison(study, result, out / "bracket_comparison.png")
+        viz.plot_history(result, out / "bracket_history.png")
+        viz.plot_stress(study, result, out / "bracket_stress.png")
+    except ImportError as e:  # matplotlib missing
+        print("skipping plots:", e)
+
+
+if __name__ == "__main__":
+    main()

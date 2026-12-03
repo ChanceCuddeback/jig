@@ -1,0 +1,85 @@
+"""Array-operation namespaces that geometry and expressions are written against.
+
+Geometry nodes never call NumPy or JAX directly.  They call ``ctx.ops.<fn>``,
+where ``ctx.ops`` is chosen by the analysis backend:
+
+* ``NumpyOps``: values are ``ad.Dual`` (NumPy + forward-mode gradients).
+* ``JaxOps`` (in ``backends/jax_backend.py``): values are JAX arrays, and
+  JAX's own transformations supply gradients.
+
+Arithmetic (``+ - * / **``) works on both value types directly, so only the
+functions below need an implementation.  Adding a backend means writing one
+more ``Ops`` subclass; no geometry code changes.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from . import ad
+
+
+class Ops:
+    """The contract.  Every method is elementwise and broadcasts like NumPy."""
+
+    name = "abstract"
+
+    def const(self, x):
+        """A parameter-independent value (scalar or array)."""
+        raise NotImplementedError
+
+    def param(self, value, slot: int | None, n_slots: int):
+        """A parameter value.  ``slot`` is its index among the differentiated
+        parameters (None if it is held fixed); backends that differentiate by
+        tracing (JAX) can ignore both."""
+        raise NotImplementedError
+
+    def sqrt(self, x): raise NotImplementedError
+    def abs_(self, x): raise NotImplementedError
+    def tanh(self, x): raise NotImplementedError
+    def maximum(self, a, b): raise NotImplementedError
+    def minimum(self, a, b): raise NotImplementedError
+    def clip(self, x, lo, hi): raise NotImplementedError
+
+    # -- derived operations: shared by every backend ---------------------------
+    def length(self, *comps):
+        s = comps[0] * comps[0]
+        for c in comps[1:]:
+            s = s + c * c
+        return self.sqrt(s + 1e-12)
+
+    def smin(self, a, b, k):
+        """Polynomial smooth minimum (Inigo Quilez).  k is a blend radius;
+        k <= 0 gives the sharp minimum."""
+        raise NotImplementedError
+
+    def smax(self, a, b, k):
+        return -self.smin(-a, -b, k)
+
+
+class NumpyOps(Ops):
+    """Forward-mode dual numbers on NumPy (see ``ad.py``)."""
+
+    name = "numpy"
+
+    def const(self, x):
+        return ad.Dual(x)
+
+    def param(self, value, slot, n_slots):
+        if slot is None:
+            return ad.Dual(value)
+        g = np.zeros(n_slots)
+        g[slot] = 1.0
+        return ad.Dual(value, g)
+
+    def sqrt(self, x): return ad.sqrt(x)
+    def abs_(self, x): return ad.abs_(x)
+    def tanh(self, x): return ad.tanh(x)
+    def maximum(self, a, b): return ad.maximum(a, b)
+    def minimum(self, a, b): return ad.minimum(a, b)
+    def clip(self, x, lo, hi): return ad.clip(x, lo, hi)
+    def length(self, *comps): return ad.length(*comps)
+    def smin(self, a, b, k): return ad.smin(a, b, k)
+
+
+NUMPY_OPS = NumpyOps()

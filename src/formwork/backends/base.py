@@ -1,0 +1,194 @@
+"""Backend interfaces.
+
+formwork separates *what* a design is (the declarative Study) from *how* it is
+computed.  Two kinds of backend plug in underneath:
+
+``AnalysisBackend``
+    Turns a Study into numbers: discretize once (``prepare``), then
+    ``run(values)`` returns every response and its gradient with respect to
+    every design parameter.  Implementations: ``numpy`` (forward-mode dual
+    numbers + hand-written adjoints) and ``jax`` (``jax.jacrev`` through the
+    geometry, density, FEM and responses).
+
+``RealizationBackend``
+    Turns a shape plus parameter values into a manufacturable part (mesh,
+    voxels) at high resolution, with no gradients.  Implementations: ``mesh``
+    (marching cubes, always available) and ``picogk`` (PicoPie).
+
+The optimizer and verification code only see these interfaces, so a study
+runs unchanged on any backend::
+
+    fw.optimize(study, backend="jax")
+    fw.realize(study.geometry, values, study.domain, backend="picogk")
+
+A backend is registered with ``@register_analysis`` / ``@register_realization``
+and looked up by name.  ``is_available()`` lets optional dependencies (JAX,
+PicoPie) stay optional.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
+
+import numpy as np
+
+if TYPE_CHECKING:  # pragma: no cover
+    from ..physics.discretize import Discretization
+    from ..study import Study
+
+
+# ---------------------------------------------------------------------------
+# Analysis
+# ---------------------------------------------------------------------------
+
+@dataclass
+class Evaluation:
+    """Backend-neutral result of analysing one design.
+
+    ``responses`` and ``gradients`` are keyed by response label; gradients are
+    NumPy arrays ordered like ``design``.  ``peaks`` holds the true (non-
+    aggregated) maximum of each stress response, which the optimizer uses to
+    recalibrate smooth aggregates.  ``fields`` holds per-element NumPy arrays
+    (at least ``rho`` and ``von_mises``) for plotting and post-processing.
+    """
+
+    values: dict                       # parameter values used
+    design: list                       # names of differentiated parameters
+    responses: dict                    # label -> float
+    gradients: dict                    # label -> np.ndarray (P,)
+    peaks: dict = field(default_factory=dict)    # label -> float
+    fields: dict = field(default_factory=dict)   # name -> np.ndarray (Ne,)
+    discretization: "Discretization | None" = None
+    backend: str = ""
+
+    @property
+    def rho(self) -> np.ndarray:
+        return self.fields["rho"]
+
+    @property
+    def grid(self):
+        return self.discretization.grid
+
+    def summary(self) -> str:
+        return "\n".join(f"  {k:<28s} {v:12.5g}" for k, v in self.responses.items())
+
+
+class Analysis(ABC):
+    """A Study discretized for one backend.  Create with ``backend.prepare``."""
+
+    backend: "AnalysisBackend"
+    study: "Study"
+    discretization: "Discretization"
+
+    @abstractmethod
+    def run(self, values: dict | None = None, gradients: bool = True) -> Evaluation:
+        """Analyse the design at ``values`` (missing params keep their
+        defaults).  With ``gradients`` every response is differentiated with
+        respect to every bounded Param."""
+
+    # Shared helpers --------------------------------------------------------
+    def _values(self, values: dict | None) -> dict:
+        vals = self.study.initial_values()
+        vals.update(values or {})
+        return vals
+
+
+class AnalysisBackend(ABC):
+    """Factory for ``Analysis`` objects.  Instances hold backend options
+    (solver choice, precision, device); they are cheap to create."""
+
+    name: ClassVar[str] = "abstract"
+
+    @classmethod
+    def is_available(cls) -> bool:
+        """True if the backend's dependencies import."""
+        return True
+
+    @abstractmethod
+    def prepare(self, study: "Study") -> Analysis:
+        """Discretize ``study`` (grid, supports, loads) and return an Analysis."""
+
+    def supports(self, response_type: type) -> bool:
+        """Whether this backend can compute (and differentiate) a response type."""
+        return False
+
+    def __repr__(self):
+        return f"{type(self).__name__}()"
+
+
+# ---------------------------------------------------------------------------
+# Realization
+# ---------------------------------------------------------------------------
+
+@runtime_checkable
+class Part(Protocol):
+    """What every realization returns: at least something that writes STL."""
+
+    def save_stl(self, path) -> Path: ...
+
+
+class RealizationBackend(ABC):
+    """Builds manufacturable geometry from a shape and parameter values."""
+
+    name: ClassVar[str] = "abstract"
+
+    @classmethod
+    def is_available(cls) -> bool:
+        return True
+
+    @abstractmethod
+    def realize(self, shape, values: dict, domain, **options: Any) -> Part:
+        """Build ``shape`` at ``values`` inside ``domain``."""
+
+    def __repr__(self):
+        return f"{type(self).__name__}()"
+
+
+# ---------------------------------------------------------------------------
+# Registry
+# ---------------------------------------------------------------------------
+
+_ANALYSIS: dict[str, type[AnalysisBackend]] = {}
+_REALIZATION: dict[str, type[RealizationBackend]] = {}
+
+
+def register_analysis(cls: type[AnalysisBackend]) -> type[AnalysisBackend]:
+    _ANALYSIS[cls.name] = cls
+    return cls
+
+
+def register_realization(cls: type[RealizationBackend]) -> type[RealizationBackend]:
+    _REALIZATION[cls.name] = cls
+    return cls
+
+
+def _resolve(spec, registry, kind, **options):
+    if isinstance(spec, (AnalysisBackend, RealizationBackend)):
+        if options:
+            raise TypeError("pass options to the backend constructor, not alongside an instance")
+        return spec
+    if spec not in registry:
+        raise KeyError(f"unknown {kind} backend {spec!r}; known: {sorted(registry)}")
+    cls = registry[spec]
+    if not cls.is_available():
+        raise ImportError(f"{kind} backend {spec!r} is not installed "
+                          f"(try: uv sync --extra {spec})")
+    return cls(**options)
+
+
+def get_analysis_backend(spec: "str | AnalysisBackend" = "numpy", **options) -> AnalysisBackend:
+    """Backend instance from a name (``"numpy"``, ``"jax"``) or an instance."""
+    return _resolve(spec, _ANALYSIS, "analysis", **options)
+
+
+def get_realization_backend(spec: "str | RealizationBackend" = "mesh", **options) -> RealizationBackend:
+    return _resolve(spec, _REALIZATION, "realization", **options)
+
+
+def available_backends() -> dict[str, dict[str, bool]]:
+    """``{"analysis": {name: installed}, "realization": {...}}``."""
+    return {"analysis": {n: c.is_available() for n, c in _ANALYSIS.items()},
+            "realization": {n: c.is_available() for n, c in _REALIZATION.items()}}

@@ -1,0 +1,178 @@
+# formwork
+
+Declarative, physics-constrained CAD optimization on implicit geometry.
+
+You describe **what a part is** (a graph of shapes whose dimensions are named
+parameters) and **what it must do** (supports, loads, objective, constraints).
+formwork computes exact gradients of every physical response with respect to
+every dimension, optimizes, checks the result on a finer grid, and exports a
+watertight mesh. The optional PicoGK backend builds a production voxel model.
+
+```python
+t_arm   = fw.Param("arm_thickness", 12.0, bounds=(6, 20))
+r_strut = fw.Param("strut_radius",   7.0, bounds=(4, 14))
+
+bracket = G.union(plate, arm, G.Capsule(a=foot, b=head, radius=r_strut), blend=4.0)
+
+study = fw.Study(
+    geometry=bracket, material=fw.materials.ALSI10MG_AM,
+    domain=fw.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
+    supports=[fw.Fixed(bolts_low), fw.Fixed(bolts_high)],
+    loads=[fw.Force(tip, (0, 0, -3000))],
+    objective=fw.Minimize(fw.Mass()),
+    constraints=[fw.MaxVonMises() <= 133, tip_deflection <= 0.6],
+)
+result = fw.optimize(study, backend="jax")                     # or "numpy"
+fw.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
+```
+
+There are no modelling steps. The model is plain data: `study.to_json()`
+round-trips through `fw.from_dict`, and `content_hash()` identifies a design
+for caching and provenance.
+
+## Install and run
+
+The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
+`.python-version`; uv downloads it if needed.
+
+```bash
+uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pytest, matplotlib)
+uv sync --extra jax                          # + the JAX analysis backend
+uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
+
+uv run examples/bracket.py --quick                   # about 15 s
+uv run examples/bracket.py --quick --backend jax     # same study, JAX backend
+uv run examples/bracket.py                           # 3.3 mm grid, 3 rounds, then a check at 2 mm
+uv run pytest                                        # 23 tests, about 70 s
+```
+
+## Backends
+
+The Study is pure data; backends compute it. Interfaces live in
+`backends/base.py`, and every backend is picked by name or instance:
+
+```python
+fw.available_backends()
+# {'analysis': {'numpy': True, 'jax': True}, 'realization': {'mesh': True, 'picogk': False}}
+
+study.evaluate(values, backend="numpy")                  # responses + gradients
+fw.optimize(study, backend=fw.JaxBackend(solver="cg"))   # options via the instance
+fw.verify(study, result.values, voxel=2.0, backend="numpy")  # cross-check on another backend
+fw.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
+```
+
+| Kind | Name | Gradients | Notes |
+|---|---|---|---|
+| Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. SuperLU on CPU. |
+| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"` (SuperLU via `pure_callback`, CPU, exact) or `solver="cg"` (matrix-free Jacobi CG, pure JAX, GPU-capable). Enables float64. JIT compiles once per study (~1 s). |
+| Realization | `mesh` | n/a | Marching cubes to STL. |
+| Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
+
+The two analysis backends agree to about 1e-10 in values and gradients on
+the bracket (`tests/test_backends.py`). Optimizer paths can still split once
+several variables sit on bounds, because SLSQP amplifies roundoff, but
+they reach the same optimum.
+
+**How one geometry graph serves both:** shape nodes never call NumPy or JAX.
+They call `ctx.ops.sqrt`, `ctx.ops.smin` and so on (`ops.py`), and each
+backend supplies its own `Ops`. Arithmetic works on both value types.
+
+**Adding a response** means one forward function per backend:
+
+```python
+@fw.JaxBackend.implements(MyResponse)
+def _(state, r, scale):            # state: rho, u, vm, analysis
+    return value, None             # JAX derives the gradient
+
+@fw.NumpyBackend.implements(MyResponse)
+def _(an, r):
+    return value, dvalue_drho, None   # here you write the adjoint yourself
+```
+
+**Adding a backend:** subclass `AnalysisBackend` (implement `prepare`
+returning an `Analysis` whose `run` returns an `Evaluation`) or
+`RealizationBackend` (implement `realize` returning anything with
+`save_stl`), then decorate the class with `@register_analysis` or
+`@register_realization`. Grid, supports, loads and region node sets come
+from the shared `physics/discretize.Discretization`.
+
+## How it works
+
+```
+Param / Expr graph ──► SDF graph ──► density on voxel grid ──► hex8 FEM ──► responses
+     (declarative)      (smooth        (smoothed Heaviside)     (SIMP-style     mass, compliance,
+                         booleans)                               stiffness)      displacement, stress
+        ▲                                                                            │
+        └──────────── d(response)/d(param): forward-mode AD x adjoint FEM ◄──────────┘
+```
+
+| Layer | File | Notes |
+|---|---|---|
+| Ops | `ops.py` | The array functions geometry is written against; `NumpyOps` (dual numbers) and `JaxOps`. |
+| Autodiff | `ad.py` | Forward-mode dual numbers on NumPy, used by the `numpy` backend. Cost is O(params x points), which fits CAD. |
+| Parameters | `expr.py` | `Param`, `Const`, and arithmetic. Every node serializes to JSON. Params are shared by name. |
+| Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell. |
+| Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Discretization (grid, BCs, regions) is shared by all backends. |
+| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `MaxVonMises` (P-norm, relaxed, recalibrated). `response <= limit` builds a `Constraint`. |
+| Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
+| Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane. |
+| Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration. `verify()` re-analyses a design on another grid. |
+
+## Bracket result (examples/bracket.py)
+
+AlSi10Mg, 3 kN tip load. Stress limit 133 MPa (yield 200 / 1.5), tip deflection ≤ 0.6 mm.
+
+| | Initial | Optimized (3.3 mm grid) | Check (2 mm grid) |
+|---|---|---|---|
+| Mass | 203 g | 135 g | 135 g |
+| Peak von Mises | 203 MPa (fails) | 132 MPa | **150 MPa** |
+| Tip deflection | 0.94 mm | 0.52 mm | 0.41 mm |
+
+The optimizer turned the bracket into a triangular truss. It moved the strut
+head to the arm tip and the foot down to the lower bolts, then sized
+everything to the stress limit. The gradients behind this are checked against
+finite differences in the tests.
+
+**The check column is the important one.** Refining the grid lowered the
+deflection (coarse grids are too soft, which is safe) but raised peak stress
+by 14% (element-centre sampling under-reads surface stress, which is not
+safe). The peak also sits where the plate meets fully clamped bolt-pad
+nodes. Clamping every node in a pad over-constrains it and inflates local
+stress, so part of that peak is a modelling artifact. Treat the coarse-grid
+stress limit as needing margin until the improvements below are in.
+
+## Accuracy and limits (v0.1)
+
+* The FEM was validated against Timoshenko beam theory: within 4% at 4
+  elements through the depth and 2% at 8 (see `tests/test_fem.py`).
+* Stress uses element centres on a voxel staircase. Use `verify()` at finer
+  resolution, and an independent body-fitted solver (CalculiX, FEniCSx)
+  before you build anything.
+* The solver is SciPy SuperLU on CPU. About 20k DOF solves in roughly 1 s;
+  50k DOF takes about 20 s.
+* Units are a convention (mm, N, MPa, kg/m^3) and are not enforced yet.
+* The PicoGK backend has not been run. PicoPie documents its booleans, mesh
+  and STL calls but not how to build Voxels from an implicit or a mesh.
+  `backends/picogk.py` probes likely entry points and, if none fit, raises
+  an error listing what PicoPie offers.
+
+## Roadmap
+
+1. **Stress fidelity:** sample stress near the surface (SDF-aware
+   recovery), add bolt-pad springs or distributed coupling instead of
+   clamped nodes, and add an automatic verify-then-tighten loop.
+2. **Speed:** a multigrid preconditioner for the JAX `cg` solver (Jacobi
+   CG slows sharply as grids grow), then GPU runs of the JAX backend.
+3. **Manufacturability constraints:** minimum feature size (from the SDF
+   medial axis), overhang angle for LPBF, trapped-powder volume, build
+   envelope.
+4. **More physics:** multiple load cases, steady heat conduction, coupled
+   thermal-mechanical, modal (first frequency).
+5. **Field-driven geometry:** lattices and TPMS whose thickness follows the
+   stress field. PicoGK is strong here.
+6. **Optimizers:** MMA for many variables, CMA-ES or Bayesian optimization
+   for discrete choices, NSGA-II for Pareto fronts.
+7. **Units** via `pint` and a schema for the JSON format, so other tools
+   (or LLMs) can author studies.
+
+License: Apache-2.0, matching PicoGK.

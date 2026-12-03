@@ -1,0 +1,201 @@
+"""Declarative scalar expressions and design parameters.
+
+Everything in a formwork model is a pure data node.  Scalars are ``Expr`` nodes
+(``Param``, ``Const`` or arithmetic on them), so a dimension can be written as
+``plate_t + 2 * fillet`` and remain both serializable and differentiable.
+
+Unit convention (until a units library is wired in): mm, N, MPa, kg/m^3.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass, field, fields
+from typing import Any, ClassVar
+
+import numpy as np
+
+from .ops import NUMPY_OPS, Ops
+
+# ---------------------------------------------------------------------------
+# Node base: registry + JSON round trip
+# ---------------------------------------------------------------------------
+
+_REGISTRY: dict[str, type] = {}
+
+
+class Node:
+    """Base for every declarative node.  Subclasses are dataclasses."""
+
+    kind: ClassVar[str] = "Node"
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        cls.kind = cls.__name__
+        _REGISTRY[cls.__name__] = cls
+
+    def to_dict(self) -> dict:
+        out: dict[str, Any] = {"type": self.kind}
+        for f in fields(self):
+            out[f.name] = _encode(getattr(self, f.name))
+        return out
+
+    def to_json(self, **kw) -> str:
+        return json.dumps(self.to_dict(), **kw)
+
+    def content_hash(self) -> str:
+        """Stable hash of the node graph (useful for caching and provenance)."""
+        return hashlib.sha256(self.to_json(sort_keys=True).encode()).hexdigest()[:16]
+
+    def params(self) -> list["Param"]:
+        """All Params reachable from this node, de-duplicated by name, in order."""
+        seen: dict[str, Param] = {}
+        _collect(self, seen)
+        return list(seen.values())
+
+
+def _encode(x):
+    if isinstance(x, Node):
+        return x.to_dict()
+    if isinstance(x, (list, tuple)):
+        return [_encode(i) for i in x]
+    if isinstance(x, np.ndarray):
+        return x.tolist()
+    return x
+
+
+def _collect(x, seen):
+    if isinstance(x, Param):
+        if x.name in seen and seen[x.name] is not x and seen[x.name].to_dict() != x.to_dict():
+            raise ValueError(f"Two different Params share the name {x.name!r}")
+        seen.setdefault(x.name, x)
+        return
+    if isinstance(x, Node):
+        for f in fields(x):
+            _collect(getattr(x, f.name), seen)
+    elif isinstance(x, (list, tuple)):
+        for i in x:
+            _collect(i, seen)
+
+
+def from_dict(d, _params: dict | None = None):
+    """Rebuild a node graph from ``to_dict`` output.  Params with the same name
+    become the same object, so shared dimensions stay shared."""
+    params = {} if _params is None else _params
+    if isinstance(d, list):
+        return [from_dict(i, params) for i in d]
+    if not isinstance(d, dict) or "type" not in d:
+        return d
+    cls = _REGISTRY[d["type"]]
+    kwargs = {k: from_dict(v, params) for k, v in d.items() if k != "type"}
+    if cls is Param:
+        name = kwargs["name"]
+        if name not in params:
+            kwargs["bounds"] = tuple(kwargs["bounds"]) if kwargs.get("bounds") else None
+            params[name] = Param(**kwargs)
+        return params[name]
+    for f in fields(cls):  # tuples were serialized as lists
+        if isinstance(kwargs.get(f.name), list) and f.name in getattr(cls, "_tuple_fields", ()):
+            kwargs[f.name] = tuple(kwargs[f.name])
+    return cls(**kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Evaluation context
+# ---------------------------------------------------------------------------
+
+@dataclass
+class EvalContext:
+    """Values for every Param plus which ones carry gradients (design variables)."""
+
+    values: dict[str, Any]
+    design: list[str] = field(default_factory=list)  # ordered gradient slots
+    ops: Ops = NUMPY_OPS                              # array namespace (backend)
+
+    @property
+    def P(self) -> int:
+        return len(self.design)
+
+    def param(self, p: "Param"):
+        v = self.values.get(p.name, p.value)
+        slot = self.design.index(p.name) if p.name in self.design else None
+        return self.ops.param(v, slot, self.P)
+
+
+# ---------------------------------------------------------------------------
+# Scalar expressions
+# ---------------------------------------------------------------------------
+
+class Expr(Node):
+    def eval(self, ctx: EvalContext):  # pragma: no cover - abstract
+        raise NotImplementedError
+
+    def __add__(self, o): return BinOp("+", self, as_expr(o))
+    def __radd__(self, o): return BinOp("+", as_expr(o), self)
+    def __sub__(self, o): return BinOp("-", self, as_expr(o))
+    def __rsub__(self, o): return BinOp("-", as_expr(o), self)
+    def __mul__(self, o): return BinOp("*", self, as_expr(o))
+    def __rmul__(self, o): return BinOp("*", as_expr(o), self)
+    def __truediv__(self, o): return BinOp("/", self, as_expr(o))
+    def __rtruediv__(self, o): return BinOp("/", as_expr(o), self)
+    def __neg__(self): return BinOp("*", Const(-1.0), self)
+
+
+@dataclass(eq=False)
+class Param(Expr):
+    """A named model parameter.  With ``bounds`` it can become a design variable."""
+
+    name: str
+    value: float
+    bounds: tuple[float, float] | None = None
+    unit: str = "mm"
+    description: str = ""
+
+    def eval(self, ctx):
+        return ctx.param(self)
+
+    def __repr__(self):
+        b = f", bounds={self.bounds}" if self.bounds else ""
+        return f"Param({self.name}={self.value}{self.unit}{b})"
+
+
+@dataclass(eq=False)
+class Const(Expr):
+    value: float
+
+    def eval(self, ctx):
+        return ctx.ops.const(self.value)
+
+
+@dataclass(eq=False)
+class BinOp(Expr):
+    op: str
+    a: Expr
+    b: Expr
+
+    def eval(self, ctx):
+        a, b = self.a.eval(ctx), self.b.eval(ctx)
+        if self.op == "+":
+            return a + b
+        if self.op == "-":
+            return a - b
+        if self.op == "*":
+            return a * b
+        if self.op == "/":
+            return a / b
+        raise ValueError(f"unknown op {self.op!r}")
+
+
+def as_expr(x) -> Expr:
+    return x if isinstance(x, Expr) else Const(float(x))
+
+
+def evaluate(x, ctx: EvalContext):
+    return as_expr(x).eval(ctx)
+
+
+def value_of(x, values: dict[str, float] | None = None) -> float:
+    """Plain float value of an Expr/number (no gradients)."""
+    ctx = EvalContext(values or {})
+    return float(evaluate(x, ctx).v)

@@ -1,0 +1,29 @@
+[project]
+name = "formwork"
+version = "0.1.0"
+description = "Declarative, physics-constrained CAD optimization on implicit geometry"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-image>=0.21"]
+
+[project.optional-dependencies]
+# Analysis backends beyond the built-in NumPy one.
+jax = ["jax>=0.4.30"]
+# Realization backend on LEAP 71's PicoGK kernel.
+picogk = ["picopie>=0.7"]
+viz = ["matplotlib>=3.7"]
+
+[dependency-groups]
+dev = ["pytest>=8", "matplotlib>=3.7"]
+
+[build-system]
+requires = ["uv_build>=0.8,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv]
+default-groups = ["dev"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["slow: end-to-end optimization runs"]

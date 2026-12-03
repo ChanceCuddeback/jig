@@ -1,0 +1,54 @@
+round 1/3
+  eval   1  mass=0.20331  max_von_mises=202.8  tip_deflection=0.9366
+  eval   2  mass=0.14918  max_von_mises=198.6  tip_deflection=0.7832
+  eval   3  mass=0.11512  max_von_mises=182  tip_deflection=0.7762
+  eval   4  mass=0.12612  max_von_mises=147.3  tip_deflection=0.5878
+  eval   5  mass=0.13186  max_von_mises=149.6  tip_deflection=0.5154
+  eval   6  mass=0.12698  max_von_mises=145.7  tip_deflection=0.5742
+  eval   7  mass=0.13296  max_von_mises=138.8  tip_deflection=0.5272
+  eval   8  mass=0.12935  max_von_mises=142.5  tip_deflection=0.5527
+  eval   9  mass=0.13658  max_von_mises=134.7  tip_deflection=0.5083
+  eval  10  mass=0.13729  max_von_mises=133.7  tip_deflection=0.5022
+  eval  11  mass=0.13751  max_von_mises=133.3  tip_deflection=0.5047
+  eval  12  mass=0.1374  max_von_mises=133.4  tip_deflection=0.511
+  eval  13  mass=0.13741  max_von_mises=133.3  tip_deflection=0.5142
+round 2/3
+  eval  14  mass=0.13741  max_von_mises=126.4  tip_deflection=0.5142
+  eval  15  mass=0.13162  max_von_mises=134.2  tip_deflection=0.5602
+  eval  16  mass=0.13077  max_von_mises=133.7  tip_deflection=0.5518
+  eval  17  mass=0.13021  max_von_mises=135.1  tip_deflection=0.5387
+  eval  18  mass=0.1306  max_von_mises=133.7  tip_deflection=0.5473
+  eval  19  mass=0.13074  max_von_mises=133.5  tip_deflection=0.5431
+  eval  20  mass=0.13083  max_von_mises=133.3  tip_deflection=0.5432
+round 3/3
+  eval  21  mass=0.13083  max_von_mises=138.3  tip_deflection=0.5432
+  eval  22  mass=0.13517  max_von_mises=134  tip_deflection=0.51
+  eval  23  mass=0.13142  max_von_mises=137.6  tip_deflection=0.5384
+  eval  24  mass=0.13531  max_von_mises=133.5  tip_deflection=0.5195
+  eval  25  mass=0.13539  max_von_mises=133.3  tip_deflection=0.5179
+  eval  26  mass=0.1354  max_von_mises=133.3  tip_deflection=0.5176
+Study 'wall_bracket': Optimization terminated successfully (59 s, 26 evaluations)
+
+Design parameters:
+  plate_thickness            8.00 ->     7.21 mm   bounds (6.0, 16.0)
+  arm_width                 30.00 ->    12.00 mm   bounds (12.0, 40.0)
+  arm_thickness             12.00 ->    10.11 mm   bounds (6.0, 20.0)
+  strut_wall_height         25.00 ->    10.00 mm   bounds (10.0, 60.0)
+  strut_arm_reach           80.00 ->   112.00 mm   bounds (30.0, 112.0)
+  strut_radius               7.00 ->     6.30 mm   bounds (4.0, 14.0)
+
+Responses (initial -> optimized):
+  mass                       0.2033 ->     0.1354
+  max_von_mises               202.8 ->      131.7
+  tip_deflection             0.9366 ->     0.5176
+
+Constraints:
+  [OK ] max_von_mises = 131.7 <= 133.333
+  [OK ] tip_deflection = 0.5176 <= 0.6
+
+Verification on a finer grid:
+  mass                              0.13532
+  max_von_mises                       150.4
+  tip_deflection                    0.40549
+initial: 78,625 mm^3 -> out/bracket/bracket_initial.stl
+optimized: 51,802 mm^3 -> out/bracket/bracket_optimized.stl

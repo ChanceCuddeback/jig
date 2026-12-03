@@ -1,0 +1,1382 @@
+{
+  "study": {
+    "type": "Study",
+    "geometry": {
+      "type": "Union",
+      "children": [
+        {
+          "type": "Box",
+          "center": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 0.0
+                },
+                "b": {
+                  "type": "Param",
+                  "name": "plate_thickness",
+                  "value": 8.0,
+                  "bounds": [
+                    6.0,
+                    16.0
+                  ],
+                  "unit": "mm",
+                  "description": "wall plate thickness"
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 0.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 40.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 0.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 80.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          ],
+          "size": [
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Param",
+                "name": "plate_thickness",
+                "value": 8.0,
+                "bounds": [
+                  6.0,
+                  16.0
+                ],
+                "unit": "mm",
+                "description": "wall plate thickness"
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 40.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 80.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.0
+              }
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        },
+        {
+          "type": "Box",
+          "center": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 0.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 120.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 20.0
+                  },
+                  "b": {
+                    "type": "BinOp",
+                    "op": "/",
+                    "a": {
+                      "type": "Param",
+                      "name": "arm_width",
+                      "value": 30.0,
+                      "bounds": [
+                        12.0,
+                        40.0
+                      ],
+                      "unit": "mm",
+                      "description": "arm width"
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 2.0
+                    }
+                  }
+                },
+                "b": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 20.0
+                  },
+                  "b": {
+                    "type": "BinOp",
+                    "op": "/",
+                    "a": {
+                      "type": "Param",
+                      "name": "arm_width",
+                      "value": 30.0,
+                      "bounds": [
+                        12.0,
+                        40.0
+                      ],
+                      "unit": "mm",
+                      "description": "arm width"
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 2.0
+                    }
+                  }
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 80.0
+                  },
+                  "b": {
+                    "type": "Param",
+                    "name": "arm_thickness",
+                    "value": 12.0,
+                    "bounds": [
+                      6.0,
+                      20.0
+                    ],
+                    "unit": "mm",
+                    "description": "arm depth"
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 80.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          ],
+          "size": [
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 120.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 20.0
+                },
+                "b": {
+                  "type": "BinOp",
+                  "op": "/",
+                  "a": {
+                    "type": "Param",
+                    "name": "arm_width",
+                    "value": 30.0,
+                    "bounds": [
+                      12.0,
+                      40.0
+                    ],
+                    "unit": "mm",
+                    "description": "arm width"
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 2.0
+                  }
+                }
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 20.0
+                },
+                "b": {
+                  "type": "BinOp",
+                  "op": "/",
+                  "a": {
+                    "type": "Param",
+                    "name": "arm_width",
+                    "value": 30.0,
+                    "bounds": [
+                      12.0,
+                      40.0
+                    ],
+                    "unit": "mm",
+                    "description": "arm width"
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 2.0
+                  }
+                }
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 80.0
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 80.0
+                },
+                "b": {
+                  "type": "Param",
+                  "name": "arm_thickness",
+                  "value": 12.0,
+                  "bounds": [
+                    6.0,
+                    20.0
+                  ],
+                  "unit": "mm",
+                  "description": "arm depth"
+                }
+              }
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        },
+        {
+          "type": "Capsule",
+          "a": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "Param",
+                "name": "plate_thickness",
+                "value": 8.0,
+                "bounds": [
+                  6.0,
+                  16.0
+                ],
+                "unit": "mm",
+                "description": "wall plate thickness"
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "Const",
+              "value": 20.0
+            },
+            {
+              "type": "Param",
+              "name": "strut_wall_height",
+              "value": 25.0,
+              "bounds": [
+                10.0,
+                60.0
+              ],
+              "unit": "mm",
+              "description": "gusset foot height on plate"
+            }
+          ],
+          "b": [
+            {
+              "type": "Param",
+              "name": "strut_arm_reach",
+              "value": 80.0,
+              "bounds": [
+                30.0,
+                112.0
+              ],
+              "unit": "mm",
+              "description": "gusset head position on arm"
+            },
+            {
+              "type": "Const",
+              "value": 20.0
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 80.0
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "Param",
+                  "name": "arm_thickness",
+                  "value": 12.0,
+                  "bounds": [
+                    6.0,
+                    20.0
+                  ],
+                  "unit": "mm",
+                  "description": "arm depth"
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              }
+            }
+          ],
+          "radius": {
+            "type": "Param",
+            "name": "strut_radius",
+            "value": 7.0,
+            "bounds": [
+              4.0,
+              14.0
+            ],
+            "unit": "mm",
+            "description": "gusset radius"
+          }
+        }
+      ],
+      "blend": {
+        "type": "Const",
+        "value": 4.0
+      }
+    },
+    "material": {
+      "type": "Material",
+      "name": "AlSi10Mg (LPBF, stress relieved)",
+      "E": 70000.0,
+      "nu": 0.33,
+      "density": 2670.0,
+      "yield_strength": 200.0
+    },
+    "domain": {
+      "type": "Domain",
+      "lo": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hi": [
+        120.0,
+        40.0,
+        80.0
+      ],
+      "voxel": 3.3333333333333335,
+      "symmetry": "y"
+    },
+    "supports": [
+      {
+        "type": "Fixed",
+        "region": {
+          "type": "Region",
+          "name": "bolts_low",
+          "selector": {
+            "type": "Box",
+            "center": [
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": -1.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 27.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 37.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 7.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 17.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              }
+            ],
+            "size": [
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 0.5
+                },
+                "b": {
+                  "type": "Const",
+                  "value": -1.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 37.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 27.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 17.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 7.0
+                }
+              }
+            ],
+            "round": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        },
+        "dofs": "xyz"
+      },
+      {
+        "type": "Fixed",
+        "region": {
+          "type": "Region",
+          "name": "bolts_high",
+          "selector": {
+            "type": "Box",
+            "center": [
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": -1.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 27.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 37.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 63.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 73.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              }
+            ],
+            "size": [
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 0.5
+                },
+                "b": {
+                  "type": "Const",
+                  "value": -1.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 37.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 27.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 73.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 63.0
+                }
+              }
+            ],
+            "round": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        },
+        "dofs": "xyz"
+      }
+    ],
+    "loads": [
+      {
+        "type": "Force",
+        "region": {
+          "type": "Region",
+          "name": "tip",
+          "selector": {
+            "type": "Box",
+            "center": [
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 110.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 121.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 14.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 26.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 79.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 81.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              }
+            ],
+            "size": [
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 121.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 110.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 26.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 14.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 81.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 79.5
+                }
+              }
+            ],
+            "round": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        },
+        "total": [
+          0.0,
+          0.0,
+          -3000.0
+        ]
+      }
+    ],
+    "objective": {
+      "type": "Minimize",
+      "response": {
+        "type": "Mass",
+        "name": "mass"
+      }
+    },
+    "constraints": [
+      {
+        "type": "Constraint",
+        "response": {
+          "type": "MaxVonMises",
+          "P": 8.0,
+          "relax": 0.5,
+          "scale": 0.8117608406795352,
+          "name": "max_von_mises"
+        },
+        "sense": "<=",
+        "limit": 133.33333333333334
+      },
+      {
+        "type": "Constraint",
+        "response": {
+          "type": "Displacement",
+          "region": {
+            "type": "Region",
+            "name": "tip",
+            "selector": {
+              "type": "Box",
+              "center": [
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 110.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 121.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 14.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 26.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 79.5
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 81.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                }
+              ],
+              "size": [
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 121.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 110.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 26.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 14.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 81.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 79.5
+                  }
+                }
+              ],
+              "round": {
+                "type": "Const",
+                "value": 0.0
+              }
+            }
+          },
+          "direction": [
+            0.0,
+            0.0,
+            -1.0
+          ],
+          "name": "tip_deflection"
+        },
+        "sense": "<=",
+        "limit": 0.6
+      }
+    ],
+    "settings": {
+      "type": "Settings",
+      "penal": 3.0,
+      "emin": 1e-06,
+      "projection_width": 0.5
+    },
+    "name": "wall_bracket"
+  },
+  "values": {
+    "plate_thickness": 7.211195671453653,
+    "arm_width": 12.0,
+    "arm_thickness": 10.112324890747896,
+    "strut_wall_height": 10.0,
+    "strut_arm_reach": 112.0,
+    "strut_radius": 6.295139886582408
+  },
+  "design": {
+    "plate_thickness": 7.211195671453653,
+    "arm_width": 12.0,
+    "arm_thickness": 10.112324890747896,
+    "strut_wall_height": 10.0,
+    "strut_arm_reach": 112.0,
+    "strut_radius": 6.295139886582408
+  },
+  "initial_responses": {
+    "mass": 0.2033138222067043,
+    "max_von_mises": 202.8424381259981,
+    "tip_deflection": 0.9366455184213369
+  },
+  "final_responses": {
+    "mass": 0.13540454589711776,
+    "max_von_mises": 131.69799479294167,
+    "tip_deflection": 0.5175745701460122
+  },
+  "feasible": true,
+  "message": "Optimization terminated successfully",
+  "history": [
+    {
+      "eval": 0,
+      "x": {
+        "plate_thickness": 8.0,
+        "arm_width": 30.0,
+        "arm_thickness": 12.0,
+        "strut_wall_height": 25.0,
+        "strut_arm_reach": 80.0,
+        "strut_radius": 7.0
+      },
+      "mass": 0.2033138222067043,
+      "max_von_mises": 202.84243812599806,
+      "tip_deflection": 0.9366455184213369
+    },
+    {
+      "eval": 1,
+      "x": {
+        "plate_thickness": 6.0,
+        "arm_width": 20.56245019878795,
+        "arm_thickness": 11.164146303156231,
+        "strut_wall_height": 25.176389659532376,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 5.840242992818998
+      },
+      "mass": 0.14917729678640343,
+      "max_von_mises": 198.5975291818802,
+      "tip_deflection": 0.7832326846618141
+    },
+    {
+      "eval": 2,
+      "x": {
+        "plate_thickness": 6.0,
+        "arm_width": 12.0,
+        "arm_thickness": 9.018080381562799,
+        "strut_wall_height": 16.734343511396652,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 5.620927606502246
+      },
+      "mass": 0.11512296578419182,
+      "max_von_mises": 181.95727828497328,
+      "tip_deflection": 0.7762232938625091
+    },
+    {
+      "eval": 3,
+      "x": {
+        "plate_thickness": 6.735007204135972,
+        "arm_width": 12.000000000000005,
+        "arm_thickness": 9.209068017654243,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 5.968878616776118
+      },
+      "mass": 0.12611707547163553,
+      "max_von_mises": 147.27209028214077,
+      "tip_deflection": 0.587807611390968
+    },
+    {
+      "eval": 4,
+      "x": {
+        "plate_thickness": 6.0,
+        "arm_width": 12.00000000000001,
+        "arm_thickness": 9.76988348625762,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.722443659052981
+      },
+      "mass": 0.13185534619382014,
+      "max_von_mises": 149.60784980772218,
+      "tip_deflection": 0.5153585042483791
+    },
+    {
+      "eval": 5,
+      "x": {
+        "plate_thickness": 6.6359756083807495,
+        "arm_width": 12.000000000000007,
+        "arm_thickness": 9.284629795100074,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.0704106129553335
+      },
+      "mass": 0.12698192853559168,
+      "max_von_mises": 145.67758826953752,
+      "tip_deflection": 0.5741553155110564
+    },
+    {
+      "eval": 6,
+      "x": {
+        "plate_thickness": 6.723340919091455,
+        "arm_width": 12.0,
+        "arm_thickness": 10.647053519823206,
+        "strut_wall_height": 10.000000000000004,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.222555775971978
+      },
+      "mass": 0.13296215546834358,
+      "max_von_mises": 138.77909067186016,
+      "tip_deflection": 0.5271723074646418
+    },
+    {
+      "eval": 7,
+      "x": {
+        "plate_thickness": 6.6717770203372,
+        "arm_width": 12.000000000000004,
+        "arm_thickness": 9.842937121329015,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.1327581467079115
+      },
+      "mass": 0.12934719950327722,
+      "max_von_mises": 142.50851210343185,
+      "tip_deflection": 0.552688297142917
+    },
+    {
+      "eval": 8,
+      "x": {
+        "plate_thickness": 7.24885787514601,
+        "arm_width": 12.0,
+        "arm_thickness": 9.782547828809065,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.436614695471512
+      },
+      "mass": 0.13657913073705233,
+      "max_von_mises": 134.69462030216064,
+      "tip_deflection": 0.5082588723452452
+    },
+    {
+      "eval": 9,
+      "x": {
+        "plate_thickness": 7.272024485995212,
+        "arm_width": 12.511777727721201,
+        "arm_thickness": 9.898826178268083,
+        "strut_wall_height": 10.000000000000005,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.346362396595058
+      },
+      "mass": 0.13729080048115397,
+      "max_von_mises": 133.6826576284214,
+      "tip_deflection": 0.5022496641312633
+    },
+    {
+      "eval": 10,
+      "x": {
+        "plate_thickness": 7.382455880030053,
+        "arm_width": 12.413231377766254,
+        "arm_thickness": 9.89756588836789,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 111.99999999999999,
+        "strut_radius": 6.322254745917111
+      },
+      "mass": 0.1375061602102737,
+      "max_von_mises": 133.33259381608767,
+      "tip_deflection": 0.5046801111379492
+    },
+    {
+      "eval": 11,
+      "x": {
+        "plate_thickness": 7.510433763531232,
+        "arm_width": 12.172527572674568,
+        "arm_thickness": 9.873728490546686,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.294542166678543
+      },
+      "mass": 0.13739601386161726,
+      "max_von_mises": 133.36631341913207,
+      "tip_deflection": 0.5110043628346834
+    },
+    {
+      "eval": 12,
+      "x": {
+        "plate_thickness": 7.5807222283816085,
+        "arm_width": 12.049080398076619,
+        "arm_thickness": 9.878962417691845,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.2784501477194885
+      },
+      "mass": 0.1374068990698582,
+      "max_von_mises": 133.3405021344545,
+      "tip_deflection": 0.5141901168654417
+    },
+    {
+      "eval": 13,
+      "x": {
+        "plate_thickness": 7.5807222283816085,
+        "arm_width": 12.049080398076619,
+        "arm_thickness": 9.878962417691845,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.2784501477194885
+      },
+      "mass": 0.1374068990698582,
+      "max_von_mises": 126.40426548900366,
+      "tip_deflection": 0.5141901168654417
+    },
+    {
+      "eval": 14,
+      "x": {
+        "plate_thickness": 7.366251259552764,
+        "arm_width": 12.000000000000002,
+        "arm_thickness": 9.783466063773151,
+        "strut_wall_height": 10.000000000000005,
+        "strut_arm_reach": 111.99999999999999,
+        "strut_radius": 5.9576994189221875
+      },
+      "mass": 0.13161833252227437,
+      "max_von_mises": 134.230578299559,
+      "tip_deflection": 0.560162004592408
+    },
+    {
+      "eval": 15,
+      "x": {
+        "plate_thickness": 7.028077325282485,
+        "arm_width": 12.0,
+        "arm_thickness": 9.687248929930718,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.099289732098802
+      },
+      "mass": 0.1307718814227119,
+      "max_von_mises": 133.72396595063995,
+      "tip_deflection": 0.5517895245869675
+    },
+    {
+      "eval": 16,
+      "x": {
+        "plate_thickness": 6.481161400629268,
+        "arm_width": 12.233259987339958,
+        "arm_thickness": 10.09298963648341,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.204621084472455
+      },
+      "mass": 0.13020553771719295,
+      "max_von_mises": 135.05276689604233,
+      "tip_deflection": 0.538671780818436
+    },
+    {
+      "eval": 17,
+      "x": {
+        "plate_thickness": 6.867583184865643,
+        "arm_width": 12.068450852268578,
+        "arm_thickness": 9.806314773499977,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.130199537602952
+      },
+      "mass": 0.13060490997377705,
+      "max_von_mises": 133.69278855902525,
+      "tip_deflection": 0.5473355287276538
+    },
+    {
+      "eval": 18,
+      "x": {
+        "plate_thickness": 6.790532757975565,
+        "arm_width": 12.0,
+        "arm_thickness": 9.753441124555707,
+        "strut_wall_height": 10.000000000000012,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.2063740353895005
+      },
+      "mass": 0.13073529220741517,
+      "max_von_mises": 133.45108539011986,
+      "tip_deflection": 0.5431012757506031
+    },
+    {
+      "eval": 19,
+      "x": {
+        "plate_thickness": 6.815972093517296,
+        "arm_width": 12.0,
+        "arm_thickness": 9.797220710392827,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.192557525925769
+      },
+      "mass": 0.1308290412046185,
+      "max_von_mises": 133.33940421699242,
+      "tip_deflection": 0.5432390989277799
+    },
+    {
+      "eval": 20,
+      "x": {
+        "plate_thickness": 6.815972093517296,
+        "arm_width": 12.0,
+        "arm_thickness": 9.797220710392827,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.192557525925769
+      },
+      "mass": 0.1308290412046185,
+      "max_von_mises": 138.27646066659162,
+      "tip_deflection": 0.5432390989277799
+    },
+    {
+      "eval": 21,
+      "x": {
+        "plate_thickness": 6.943035393118307,
+        "arm_width": 12.0,
+        "arm_thickness": 9.911695215370521,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 111.99999999999999,
+        "strut_radius": 6.458634236048921
+      },
+      "mass": 0.13516589482280508,
+      "max_von_mises": 134.03552802798785,
+      "tip_deflection": 0.5100283666737471
+    },
+    {
+      "eval": 22,
+      "x": {
+        "plate_thickness": 6.833420228760474,
+        "arm_width": 12.0,
+        "arm_thickness": 9.812940171881852,
+        "strut_wall_height": 10.000000000000002,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.229094767110805
+      },
+      "mass": 0.13141763651050536,
+      "max_von_mises": 137.61293237240787,
+      "tip_deflection": 0.5383809773543733
+    },
+    {
+      "eval": 23,
+      "x": {
+        "plate_thickness": 7.231377521246545,
+        "arm_width": 12.000000000000009,
+        "arm_thickness": 10.159420858096915,
+        "strut_wall_height": 10.000000000000005,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.265642012381722
+      },
+      "mass": 0.1353059686675179,
+      "max_von_mises": 133.45257625583156,
+      "tip_deflection": 0.5195164380716825
+    },
+    {
+      "eval": 24,
+      "x": {
+        "plate_thickness": 7.218485919370584,
+        "arm_width": 12.000000000000007,
+        "arm_thickness": 10.101648613631463,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 111.99999999999999,
+        "strut_radius": 6.292518238047321
+      },
+      "mass": 0.13539430533736133,
+      "max_von_mises": 133.34445611684907,
+      "tip_deflection": 0.5178860710768427
+    },
+    {
+      "eval": 25,
+      "x": {
+        "plate_thickness": 7.211195671453653,
+        "arm_width": 12.0,
+        "arm_thickness": 10.112324890747896,
+        "strut_wall_height": 10.0,
+        "strut_arm_reach": 112.0,
+        "strut_radius": 6.295139886582408
+      },
+      "mass": 0.13540454589711776,
+      "max_von_mises": 133.33342965095704,
+      "tip_deflection": 0.5175745701460122
+    }
+  ],
+  "seconds": 59.16726207733154
+}

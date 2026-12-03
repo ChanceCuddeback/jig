@@ -1,0 +1,985 @@
+{
+  "type": "Study",
+  "geometry": {
+    "type": "Union",
+    "children": [
+      {
+        "type": "Box",
+        "center": [
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "Const",
+                "value": 0.0
+              },
+              "b": {
+                "type": "Param",
+                "name": "plate_thickness",
+                "value": 8.0,
+                "bounds": [
+                  6.0,
+                  16.0
+                ],
+                "unit": "mm",
+                "description": "wall plate thickness"
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "Const",
+                "value": 0.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 40.0
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "Const",
+                "value": 0.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 80.0
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          }
+        ],
+        "size": [
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Param",
+              "name": "plate_thickness",
+              "value": 8.0,
+              "bounds": [
+                6.0,
+                16.0
+              ],
+              "unit": "mm",
+              "description": "wall plate thickness"
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.0
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Const",
+              "value": 40.0
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.0
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Const",
+              "value": 80.0
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        ],
+        "round": {
+          "type": "Const",
+          "value": 0.0
+        }
+      },
+      {
+        "type": "Box",
+        "center": [
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "Const",
+                "value": 0.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 120.0
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 20.0
+                },
+                "b": {
+                  "type": "BinOp",
+                  "op": "/",
+                  "a": {
+                    "type": "Param",
+                    "name": "arm_width",
+                    "value": 30.0,
+                    "bounds": [
+                      12.0,
+                      40.0
+                    ],
+                    "unit": "mm",
+                    "description": "arm width"
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 2.0
+                  }
+                }
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 20.0
+                },
+                "b": {
+                  "type": "BinOp",
+                  "op": "/",
+                  "a": {
+                    "type": "Param",
+                    "name": "arm_width",
+                    "value": 30.0,
+                    "bounds": [
+                      12.0,
+                      40.0
+                    ],
+                    "unit": "mm",
+                    "description": "arm width"
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 2.0
+                  }
+                }
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 80.0
+                },
+                "b": {
+                  "type": "Param",
+                  "name": "arm_thickness",
+                  "value": 12.0,
+                  "bounds": [
+                    6.0,
+                    20.0
+                  ],
+                  "unit": "mm",
+                  "description": "arm depth"
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 80.0
+              }
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          }
+        ],
+        "size": [
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Const",
+              "value": 120.0
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.0
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "BinOp",
+              "op": "+",
+              "a": {
+                "type": "Const",
+                "value": 20.0
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "/",
+                "a": {
+                  "type": "Param",
+                  "name": "arm_width",
+                  "value": 30.0,
+                  "bounds": [
+                    12.0,
+                    40.0
+                  ],
+                  "unit": "mm",
+                  "description": "arm width"
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 2.0
+                }
+              }
+            },
+            "b": {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 20.0
+              },
+              "b": {
+                "type": "BinOp",
+                "op": "/",
+                "a": {
+                  "type": "Param",
+                  "name": "arm_width",
+                  "value": 30.0,
+                  "bounds": [
+                    12.0,
+                    40.0
+                  ],
+                  "unit": "mm",
+                  "description": "arm width"
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 2.0
+                }
+              }
+            }
+          },
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Const",
+              "value": 80.0
+            },
+            "b": {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 80.0
+              },
+              "b": {
+                "type": "Param",
+                "name": "arm_thickness",
+                "value": 12.0,
+                "bounds": [
+                  6.0,
+                  20.0
+                ],
+                "unit": "mm",
+                "description": "arm depth"
+              }
+            }
+          }
+        ],
+        "round": {
+          "type": "Const",
+          "value": 0.0
+        }
+      },
+      {
+        "type": "Capsule",
+        "a": [
+          {
+            "type": "BinOp",
+            "op": "*",
+            "a": {
+              "type": "Param",
+              "name": "plate_thickness",
+              "value": 8.0,
+              "bounds": [
+                6.0,
+                16.0
+              ],
+              "unit": "mm",
+              "description": "wall plate thickness"
+            },
+            "b": {
+              "type": "Const",
+              "value": 0.5
+            }
+          },
+          {
+            "type": "Const",
+            "value": 20.0
+          },
+          {
+            "type": "Param",
+            "name": "strut_wall_height",
+            "value": 25.0,
+            "bounds": [
+              10.0,
+              60.0
+            ],
+            "unit": "mm",
+            "description": "gusset foot height on plate"
+          }
+        ],
+        "b": [
+          {
+            "type": "Param",
+            "name": "strut_arm_reach",
+            "value": 80.0,
+            "bounds": [
+              30.0,
+              112.0
+            ],
+            "unit": "mm",
+            "description": "gusset head position on arm"
+          },
+          {
+            "type": "Const",
+            "value": 20.0
+          },
+          {
+            "type": "BinOp",
+            "op": "-",
+            "a": {
+              "type": "Const",
+              "value": 80.0
+            },
+            "b": {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "Param",
+                "name": "arm_thickness",
+                "value": 12.0,
+                "bounds": [
+                  6.0,
+                  20.0
+                ],
+                "unit": "mm",
+                "description": "arm depth"
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          }
+        ],
+        "radius": {
+          "type": "Param",
+          "name": "strut_radius",
+          "value": 7.0,
+          "bounds": [
+            4.0,
+            14.0
+          ],
+          "unit": "mm",
+          "description": "gusset radius"
+        }
+      }
+    ],
+    "blend": {
+      "type": "Const",
+      "value": 4.0
+    }
+  },
+  "material": {
+    "type": "Material",
+    "name": "AlSi10Mg (LPBF, stress relieved)",
+    "E": 70000.0,
+    "nu": 0.33,
+    "density": 2670.0,
+    "yield_strength": 200.0
+  },
+  "domain": {
+    "type": "Domain",
+    "lo": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "hi": [
+      120.0,
+      40.0,
+      80.0
+    ],
+    "voxel": 3.3333333333333335,
+    "symmetry": "y"
+  },
+  "supports": [
+    {
+      "type": "Fixed",
+      "region": {
+        "type": "Region",
+        "name": "bolts_low",
+        "selector": {
+          "type": "Box",
+          "center": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": -1.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 27.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 37.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 7.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 17.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          ],
+          "size": [
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 0.5
+              },
+              "b": {
+                "type": "Const",
+                "value": -1.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 37.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 27.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 17.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 7.0
+              }
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        }
+      },
+      "dofs": "xyz"
+    },
+    {
+      "type": "Fixed",
+      "region": {
+        "type": "Region",
+        "name": "bolts_high",
+        "selector": {
+          "type": "Box",
+          "center": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": -1.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 27.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 37.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 63.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 73.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          ],
+          "size": [
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 0.5
+              },
+              "b": {
+                "type": "Const",
+                "value": -1.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 37.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 27.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 73.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 63.0
+              }
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        }
+      },
+      "dofs": "xyz"
+    }
+  ],
+  "loads": [
+    {
+      "type": "Force",
+      "region": {
+        "type": "Region",
+        "name": "tip",
+        "selector": {
+          "type": "Box",
+          "center": [
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 110.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 121.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 14.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 26.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "*",
+              "a": {
+                "type": "BinOp",
+                "op": "+",
+                "a": {
+                  "type": "Const",
+                  "value": 79.5
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 81.0
+                }
+              },
+              "b": {
+                "type": "Const",
+                "value": 0.5
+              }
+            }
+          ],
+          "size": [
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 121.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 110.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 26.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 14.0
+              }
+            },
+            {
+              "type": "BinOp",
+              "op": "-",
+              "a": {
+                "type": "Const",
+                "value": 81.0
+              },
+              "b": {
+                "type": "Const",
+                "value": 79.5
+              }
+            }
+          ],
+          "round": {
+            "type": "Const",
+            "value": 0.0
+          }
+        }
+      },
+      "total": [
+        0.0,
+        0.0,
+        -3000.0
+      ]
+    }
+  ],
+  "objective": {
+    "type": "Minimize",
+    "response": {
+      "type": "Mass",
+      "name": "mass"
+    }
+  },
+  "constraints": [
+    {
+      "type": "Constraint",
+      "response": {
+        "type": "MaxVonMises",
+        "P": 8.0,
+        "relax": 0.5,
+        "scale": 1.0,
+        "name": "max_von_mises"
+      },
+      "sense": "<=",
+      "limit": 133.33333333333334
+    },
+    {
+      "type": "Constraint",
+      "response": {
+        "type": "Displacement",
+        "region": {
+          "type": "Region",
+          "name": "tip",
+          "selector": {
+            "type": "Box",
+            "center": [
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 110.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 121.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 14.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 26.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "*",
+                "a": {
+                  "type": "BinOp",
+                  "op": "+",
+                  "a": {
+                    "type": "Const",
+                    "value": 79.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 81.0
+                  }
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 0.5
+                }
+              }
+            ],
+            "size": [
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 121.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 110.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 26.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 14.0
+                }
+              },
+              {
+                "type": "BinOp",
+                "op": "-",
+                "a": {
+                  "type": "Const",
+                  "value": 81.0
+                },
+                "b": {
+                  "type": "Const",
+                  "value": 79.5
+                }
+              }
+            ],
+            "round": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        },
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "name": "tip_deflection"
+      },
+      "sense": "<=",
+      "limit": 0.6
+    }
+  ],
+  "settings": {
+    "type": "Settings",
+    "penal": 3.0,
+    "emin": 1e-06,
+    "projection_width": 0.5
+  },
+  "name": "wall_bracket"
+}
