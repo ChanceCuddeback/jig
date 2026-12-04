@@ -66,18 +66,25 @@ def test_jax_without_gradients_matches(study, reference):
 
 @needs_jax
 def test_jax_reads_stress_scale_at_run_time(study):
-    """calibrate_stress mutates MaxVonMises.scale; a jitted analysis must not
-    have baked the old value in."""
+    """calibrate_stress changes Analysis.stress_scales; a jitted analysis must
+    not have baked the old value in."""
     an = study.analysis("jax")
-    r = next(r for r in study.responses() if isinstance(r, fw.MaxVonMises))
-    old = r.scale
-    try:
-        a = an.run(gradients=False).responses[r.label]
-        r.scale = 2.0 * old
-        b = an.run(gradients=False).responses[r.label]
-    finally:
-        r.scale = old
+    label = next(r.label for r in study.responses() if isinstance(r, fw.MaxVonMises))
+    a = an.run(gradients=False).responses[label]
+    an.stress_scales[label] *= 2.0
+    b = an.run(gradients=False).responses[label]
     assert b == pytest.approx(2.0 * a, rel=1e-12)
+
+
+def test_optimizing_does_not_change_the_study(study):
+    """Stress calibration is solver state on the Analysis: the declarative
+    Study (and so its content hash) is the same after a run."""
+    before = study.content_hash()
+    an = study.analysis("numpy")
+    from formwork.optimize import calibrate_stress
+    calibrate_stress(an, an.run(gradients=False))
+    assert study.content_hash() == before
+    assert any(v != 1.0 for v in an.stress_scales.values())
 
 
 @needs_jax

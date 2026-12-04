@@ -23,7 +23,9 @@ if TYPE_CHECKING:  # pragma: no cover
 @dataclass(eq=False)
 class Domain(Node):
     """Analysis box and voxel size.  With ``symmetry='y'`` only the upper half
-    (y >= centre) is analysed and the geometry must be mirror-symmetric."""
+    (y >= centre) is analysed.  The Study still describes the whole part:
+    geometry, supports and loads must be mirror-symmetric, and analysis
+    refuses loads or supports that are not."""
 
     lo: tuple
     hi: tuple
@@ -36,9 +38,24 @@ class Domain(Node):
 
 @dataclass(eq=False)
 class Settings(Node):
-    penal: float = 3.0           # SIMP exponent
-    emin: float = 1e-6           # void stiffness ratio
-    projection_width: float = 0.5  # Heaviside half-width, in voxels
+    """Analysis model settings.
+
+    An explicit shape (``Analysis.run``: parametric studies, ``verify``, the
+    shape check in ``generate``) is analysed with the **finite cell** model:
+    each voxel is split into ``cells**3`` sub-cells, and each sub-cell is
+    stiff where it is inside the shape.  ``cells=3`` reads deflection and
+    peak surface stress within about 5% with eight voxels through a member
+    (``tests/test_validation.py``).
+
+    ``penal`` is the SIMP exponent of the **density** model that topology
+    optimization (``Analysis.run_density``) uses.  It does not apply to
+    explicit shapes: penalizing a shape's cut cells would make it too soft.
+    """
+
+    penal: float = 3.0             # SIMP exponent (density model only)
+    emin: float = 1e-6             # void stiffness ratio
+    projection_width: float = 1.0  # inside/outside ramp half-width, in sub-cells
+    cells: int = 3                 # finite-cell sub-cells per voxel edge
 
 
 @dataclass(eq=False)
@@ -64,11 +81,16 @@ class Study(Node):
     def responses(self) -> list[Response]:
         out = ([self.objective.response] + [c.response for c in self.constraints]
                + list(self.monitor))
-        seen, uniq = set(), []
+        seen, uniq, labels = set(), [], {}
         for r in out:
-            if id(r) not in seen:
-                seen.add(id(r))
-                uniq.append(r)
+            if id(r) in seen:
+                continue
+            seen.add(id(r))
+            if r.label in labels:
+                raise ValueError(f"two different responses are both labelled {r.label!r}; results "
+                                 "are keyed by label, so give them distinct names (name=...)")
+            labels[r.label] = r
+            uniq.append(r)
         return uniq
 
     # -- evaluation --------------------------------------------------------------

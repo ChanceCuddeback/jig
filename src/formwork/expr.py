@@ -101,7 +101,8 @@ def from_dict(d, _params: dict | None = None):
     if not isinstance(d, dict) or "type" not in d:
         return d
     cls = _REGISTRY[d["type"]]
-    kwargs = {k: from_dict(v, params) for k, v in d.items() if k != "type"}
+    skip = {"type", *getattr(cls, "_legacy_fields", ())}
+    kwargs = {k: from_dict(v, params) for k, v in d.items() if k not in skip}
     if cls is Param:
         name = kwargs["name"]
         if name not in params:

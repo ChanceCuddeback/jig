@@ -19,8 +19,14 @@ def study():
 
 
 def test_every_response_gradient_matches_finite_differences(study):
+    """At a generic design.  At round-number values the geometry lines up
+    with the grid, and some sub-cell points sit exactly on a medial surface
+    of the SDF (equidistant from two faces), where the SDF itself has a kink:
+    the gradient there is a valid one-sided derivative, a central difference
+    averages the two sides, and they differ by up to about 1%."""
     an = study.analysis()
-    ev = an.run()
+    vals = {p.name: p.value + 0.0137 * (p.bounds[1] - p.bounds[0]) for p in study.design_params()}
+    ev = an.run(vals)
     for i, p in enumerate(study.design_params()):
         h = 1e-4 * (p.bounds[1] - p.bounds[0])
         vp, vm = dict(ev.values), dict(ev.values)

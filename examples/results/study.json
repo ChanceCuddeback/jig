@@ -473,7 +473,7 @@
       40.0,
       80.0
     ],
-    "voxel": 3.3333333333333335,
+    "voxel": 2.5,
     "symmetry": "y"
   },
   "supports": [
@@ -483,108 +483,224 @@
         "type": "Region",
         "name": "bolts_low",
         "selector": {
-          "type": "Box",
-          "center": [
+          "type": "Union",
+          "children": [
             {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": -1.0
+              "type": "Box",
+              "center": [
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": -1.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 0.5
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 0.5
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 27.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 37.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 7.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 17.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 }
-              },
-              "b": {
+              ],
+              "size": [
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 0.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": -1.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 37.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 27.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 17.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 7.0
+                  }
+                }
+              ],
+              "round": {
                 "type": "Const",
-                "value": 0.5
+                "value": 0.0
               }
             },
             {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": 27.0
+              "type": "Box",
+              "center": [
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": -1.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 0.5
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 37.0
-                }
-              },
-              "b": {
-                "type": "Const",
-                "value": 0.5
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": 7.0
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 3.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 13.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 17.0
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 7.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 17.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 }
-              },
-              "b": {
+              ],
+              "size": [
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 0.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": -1.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 13.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 3.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 17.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 7.0
+                  }
+                }
+              ],
+              "round": {
                 "type": "Const",
-                "value": 0.5
+                "value": 0.0
               }
             }
           ],
-          "size": [
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 0.5
-              },
-              "b": {
-                "type": "Const",
-                "value": -1.0
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 37.0
-              },
-              "b": {
-                "type": "Const",
-                "value": 27.0
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 17.0
-              },
-              "b": {
-                "type": "Const",
-                "value": 7.0
-              }
-            }
-          ],
-          "round": {
+          "blend": {
             "type": "Const",
             "value": 0.0
           }
@@ -598,108 +714,224 @@
         "type": "Region",
         "name": "bolts_high",
         "selector": {
-          "type": "Box",
-          "center": [
+          "type": "Union",
+          "children": [
             {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": -1.0
+              "type": "Box",
+              "center": [
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": -1.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 0.5
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 0.5
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 27.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 37.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 63.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 73.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 }
-              },
-              "b": {
+              ],
+              "size": [
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 0.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": -1.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 37.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 27.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 73.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 63.0
+                  }
+                }
+              ],
+              "round": {
                 "type": "Const",
-                "value": 0.5
+                "value": 0.0
               }
             },
             {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": 27.0
+              "type": "Box",
+              "center": [
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": -1.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 0.5
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 37.0
-                }
-              },
-              "b": {
-                "type": "Const",
-                "value": 0.5
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "*",
-              "a": {
-                "type": "BinOp",
-                "op": "+",
-                "a": {
-                  "type": "Const",
-                  "value": 63.0
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 3.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 13.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 },
-                "b": {
-                  "type": "Const",
-                  "value": 73.0
+                {
+                  "type": "BinOp",
+                  "op": "*",
+                  "a": {
+                    "type": "BinOp",
+                    "op": "+",
+                    "a": {
+                      "type": "Const",
+                      "value": 63.0
+                    },
+                    "b": {
+                      "type": "Const",
+                      "value": 73.0
+                    }
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 0.5
+                  }
                 }
-              },
-              "b": {
+              ],
+              "size": [
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 0.5
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": -1.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 13.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 3.0
+                  }
+                },
+                {
+                  "type": "BinOp",
+                  "op": "-",
+                  "a": {
+                    "type": "Const",
+                    "value": 73.0
+                  },
+                  "b": {
+                    "type": "Const",
+                    "value": 63.0
+                  }
+                }
+              ],
+              "round": {
                 "type": "Const",
-                "value": 0.5
+                "value": 0.0
               }
             }
           ],
-          "size": [
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 0.5
-              },
-              "b": {
-                "type": "Const",
-                "value": -1.0
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 37.0
-              },
-              "b": {
-                "type": "Const",
-                "value": 27.0
-              }
-            },
-            {
-              "type": "BinOp",
-              "op": "-",
-              "a": {
-                "type": "Const",
-                "value": 73.0
-              },
-              "b": {
-                "type": "Const",
-                "value": 63.0
-              }
-            }
-          ],
-          "round": {
+          "blend": {
             "type": "Const",
             "value": 0.0
           }
@@ -843,8 +1075,9 @@
         "type": "MaxVonMises",
         "P": 8.0,
         "relax": 0.5,
-        "scale": 1.0,
-        "name": "max_von_mises"
+        "name": "max_von_mises",
+        "ignore_near_bcs": 3.3333333333333335,
+        "within": null
       },
       "sense": "<=",
       "limit": 133.33333333333334
@@ -979,7 +1212,9 @@
     "type": "Settings",
     "penal": 3.0,
     "emin": 1e-06,
-    "projection_width": 0.5
+    "projection_width": 1.0,
+    "cells": 3
   },
-  "name": "wall_bracket"
+  "name": "wall_bracket",
+  "monitor": []
 }

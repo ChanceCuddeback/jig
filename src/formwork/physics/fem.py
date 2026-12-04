@@ -1,10 +1,16 @@
 """Linear-elastic finite elements on a regular voxel grid (immersed / fictitious domain).
 
-The geometry is never meshed.  Instead the SDF is projected to a per-element
-density rho in (0, 1] and the stiffness of each 8-node hexahedron is scaled by
-a SIMP-style interpolation ``E(rho) = E0 * (emin + (1 - emin) * rho**p)``.
-Changing a design parameter moves the SDF, which changes rho smoothly, so the
-whole chain parameter -> geometry -> stiffness -> response is differentiable.
+The geometry is never meshed.  Each 8-node hexahedron's stiffness is a sum of
+fixed basis matrices ``K_e = E * sum_q s_eq K_q`` with per-element weights
+``s_eq``.  Two models use this:
+
+* **Density** (topology optimization): one basis matrix, the full element
+  stiffness, weighted by the SIMP interpolation ``emin + (1-emin) rho**p``.
+* **Finite cell** (analysing an explicit shape): the element is split into
+  ``c**3`` sub-cells; ``K_q`` integrates the stiffness over sub-cell ``q``
+  and ``s_eq`` says whether that sub-cell is inside the material.  So a cell
+  the surface cuts gets the stiffness of the material it actually holds,
+  where it holds it, with no penalization.
 
 Sensitivities use the adjoint method: one extra linear solve per response,
 reusing the same LU factorization as the forward solve.
@@ -34,25 +40,38 @@ def elasticity_matrix(E: float, nu: float) -> np.ndarray:
     return D
 
 
+def shape_gradients(xi: np.ndarray, h: float) -> np.ndarray:
+    """d(N_a)/dx at natural points ``xi`` (..., 3) of a cube of side h: (..., 8, 3)."""
+    xi = np.asarray(xi, float)[..., None, :]          # (..., 1, 3)
+    f = 1.0 + _NODES * xi                             # (..., 8, 3)
+    dN = np.stack([_NODES[:, 0] * f[..., 1] * f[..., 2],
+                   _NODES[:, 1] * f[..., 0] * f[..., 2],
+                   _NODES[:, 2] * f[..., 0] * f[..., 1]], -1)
+    return dN * (0.125 * 2.0 / h)                     # d(xi)/dx = 2/h
+
+
+def strain_matrix(xi: np.ndarray, h: float) -> np.ndarray:
+    """Strain-displacement matrices (..., 6, 24) at natural points ``xi`` (..., 3)."""
+    dN = shape_gradients(xi, h)
+    dx, dy, dz = dN[..., 0], dN[..., 1], dN[..., 2]    # (..., 8)
+    z = np.zeros_like(dx)
+    rows = [(dx, z, z), (z, dy, z), (z, z, dz), (z, dz, dy), (dz, z, dx), (dy, dx, z)]
+    return np.stack([np.stack(r, -1).reshape(dx.shape[:-1] + (24,)) for r in rows], -2)
+
+
+def stress_at(ue: np.ndarray, xi: np.ndarray, h: float, D: np.ndarray) -> np.ndarray:
+    """Voigt stress (N, 6) at one natural point per row: element nodal
+    displacements ``ue`` (N, 24), points ``xi`` (N, 3), elasticity ``D``."""
+    dN = shape_gradients(xi, h)                                   # (N, 8, 3)
+    g = np.einsum("nai,naj->nij", ue.reshape(-1, 8, 3), dN)       # du_i / dx_j
+    eps = np.stack([g[:, 0, 0], g[:, 1, 1], g[:, 2, 2], g[:, 1, 2] + g[:, 2, 1],
+                    g[:, 0, 2] + g[:, 2, 0], g[:, 0, 1] + g[:, 1, 0]], 1)
+    return eps @ D.T
+
+
 def _B(xi: np.ndarray, h: float) -> np.ndarray:
     """Strain-displacement matrix (6x24) of a cube of side h at natural point xi."""
-    dN = np.empty((8, 3))
-    for a, (sa, ta, ua) in enumerate(_NODES):
-        dN[a, 0] = 0.125 * sa * (1 + ta * xi[1]) * (1 + ua * xi[2])
-        dN[a, 1] = 0.125 * ta * (1 + sa * xi[0]) * (1 + ua * xi[2])
-        dN[a, 2] = 0.125 * ua * (1 + sa * xi[0]) * (1 + ta * xi[1])
-    dN *= 2.0 / h  # d(xi)/dx for an axis-aligned cube
-    B = np.zeros((6, 24))
-    for a in range(8):
-        dx, dy, dz = dN[a]
-        c = 3 * a
-        B[0, c] = dx
-        B[1, c + 1] = dy
-        B[2, c + 2] = dz
-        B[3, c + 1], B[3, c + 2] = dz, dy
-        B[4, c], B[4, c + 2] = dz, dx
-        B[5, c], B[5, c + 1] = dy, dx
-    return B
+    return strain_matrix(xi, h)
 
 
 def hex8_stiffness(h: float, nu: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -65,6 +84,26 @@ def hex8_stiffness(h: float, nu: float) -> tuple[np.ndarray, np.ndarray, np.ndar
         B = _B(xi, h)
         K += B.T @ D @ B * detJ
     return K, _B(np.zeros(3), h), D
+
+
+def subcell_points(cells: int) -> np.ndarray:
+    """Natural coordinates (cells**3, 3) of the sub-cell centres of an element."""
+    o = (np.arange(cells) + 0.5) / cells * 2.0 - 1.0
+    return np.stack(np.meshgrid(o, o, o, indexing="ij"), -1).reshape(-1, 3)
+
+
+def subcell_stiffness(h: float, nu: float, cells: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Finite-cell basis: unit-modulus stiffness of each sub-cell (Q, 24, 24),
+    integrated with a 2x2x2 Gauss rule inside the sub-cell, plus the
+    sub-cell centres (Q, 3) and their strain matrices (Q, 6, 24).  The
+    basis matrices sum to the full element stiffness."""
+    D = elasticity_matrix(1.0, nu)
+    centres = subcell_points(cells)
+    g = np.sign(subcell_points(2)) / (np.sqrt(3.0) * cells)   # Gauss points of one sub-cell
+    B = strain_matrix(centres[:, None, :] + g[None], h)       # (Q, 8, 6, 24)
+    w = (h / 2.0) ** 3 / cells ** 3                           # Jacobian x Gauss weight
+    K = np.einsum("qgai,ab,qgbj->qij", B, D, B) * w
+    return K, centres, strain_matrix(centres, h)
 
 
 # Von Mises as a quadratic form on Voigt stress: vm^2 = s^T V s
@@ -129,10 +168,12 @@ class LinearElastic:
     """Assemble / solve / adjoint for one load case on a voxel grid."""
 
     def __init__(self, grid: VoxelGrid, E: float, nu: float, penal: float = 3.0,
-                 emin: float = 1e-6):
+                 emin: float = 1e-6, basis: np.ndarray | None = None):
         self.grid, self.E, self.nu, self.penal, self.emin = grid, E, nu, penal, emin
         self.ke, self.B0, D1 = hex8_stiffness(grid.h, nu)
         self.D0 = D1 * E
+        # Unit-modulus stiffness basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q].
+        self.basis = self.ke[None] if basis is None else np.asarray(basis)
         self.edof = grid.element_dofs()
         self.ndof = 3 * grid.n_nodes
         self._iK = np.repeat(self.edof, 24, axis=1).ravel()
@@ -156,14 +197,21 @@ class LinearElastic:
         return s, ds
 
     def factorize(self, scale: np.ndarray) -> None:
-        """Assemble K for per-element stiffness ``scale`` (E_e / E) and LU-factor
-        its free block.  ``adjoint`` and ``solve_rhs`` reuse the factors."""
+        """Assemble K for per-element weights ``scale`` on the stiffness basis,
+        shape (Ne,) or (Ne, Q), and LU-factor its free block.  ``adjoint`` and
+        ``solve_rhs`` reuse the factors."""
         if self.fixed.size == 0:
             raise ValueError("no supports: the structure is free to move")
-        sK = (self.ke.ravel()[None, :] * (self.E * np.asarray(scale))[:, None]).ravel()
+        scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
+        Q = self.basis.shape[0]
+        sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
         K = sp.coo_matrix((sK, (self._iK, self._jK)), shape=(self.ndof, self.ndof)).tocsc()
         Kff = K[self.free][:, self.free]
-        self._lu = spla.splu(Kff.tocsc(), permc_spec="MMD_AT_PLUS_A")
+        # K is symmetric positive definite, so no pivoting is needed.  SuperLU's
+        # default partial pivoting reacts to the tiny diagonals of void regions
+        # (emin) and can blow up fill-in: 25x slower on some grids, same answer.
+        self._lu = spla.splu(Kff.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
+                             options={"SymmetricMode": True})
 
     def solve(self, rho: np.ndarray) -> np.ndarray:
         self.rho = rho
@@ -182,10 +230,14 @@ class LinearElastic:
         """Solve K lam = rhs (K symmetric) with homogeneous BCs at fixed DOFs."""
         return self.solve_rhs(rhs)
 
-    def dK_contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        """Per-element a^T (dK/drho_e) b."""
+    def contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """a^T (dK / d scale[e, q]) b for every element and basis matrix: (Ne, Q)."""
         ae, be = a[self.edof], b[self.edof]
-        return np.einsum("ei,ij,ej->e", ae, self.ke, be) * self.E * self.ds
+        return np.einsum("ei,qij,ej->eq", ae, self.basis, be, optimize=True) * self.E
+
+    def dK_contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Per-element a^T (dK/drho_e) b, for the density model (after ``solve``)."""
+        return self.contract(a, b)[:, 0] * self.ds
 
     # -- stress ------------------------------------------------------------------
     def element_stress(self, u=None) -> np.ndarray:

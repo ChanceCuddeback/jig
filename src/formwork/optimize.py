@@ -18,8 +18,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import minimize
 
-from .backends import AnalysisBackend, Evaluation
-from .responses import Maximize, MaxVonMises
+from .backends import Analysis, AnalysisBackend, Evaluation
+from .responses import Maximize
 from .study import Study
 
 
@@ -81,21 +81,19 @@ def verify(study: Study, values: dict, voxel: float,
     from .expr import from_dict
     check = from_dict(study.to_dict())
     check.domain.voxel = float(voxel)
-    for r in check.responses():
-        if isinstance(r, MaxVonMises):
-            r.scale = 1.0
-    ev = check.analysis(backend).run(values, gradients=False)
-    calibrate_stress(check, ev)
+    an = check.analysis(backend)
+    ev = an.run(values, gradients=False)
+    calibrate_stress(an, ev)
     return ev
 
 
-def calibrate_stress(study: Study, ev: Evaluation) -> None:
-    """Set each MaxVonMises scale so the P-norm equals the true peak right now."""
-    for r in study.responses():
-        if isinstance(r, MaxVonMises):
-            raw = ev.responses[r.label] / r.scale
-            r.scale = ev.peaks[r.label] / raw
-            ev.responses[r.label] = ev.peaks[r.label]
+def calibrate_stress(an: "Analysis", ev: Evaluation) -> None:
+    """Set each stress scale of ``an`` so the aggregate equals the true peak
+    of ``ev``, and report that peak as the response value."""
+    for label, scale in an.stress_scales.items():
+        raw = ev.responses[label] / scale
+        an.stress_scales[label] = ev.peaks[label] / raw
+        ev.responses[label] = ev.peaks[label]
 
 
 def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-4,
@@ -141,7 +139,7 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 
     x = np.clip((np.array([fixed_vals[n] for n in names]) - lo) / span, 0, 1)
     initial = an.run(vals_of(x))
-    calibrate_stress(study, initial)
+    calibrate_stress(an, initial)
     f0 = abs(initial.responses[obj_label]) or 1.0
 
     def f(x):
@@ -166,13 +164,13 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
             print(f"round {k + 1}/{rounds}")
         if k > 0:
             cache.clear()
-            calibrate_stress(study, an.run(vals_of(x)))
+            calibrate_stress(an, an.run(vals_of(x)))
         res = minimize(f, x, jac=df, bounds=[(0.0, 1.0)] * len(x), constraints=cons,
                        method="SLSQP", options={"maxiter": maxiter, "ftol": ftol})
         x = np.clip(res.x, 0, 1)
 
     final = an.run(vals_of(x))
-    calibrate_stress(study, final)  # report the true peak, not the aggregate
+    calibrate_stress(an, final)  # report the true peak, not the aggregate
     return OptResult(study, vals_of(x), initial, final, history,
                      converged=bool(res.success), message=str(res.message),
                      seconds=time.time() - t0, backend=final.backend)

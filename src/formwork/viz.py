@@ -77,9 +77,13 @@ def plot_stress(study, result, path):
     ev = result.final
     nx, ny, nz = ev.grid.shape
     rho = ev.rho.reshape((nx, ny, nz), order="F")
-    vm = (ev.rho ** 0.5 * ev.fields["von_mises"]).reshape((nx, ny, nz), order="F")
-    vm = np.where(rho >= 0.5, vm, 0.0).max(axis=1)
-    vm = np.ma.masked_where(rho.max(axis=1) < 0.5, vm)
+    if ev.wrt == "density":   # element-centre stress of a density field: relax it
+        field, solid = ev.rho ** 0.5 * ev.fields["von_mises"], 0.5
+    else:                     # explicit shape: already the surface peak, 0 outside
+        field, solid = ev.fields["von_mises"], 0.05
+    vm = field.reshape((nx, ny, nz), order="F")
+    vm = np.where(rho >= solid, vm, 0.0).max(axis=1)
+    vm = np.ma.masked_where(rho.max(axis=1) < solid, vm)
     lim = [c.limit for c in study.constraints if c.response.label == "max_von_mises"]
     fig, ax = plt.subplots(figsize=(7, 4.6), dpi=130)
     g = ev.grid
@@ -102,11 +106,15 @@ def render_generated(result, path, mesh=None, resolution=1.0):
     fig = plt.figure(figsize=(12, 5.2), dpi=130)
     ax = fig.add_subplot(1, 2, 1, projection="3d")
     draw_mesh(ax, mesh, color=(0.40, 0.58, 0.86))
-    r = result.final.responses
-    pk = result.final.peaks
-    cons = "   ".join(f"{c.response.label} {pk.get(c.response.label, r[c.response.label]):.3g} "
-                      f"(≤{c.limit:.3g})" for c in part.constraints)
-    ax.set_title(f"Generated part\n{cons}", fontsize=9, color=_INK)
+    if result.checked:  # values of the shape itself, from the check
+        vals, src = result.checked, "checked on the shape"
+    else:
+        vals = {k: result.final.peaks.get(k, v) for k, v in result.final.responses.items()}
+        src = "density model"
+    obj = part.objective.response.label
+    cons = "   ".join(f"{c.response.label} {vals[c.response.label]:.3g} ({c.sense} {c.limit:.3g})"
+                      for c in part.constraints)
+    ax.set_title(f"Generated part ({src})\n{obj} {vals[obj]:.4g}   {cons}", fontsize=9, color=_INK)
 
     ax2 = fig.add_subplot(1, 2, 2)
     g = result.final.grid
@@ -137,11 +145,21 @@ def plot_generation_history(result, path):
     for ax, c in zip(axes[1:], part.constraints):
         ax.axhline(c.limit, color=_MUTED, ls="--", lw=1)
     axes[-1].plot(it, [e["grey"] for e in h], color=_ACCENT, lw=1.6, label="grey level")
-    axes[-1].set_title("grey level (beta steps marked)", fontsize=10)
+    axes[-1].set_title("grey level (beta steps dotted, shape checks dashed)", fontsize=10)
     for e0, e1 in zip(h, h[1:]):
         if e1["beta"] != e0["beta"]:
             for ax in axes:
                 ax.axvline(e1["iter"], color=_MUTED, lw=0.6, ls=":")
+    for row in getattr(result, "checks", [])[:-1]:   # targets re-aimed after these
+        for ax in axes:
+            ax.axvline(row["iterations"], color=_ACCENT, lw=0.8, ls="--", alpha=0.6)
+    for ax, c in zip(axes[1:], part.constraints):     # where the model was aimed
+        it_t = [0] + [row["iterations"] for row in getattr(result, "checks", [])[:-1]] + [it[-1]]
+        tg = [c.limit] + [row["targets"][part.constraints.index(c)] for row in getattr(result, "checks", [])[1:]]
+        if len(tg) > 1:
+            ax.step(it_t[:len(tg) + 1], tg + [tg[-1]], where="post", color=_MUTED, lw=1, alpha=0.8,
+                    label="model target")
+            ax.legend(fontsize=7, frameon=False)
     for ax in axes:
         ax.set_xlabel("iteration", fontsize=9)
         ax.spines[["top", "right"]].set_visible(False)

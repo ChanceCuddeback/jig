@@ -2,17 +2,27 @@
 
 Gradients come from two hand-written pieces chained together:
 
-* geometry -> density: forward-mode dual numbers (``ad.py``) give
-  d(rho)/d(theta), cost O(params x elements);
-* density -> response: one adjoint solve per response, reusing the forward
-  LU factorization (SuperLU).
+* geometry -> material fields: forward-mode dual numbers (``ad.py``) give
+  the derivatives of the finite-cell fields with respect to the design
+  parameters, cost O(params x sub-cell points);
+* material fields -> response: one adjoint solve per response, reusing the
+  forward LU factorization (SuperLU).
+
+A model run produces three per-element fields, and every response is
+differentiated with respect to them (see ``Model``):
+
+``vol``   (Ne,)     material volume fraction: mass and volume;
+``scale`` (Ne, Q)   weights on the stiffness basis: the stiffness;
+``ws``    (Ne, S)   inside-ness of each stress sample point: stress.
 
 Each response type has a small implementation function registered with
-``@NumpyBackend.implements(ResponseType)``.
+``@NumpyBackend.implements(ResponseType)``.  It returns
+``(value, {field: d value / d field}, peak or None)``.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
@@ -25,8 +35,19 @@ from ..physics.fem import _V, LinearElastic
 from ..responses import Compliance, Displacement, Mass, MaxVonMises, Volume
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
-# fn(analysis, response) -> (value, d value / d rho, peak or None)
+# fn(analysis, response) -> (value, {field: gradient}, peak or None)
 ResponseImpl = Callable[["NumpyAnalysis", object], tuple]
+
+
+@dataclass
+class Model:
+    """Material fields of one run, and the constant matrices they act on."""
+
+    vol: np.ndarray        # (Ne,)
+    scale: np.ndarray      # (Ne, Q)
+    ws: np.ndarray         # (Ne, S)
+    DB: np.ndarray         # (S, 6, 24) stress at each sample point
+    kind: str              # "shape" or "density"
 
 
 @register_analysis
@@ -57,54 +78,122 @@ class NumpyAnalysis(Analysis):
         for r in study.responses():
             if not backend.supports(type(r)):
                 raise NotImplementedError(f"numpy backend has no implementation of {r.kind}")
-        self.fem = LinearElastic(disc.grid, disc.material.E, disc.material.nu,
-                                 disc.penal, disc.emin)
-        self.fem.set_bcs(disc.fixed, disc.F)
+        self._init_stress_scales()
+        mat = disc.material
+        self._fems = {
+            "shape": LinearElastic(disc.grid, mat.E, mat.nu, 1.0, disc.emin, basis=disc.K_sub),
+            "density": LinearElastic(disc.grid, mat.E, mat.nu, disc.penal, disc.emin, basis=disc.K_el),
+        }
+        for fem in self._fems.values():
+            fem.set_bcs(disc.fixed, disc.F)
 
     # Exposed for response implementations.
     @property
     def sym_factor(self):
         return self.discretization.sym_factor
 
-    def density(self, values: dict, design: list[str]):
-        """SDF at element centres -> density and d(density)/d(theta)."""
-        c = self.discretization.centers
+    # -- material models ----------------------------------------------------------
+    def shape_model(self, values: dict, design: list[str]):
+        """Finite-cell fields of the geometry at ``values`` and their
+        derivatives with respect to ``design`` (P leading axis), or None."""
+        d = self.discretization
+        Ne, Q, P = d.grid.n_elements, d.xi_sub.shape[0], len(design)
+        pts = d.sub_points
         ctx = EvalContext(values, design, NUMPY_OPS)
-        phi = self.study.geometry.sdf(ctx, tuple(ad.Dual(c[:, i]) for i in range(3)))
-        w = self.discretization.projection_width
-        t = np.tanh(phi.v / w)
-        rho = 0.5 * (1.0 - t)
-        drho_dphi = -0.5 * (1.0 - t * t) / w
-        dphi = ad.stack_grad(phi, len(design))
-        return np.clip(rho, 1e-9, 1.0), dphi * drho_dphi[None, :]
+        phi = self.study.geometry.sdf(ctx, tuple(ad.Dual(pts[:, i]) for i in range(3)))
+        a, da_dphi = d.inside(phi.v)          # fill of each sub-cell
+        ws, dws_dphi = d.inside(phi.v, shift=1.0)   # stress samples: on the surface counts fully
+        ws = np.maximum(ws, 1e-9)
+        scale = d.emin + (1.0 - d.emin) * a
+        model = Model(a.reshape(Ne, Q).mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q),
+                      d.DB_sub, "shape")
+        if not P:
+            return model, None
+        dphi = ad.stack_grad(phi, P)              # (P, Ne*Q)
+        da = (dphi * da_dphi).reshape(P, Ne, Q)
+        dws = (dphi * dws_dphi).reshape(P, Ne, Q)
+        return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws}
 
-    def _physics(self, rho, drho, vals, design, wrt) -> Evaluation:
-        """Solve at density ``rho``; chain response sensitivities through
-        ``drho`` (d rho / d theta), or return them per element if None."""
-        self.rho = rho
-        self.fem.solve(rho)
-        res, grads, peaks = {}, {}, {}
+    def density_model(self, rho: np.ndarray) -> Model:
+        d = self.discretization
+        scale = d.emin + (1.0 - d.emin) * rho ** d.penal
+        return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density")
+
+    # -- solve and respond ----------------------------------------------------------
+    def _physics(self, model: Model, values: dict):
+        """Solve, then every response's value, field gradients and peak."""
+        self.model = model
+        self.rho = model.vol
+        self.fem = fem = self._fems[model.kind]
+        fem.factorize(model.scale)
+        fem.u = fem.solve_rhs(fem.F)
+        sig = np.einsum("ei,sai->esa", fem.u[fem.edof], model.DB)         # (Ne, S, 6)
+        self.sig = sig
+        self.vm = np.sqrt(np.maximum(np.einsum("esa,ab,esb->es", sig, _V, sig), 1e-30))
+        out = {}
         for r in self.study.responses():
-            v, dv, peak = self.backend._impls[type(r)](self, r)
-            res[r.label] = float(v)
-            grads[r.label] = dv if drho is None else drho @ dv
+            out[r.label] = self.backend._impls[type(r)](self, r)
+        if model.kind == "shape":
+            vm_field = self.discretization.surface_von_mises(self.study.geometry, values, fem.u,
+                                                                model.vol)
+            out = self._surface_peaks(out, vm_field)
+        else:
+            vm_field = self.vm[:, 0]
+        return out, vm_field
+
+    def _surface_peaks(self, out, vm_field):
+        """For an explicit shape, report the surface-recovered peak."""
+        d = self.discretization
+        for r in self.study.responses():
+            if isinstance(r, MaxVonMises):
+                v, g, _ = out[r.label]
+                keep = d.stress_mask(r.ignore_near_bcs, r.within)
+                out[r.label] = (v, g, float(np.max(keep * vm_field)))
+        return out
+
+    def _evaluation(self, out, vm_field, chain, vals, design, wrt) -> Evaluation:
+        res, grads, peaks = {}, {}, {}
+        for label, (v, g, peak) in out.items():
+            res[label] = float(v)
+            grads[label] = chain(g)
             if peak is not None:
-                peaks[r.label] = float(peak)
-        fields = {"rho": rho, "von_mises": self.fem.von_mises()}
+                peaks[label] = float(peak)
+        fields = {"rho": self.model.vol, "von_mises": vm_field}
         return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt)
 
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
         design = [p.name for p in self.study.design_params()] if gradients else []
-        rho, drho = self.density(vals, design)
-        return self._physics(rho, drho, vals, design, "params")
+        model, dmodel = self.shape_model(vals, design)
+        out, vm_field = self._physics(model, vals)
+
+        def chain(g):
+            if dmodel is None:
+                return np.zeros(0)
+            total = np.zeros(len(design))
+            for k, gk in g.items():
+                total += np.tensordot(dmodel[k], gk, axes=gk.ndim)
+            return total
+        return self._evaluation(out, vm_field, chain, vals, design, "params")
 
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
-        ev = self._physics(rho, None, {}, [], "density")
-        if not gradients:
-            ev.gradients = {k: np.zeros(0) for k in ev.gradients}
-        return ev
+        d = self.discretization
+        out, vm_field = self._physics(self.density_model(rho), {})
+        dscale = (1.0 - d.emin) * d.penal * rho ** (d.penal - 1.0)
+
+        def chain(g):
+            if not gradients:
+                return np.zeros(0)
+            total = np.zeros_like(rho)
+            if "vol" in g:
+                total += g["vol"]
+            if "scale" in g:
+                total += g["scale"][:, 0] * dscale
+            if "ws" in g:
+                total += g["ws"][:, 0]
+            return total
+        return self._evaluation(out, vm_field, chain, {}, [], "density")
 
 
 # ---------------------------------------------------------------------------
@@ -113,20 +202,22 @@ class NumpyAnalysis(Analysis):
 
 @NumpyBackend.implements(Mass)
 def _mass(an, r):
-    w = an.discretization.grid.h ** 3 * an.discretization.material.density * 1e-9 * an.sym_factor
-    return np.sum(an.rho) * w, np.full(an.rho.shape, w), None
+    d = an.discretization
+    w = d.grid.h ** 3 * d.material.density * 1e-9 * an.sym_factor
+    return np.sum(an.model.vol) * w, {"vol": np.full(an.model.vol.shape, w)}, None
 
 
 @NumpyBackend.implements(Volume)
 def _volume(an, r):
     w = an.discretization.grid.h ** 3 * an.sym_factor
-    return np.sum(an.rho) * w, np.full(an.rho.shape, w), None
+    return np.sum(an.model.vol) * w, {"vol": np.full(an.model.vol.shape, w)}, None
 
 
 @NumpyBackend.implements(Compliance)
 def _compliance(an, r):
     fem = an.fem
-    return fem.F @ fem.u * an.sym_factor, -fem.dK_contract(fem.u, fem.u) * an.sym_factor, None
+    return (fem.F @ fem.u * an.sym_factor,
+            {"scale": -fem.contract(fem.u, fem.u) * an.sym_factor}, None)
 
 
 @NumpyBackend.implements(Displacement)
@@ -134,23 +225,25 @@ def _displacement(an, r):
     fem = an.fem
     l = an.discretization.mean_displacement_vector(r.region, r.direction)
     lam = fem.adjoint(l)
-    return l @ fem.u, -fem.dK_contract(lam, fem.u), None
+    return l @ fem.u, {"scale": -fem.contract(lam, fem.u)}, None
 
 
 @NumpyBackend.implements(MaxVonMises)
 def _max_von_mises(an, r):
-    fem, rho, P, q = an.fem, an.rho, r.P, r.relax
-    vm = fem.von_mises()
-    s = rho ** q * vm
+    fem, m, P, q = an.fem, an.model, r.P, r.relax
+    keep = an.discretization.stress_mask(r.ignore_near_bcs, r.within)[:, None]
+    scale = an.stress_scales[r.label]
+    vm, ws = an.vm, m.ws
+    s = keep * ws ** q * vm                                        # (Ne, S) samples
     smax = s.max()
     ratio = s / smax
     A = np.sum(ratio ** P)
-    S = r.scale * smax * A ** (1.0 / P)
-    w = r.scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)      # dS/ds_e
-    ds_drho = q * rho ** (q - 1.0) * vm
-    sig = fem.element_stress()                                     # (Ne, 6)
-    dvm_due = ((sig @ _V) / vm[:, None]) @ (fem.D0 @ fem.B0)      # (Ne, 24)
-    g_e = (w * rho ** q)[:, None] * dvm_due
-    dSdu = np.bincount(fem.edof.ravel(), g_e.ravel(), minlength=fem.ndof)
+    S = scale * smax * A ** (1.0 / P)
+    w = scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)         # dS/ds (0 where ignored)
+    dws = w * keep * q * ws ** (q - 1.0) * vm
+    coef = w * keep * ws ** q / vm                                 # dS/dvm / vm
+    sigV = an.sig @ _V                                             # (Ne, S, 6): d(vm^2)/2 d sig
+    dSdue = np.einsum("es,esa,sai->ei", coef, sigV, m.DB, optimize=True)
+    dSdu = np.bincount(fem.edof.ravel(), dSdue.ravel(), minlength=fem.ndof)
     lam = fem.adjoint(dSdu)
-    return S, w * ds_drho - fem.dK_contract(lam, fem.u), smax
+    return S, {"ws": dws, "scale": -fem.contract(lam, fem.u)}, smax

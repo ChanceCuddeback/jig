@@ -78,11 +78,17 @@ class Evaluation:
 
 
 class Analysis(ABC):
-    """A Study discretized for one backend.  Create with ``backend.prepare``."""
+    """A Study discretized for one backend.  Create with ``backend.prepare``.
+
+    ``stress_scales`` maps each ``MaxVonMises`` label to the factor that
+    makes its smooth aggregate match the true peak.  It is solver state:
+    optimizers recalibrate it (``optimize.calibrate_stress``) and backends
+    read it on every run.  The Study itself is never modified."""
 
     backend: "AnalysisBackend"
     study: "Study"
     discretization: "Discretization"
+    stress_scales: dict
 
     @abstractmethod
     def run(self, values: dict | None = None, gradients: bool = True) -> Evaluation:
@@ -97,6 +103,11 @@ class Analysis(ABC):
         This is what topology optimization (``fw.generate``) drives."""
 
     # Shared helpers --------------------------------------------------------
+    def _init_stress_scales(self):
+        from ..responses import MaxVonMises
+        self.stress_scales = {r.label: 1.0 for r in self.study.responses()
+                              if isinstance(r, MaxVonMises)}
+
     def _values(self, values: dict | None) -> dict:
         vals = self.study.initial_values()
         vals.update(values or {})

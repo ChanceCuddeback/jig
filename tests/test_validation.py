@@ -1,0 +1,145 @@
+"""Analysis accuracy against closed-form solutions, through the public API.
+
+These check what the optimizer constrains and what ``verify`` reports:
+deflection and *peak surface* stress of an explicit shape on the voxel grid.
+Each case runs with surfaces on grid planes ("aligned") and with surfaces
+cutting through voxels ("cut"), which is the usual case for a real part.
+The tolerances are the accuracy the README quotes; keep them in step.
+"""
+
+import numpy as np
+import pytest
+
+import formwork as fw
+from formwork import geometry as G
+
+E, NU = 70_000.0, 0.3
+MAT = fw.materials.Material("test alloy", E=E, nu=NU, density=2700.0, yield_strength=200.0)
+
+# Four-point bending: supports 0 and L, loads at L/3 and 2L/3.  Between the
+# loads the moment is constant, M = (P/2)(L/3), so the surface stress there
+# is uniform and the peak in that zone has an exact value.
+L, B, D, P = 120.0, 10.0, 10.0, 600.0
+
+
+def four_point(h, offset):
+    """(study, stress reference, deflection reference).  ``offset`` shifts
+    the beam off the grid planes so that its faces cut through voxels."""
+    o = offset
+    beam = G.box_between((0, o, o), (L, o + B, o + D))
+    dom = fw.Domain((0, 0, 0), (L, B + 2 * o + 1e-6, D + 2 * o + 1e-6), voxel=h)
+    inner = lambda x0, x1, z0, z1: G.box_between((x0, o + 0.2, z0), (x1, o + B - 0.2, z1))
+    # Line supports and line loads through the depth of the section.
+    left = fw.Region("left", inner(-0.1, 0.1, o + 0.2, o + D - 0.2))
+    right = fw.Region("right", inner(L - 0.1, L + 0.1, o + 0.2, o + D - 0.2))
+    # x is held only on the neutral axis, so the ends are free to rotate.
+    axis = fw.Region("axis", G.box_between((-0.1, o + 0.2, o + D / 2 - 0.1), (0.1, o + B - 0.2, o + D / 2 + 0.1)))
+    pin = fw.Region("pin", G.Sphere((0.0, o + B / 2, o + D / 2), 0.75 * h))
+    loads = [fw.Force(fw.Region(f"load{i}", inner(x - 0.1, x + 0.1, o + 0.2, o + D - 0.2)),
+                      (0, 0, -P / 2)) for i, x in enumerate((L / 3, 2 * L / 3))]
+    mid = fw.Region("mid", inner(L / 2 - 0.1, L / 2 + 0.1, o + 0.2, o + D - 0.2))
+    zone = G.box_between((L / 3 + 1.5 * D, -1, -1), (2 * L / 3 - 1.5 * D, 99, 99))
+    study = fw.Study(
+        geometry=beam, material=MAT, domain=dom,
+        supports=[fw.Fixed(left, "z"), fw.Fixed(axis, "x"), fw.Fixed(right, "z"), fw.Fixed(pin, "y")],
+        loads=loads, objective=fw.Minimize(fw.Mass()),
+        monitor=[fw.Displacement(mid, (0, 0, -1), name="mid_deflection"),
+                 fw.MaxVonMises(within=zone, name="zone_stress")])
+    I = B * D ** 3 / 12
+    a = L / 3
+    sigma = (P / 2) * a * (D / 2) / I
+    # Mid-span deflection of four-point bending (bending + shear, k = 5/6).
+    w = (P / 2) * a * (3 * L ** 2 - 4 * a ** 2) / (24 * E * I) + (P / 2) * a / (5 / 6 * B * D * E / (2 * (1 + NU)))
+    return study, sigma, w
+
+
+def _errors(h, offset):
+    study, sigma, w = four_point(h, offset)
+    ev = study.evaluate(gradients=False)
+    return ev.responses["mid_deflection"] / w - 1, ev.peaks["zone_stress"] / sigma - 1
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.45], ids=["aligned", "cut"])
+def test_four_point_bending_deflection_and_surface_stress(offset):
+    """Eight voxels through the depth: within 5% for both."""
+    dw, ds = _errors(1.25, offset)
+    assert abs(dw) < 0.05, f"deflection off by {dw:+.1%}"
+    assert abs(ds) < 0.05, f"surface stress off by {ds:+.1%}"
+
+
+def test_four_point_bending_converges_on_cut_cells():
+    coarse = _errors(2.5, 0.45)
+    fine = _errors(1.25, 0.45)
+    assert abs(fine[0]) < abs(coarse[0])
+    assert abs(coarse[1]) < 0.12 and abs(fine[1]) < 0.05
+
+
+# Plate with a central hole in tension (symmetric about y).  Heywood:
+# Kt (net section) = 2 + (1 - d/W)^3.
+PL, PW, PT, HOLE_D, PF = 120.0, 40.0, 2.5, 10.0, 1_000.0
+
+
+def plate_with_hole(h):
+    plate = G.Difference(G.box_between((0, 0, 0), (PL, PW, PT)),
+                         G.Cylinder((PL / 2, PW / 2, PT / 2), HOLE_D / 2, 2 * PT, "z"))
+    # End faces of the plate only: the grid may overshoot the plate's edge,
+    # and a load on void nodes past it would not reach the plate.
+    left = fw.Region("left", G.box_between((-0.1, 0, 0), (0.1, PW, PT)))
+    right = fw.Region("right", G.box_between((PL - 0.1, 0, 0), (PL + 0.1, PW, PT)))
+    corner = fw.Region("corner", G.Sphere((0.0, PW / 2, 0.0), 0.75 * h))
+    study = fw.Study(
+        geometry=plate, material=MAT,
+        domain=fw.Domain((0, 0, 0), (PL, PW, PT), voxel=h, symmetry="y"),
+        supports=[fw.Fixed(left, "x"), fw.Fixed(corner, "z")],
+        loads=[fw.Force(right, (PF, 0, 0))], objective=fw.Minimize(fw.Mass()),
+        monitor=[fw.MaxVonMises(name="stress")])
+    kt = 2 + (1 - HOLE_D / PW) ** 3
+    return study, kt * PF / ((PW - HOLE_D) * PT)
+
+
+def test_plate_with_hole_stress_concentration():
+    """Peak at the hole edge, four voxels across the hole radius: within 10%."""
+    study, ref = plate_with_hole(1.25)
+    peak = study.evaluate(gradients=False).peaks["stress"]
+    assert abs(peak / ref - 1) < 0.10, f"peak {peak:.1f} vs Heywood {ref:.1f}"
+
+
+def test_analysed_volume_follows_the_geometry():
+    """Mass is not a voxel staircase.  Away from the domain boundary the
+    finite-cell fill is exact for flat faces (only the box's edges add a
+    little), so the error is small and falls fast with the grid.  A face
+    *on* the domain boundary loses the outer half of its fill ramp and reads
+    about 1-2% light (README, "Accuracy and limits")."""
+    def err(h, offset):
+        study, _, _ = four_point(h, offset)
+        study.monitor.append(fw.Volume())
+        return study.evaluate(gradients=False).responses["volume"] / (L * B * D) - 1
+    for offset in (0.45, 1.1):
+        coarse, fine = err(2.5, offset), err(1.25, offset)
+        assert abs(coarse) < 0.006 and abs(fine) < 0.001
+    assert -0.025 < err(2.5, 0.0) < 0
+
+
+def test_reported_stress_ignores_nodes_held_only_by_void():
+    """A node that touches no material is held by the void stiffness alone
+    and its displacement is arbitrary.  Scrambling such nodes must not change
+    the reported stress (it once did, past the end of a bolt boss)."""
+    # Faces just past a node plane: the void-side element holds under 5% fill
+    # but has a sample within a sub-cell of the surface, and its far nodes
+    # touch nothing else.  Without the anchoring rule, scrambling them moves
+    # the reported peak from ~70 MPa to ~7e5 MPa.
+    study, _, _ = four_point(2.5, 2.55)
+    an = study.analysis()
+    an.run(gradients=False)
+    d, shape = an.discretization, study.geometry
+    u, fill = an.fem.u.copy(), an.model.vol
+    ref = d.surface_von_mises(shape, {}, u, fill)
+    nodes = d.edof[:, ::3] // 3
+    touched = np.zeros(d.grid.n_nodes, bool)
+    touched[nodes[fill >= 0.05].ravel()] = True
+    floppy = np.flatnonzero(~touched)
+    assert floppy.size > 0
+    rng = np.random.default_rng(0)
+    for i in range(3):
+        u[3 * floppy + i] = rng.normal(0, 10.0, floppy.size)
+    np.testing.assert_array_equal(d.surface_von_mises(shape, {}, u, fill), ref)

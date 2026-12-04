@@ -10,7 +10,7 @@ import pytest
 import formwork as fw
 from formwork import geometry as G
 from formwork.mma import MMA
-from formwork.topology import DesignMap, density_filter, project
+from formwork.topology import DesignMap, density_filter, project, regional_boxes
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket_generative import build_part  # noqa: E402
@@ -76,26 +76,31 @@ def test_projection_derivative(beta):
     assert project(np.array([0.0, 1.0]), beta)[0] == pytest.approx([0.0, 1.0])
 
 
+REGIONAL_STRESS = fw.MaxVonMises(ignore_near_bcs=2.5, within=G.box_between((10, -1, -1), (30, 11, 11)),
+                                  name="stress_mid")
+
+
+@pytest.mark.parametrize("label", ["compliance", "stress_mid"])
 @pytest.mark.parametrize("beta", [1.0, 4.0])
-def test_design_gradient_matches_finite_differences(beta):
-    part = small_part()
+def test_design_gradient_matches_finite_differences(beta, label):
+    part = small_part(monitor=[REGIONAL_STRESS])
     an = part.to_study().analysis("numpy")
     dm = DesignMap(part, an.discretization.grid, an.discretization.centers, 4.0)
     z = np.random.default_rng(3).uniform(0.3, 0.8, dm.n)
     rho, chain = dm(z, beta)
-    g = chain(an.run_density(rho).gradients["compliance"])
+    g = chain(an.run_density(rho).gradients[label])
     for i in np.random.default_rng(4).choice(dm.n, 4, replace=False):
         zp, zm = z.copy(), z.copy()
         zp[i] += 1e-6
         zm[i] -= 1e-6
-        fp = an.run_density(dm(zp, beta)[0], False).responses["compliance"]
-        fm = an.run_density(dm(zm, beta)[0], False).responses["compliance"]
-        assert g[i] == pytest.approx((fp - fm) / 2e-6, rel=1e-4)
+        fp = an.run_density(dm(zp, beta)[0], False).responses[label]
+        fm = an.run_density(dm(zm, beta)[0], False).responses[label]
+        assert g[i] == pytest.approx((fp - fm) / 2e-6, rel=1e-4, abs=1e-6 * abs(g).max())
 
 
 @needs_jax
 def test_run_density_agrees_across_backends():
-    study = small_part(monitor=[fw.MaxVonMises(), fw.Mass()]).to_study()
+    study = small_part(monitor=[fw.MaxVonMises(), REGIONAL_STRESS, fw.Mass()]).to_study()
     rho = np.random.default_rng(0).uniform(0.05, 1.0, study.analysis().discretization.grid.n_elements)
     a = study.analysis("numpy").run_density(rho)
     b = study.analysis("jax").run_density(rho)
@@ -124,16 +129,52 @@ def test_symmetric_model_carries_half_of_a_straddling_load():
     study = build_part(voxel=5.0).to_study()
     d = study.analysis().discretization
     assert d.F[2::3].sum() == pytest.approx(-3000.0 / 2)
-    # two of the four bolts are on the mirrored side: skipped, not an error
+    # two of the four bolts are on the mirrored side: their images are analysed
     assert d.fixed.size > 0
 
 
-def test_load_wholly_on_one_side_of_the_plane_is_carried_in_full():
+def test_symmetry_refuses_a_one_sided_load():
+    """A half model mirrors everything: a load on one side only would be
+    silently doubled into a symmetric pair."""
     part = small_part(symmetry="y")
     part.interfaces[1] = fw.LoadPad("tip", at=(37, 8, 10), normal="+z", size=(6, 3),
                                     force=(0, 0, -100), thickness=2.5)
+    with pytest.raises(ValueError, match="mirror-symmetric"):
+        part.to_study().analysis()
+
+
+def test_symmetry_refuses_a_force_across_the_plane():
+    part = small_part(symmetry="y")
+    part.interfaces[1] = fw.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
+                                    force=(0, 50, -100), thickness=2.5)
+    with pytest.raises(ValueError, match="loads"):
+        part.to_study().analysis()
+
+
+def test_symmetry_accepts_a_mirrored_pair_of_loads():
+    part = small_part(symmetry="y")
+    part.interfaces[1:] = [fw.LoadPad(f"tip{i}", at=(37, y, 10), normal="+z", size=(6, 3),
+                                      force=(0, 0, -50), thickness=2.5)
+                           for i, y in enumerate((3, 7))]
     d = part.to_study().analysis().discretization
-    assert d.F[2::3].sum() == pytest.approx(-100.0)
+    assert d.F[2::3].sum() == pytest.approx(-100.0 / 2)
+
+
+def test_symmetric_mean_displacement_counts_the_mirror_image():
+    """Mean of a symmetric field over a straddling region: plane nodes once,
+    the others twice (themselves and their mirror image)."""
+    part = small_part(symmetry="y")
+    d = part.to_study().analysis().discretization
+    pad = part.interfaces[1].region
+    lz = d.mean_displacement_vector(pad, (0, 0, -1))[2::3]
+    assert lz.sum() == pytest.approx(-1.0)           # a uniform field reads as itself
+    on_plane = d._on_plane()
+    w = lz[lz != 0]
+    assert np.allclose(np.sort(np.unique(np.round(w / w.max(), 9))), [1.0, 2.0])
+    assert np.all(lz[on_plane & (lz != 0)] == w.max())
+    ly = d.mean_displacement_vector(pad, (0, 1, 0))[1::3]
+    assert np.allclose(ly[~on_plane], 0.0)            # mirrored y-motion cancels (on the plane
+                                                      # it is held at zero by the symmetry BC)
 
 
 def test_thin_region_snaps_to_nearest_node_layer():
@@ -147,6 +188,29 @@ def test_part_round_trips_through_json():
     part = build_part(voxel=5.0)
     clone = fw.from_dict(json.loads(part.to_json()))
     assert clone.content_hash() == part.content_hash()
+
+
+def test_stress_mask_excludes_near_supports_and_outside_region():
+    d = small_part().to_study().analysis().discretization
+    assert d.stress_mask(0.0).all()
+    near = d.stress_mask(2.5)
+    assert 0 < (near == 0).sum() < 0.2 * near.size
+    mid = (d.centers[:, 0] > 10) & (d.centers[:, 0] < 30)
+    assert np.all(near[mid] == 1.0)                          # far from the bolt and the pad...
+    tip = d.centers[:, 0] > 33                               # ...except under the load pad
+    assert np.any(near[tip] == 0)
+    region = d.stress_mask(0.0, G.box_between((10, -1, -1), (30, 11, 11)))
+    assert np.array_equal(region == 1, (d.centers[:, 0] > 10) & (d.centers[:, 0] < 30))
+
+
+def test_regional_boxes_partition_the_elements():
+    g = fw.physics.VoxelGrid.covering((0, 0, 0), (40, 10, 10), 2.5)
+    c = g.element_centers()
+    boxes = regional_boxes(c, g.h, 8)
+    inside = np.stack([b.evaluate(c) <= 0 for b in boxes])
+    assert len(boxes) == 8
+    assert np.all(inside.sum(0) == 1)                        # each element in exactly one
+    assert inside.sum(1).min() >= 0.5 * inside.sum(1).max()  # roughly balanced
 
 
 # -- end to end -----------------------------------------------------------------------
@@ -176,3 +240,67 @@ def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
     assert loaded.content_hash() == res.shape.content_hash()
     pts = np.random.default_rng(5).uniform((-2, -2, -2), (42, 12, 12), (500, 3))
     np.testing.assert_array_equal(loaded.evaluate(pts), res.shape.evaluate(pts))
+
+
+def test_stress_constrained_generation_holds_on_the_shape():
+    """Mechanism, on a coarse grid (fast): the returned shape passes its own check."""
+    part = small_part(process=fw.Process(min_feature=5.0))
+    part.objective = fw.Minimize(fw.Volume())
+    limit = 60.0
+    part.constraints = [fw.MaxVonMises(ignore_near_bcs=2.5) <= limit]
+    res = fw.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
+    assert res.checks and res.checks[res.chosen_round]["feasible"]
+    assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
+    assert res.final.responses["volume"] < res.initial.responses["volume"]
+    # the regional constraints are internal: not in the report
+    assert "max_von_mises[" not in res.report()
+    # least-volume problems start from the full (feasible) design
+    assert res.initial.responses["volume"] == pytest.approx(4000.0, rel=0.02)
+
+
+@pytest.mark.slow
+def test_stress_constrained_generation_saves_material_when_resolved():
+    """Resolved members: the shape passes and material is still saved.  The
+    correction can be conservative when the density model reads stress far
+    below the shape (here about 4x in the first round), so this asserts a
+    real saving, not an optimum."""
+    part = small_part(process=fw.Process(min_feature=3.75))
+    part.domain.voxel = 1.25
+    part.objective = fw.Minimize(fw.Volume())
+    limit = 60.0
+    part.constraints = [fw.MaxVonMises(ignore_near_bcs=1.25) <= limit]
+    res = fw.generate(part, maxiter=150, beta_every=25, check_voxel=0.833,
+                      check_rounds=2, verbose=False)
+    assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
+    assert res.final.responses["volume"] < 0.85 * res.initial.responses["volume"]
+
+
+def test_report_keeps_responses_whose_label_has_brackets():
+    """Displacement's default label is 'displacement[<region>]'; only
+    generate's own regional stress constraints are hidden from the report."""
+    part = small_part()
+    pad = part.interfaces[1]
+    part.monitor = [fw.Displacement(pad.region)]
+    part.constraints = [fw.MaxVonMises() <= 500.0, fw.Volume() <= 1200.0]
+    res = fw.generate(part, maxiter=3, verbose=False)
+    report = res.report()
+    assert "displacement[tip]" in report
+    assert "max_von_mises[" not in report
+    assert res.internal and all(k.startswith("max_von_mises[") for k in res.internal)
+
+
+def test_generate_does_not_change_the_part():
+    part = small_part()
+    part.constraints = [fw.MaxVonMises() <= 500.0]
+    before = part.content_hash()
+    fw.generate(part, maxiter=3, verbose=False)
+    assert part.content_hash() == before
+
+
+def test_responses_with_the_same_label_are_refused():
+    part = small_part()
+    a = fw.MaxVonMises(within=G.box_between((0, 0, 0), (20, 10, 10)))
+    b = fw.MaxVonMises(within=G.box_between((20, 0, 0), (40, 10, 10)))
+    part.constraints = [a <= 100.0, b <= 150.0]
+    with pytest.raises(ValueError, match="both labelled 'max_von_mises'"):
+        part.to_study().analysis()

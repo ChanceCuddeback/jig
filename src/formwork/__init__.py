@@ -20,7 +20,7 @@ from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Param", "Const", "EvalContext", "from_dict", "load", "geometry", "materials",

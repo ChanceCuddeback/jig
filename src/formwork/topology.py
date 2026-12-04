@@ -35,9 +35,10 @@ from . import geometry as G
 from .backends import AnalysisBackend, Evaluation
 from .interfaces import Part
 from .mma import MMA
-from .optimize import calibrate_stress, verify
+from .optimize import verify
+from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
-from .responses import Mass, Maximize, MaxVonMises, Volume
+from .responses import Constraint, Mass, Maximize, Minimize, MaxVonMises, Volume
 
 # ---------------------------------------------------------------------------
 # Filter and projection
@@ -133,7 +134,8 @@ def _shape_at_level(part, field_values, origin, h, radius, level, blend):
 
 
 def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.ndarray,
-                     radius: float, blend: float | None = None, subsample: int = 3):
+                     radius: float, blend: float | None = None, subsample: int = 3,
+                     level_bounds: tuple = (0.02, 0.98)):
     """Shape for a design, with exact interfaces.  Returns ``(shape, level)``.
 
     The shape is a level set of the filtered density x~, trilinearly
@@ -163,7 +165,7 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
     sub = np.stack(np.meshgrid(off, off, off, indexing="ij"), -1).reshape(-1, 3) * h
     pts = (grid.element_centers()[:, None, :] + sub[None]).reshape(-1, 3)
     target = float(np.sum(rho)) * subsample ** 3
-    lo, hi = 0.02, 0.98                                      # material falls as level rises
+    lo, hi = level_bounds                                    # material falls as level rises
     for _ in range(30):
         mid = 0.5 * (lo + hi)
         n = np.count_nonzero(_shape_at_level(part, vol, origin, h, radius, mid, k).evaluate(pts) <= 0)
@@ -190,6 +192,15 @@ class GenerationResult:
     seconds: float = 0.0
     backend: str = ""
     level: float = 0.5        # filtered-density level the shape was cut at
+    checks: list = field(default_factory=list)   # re-analyses of the shape, per round
+    chosen_round: int | None = None              # which check round's design this is
+    check_tol: float = 0.02
+    internal: list = field(default_factory=list)  # labels of generate's own responses (not reported)
+
+    @property
+    def checked(self) -> dict | None:
+        """Responses of the returned shape from its check, if any."""
+        return self.checks[self.chosen_round]["check"] if self.checks else None
 
     @property
     def grey(self) -> float:
@@ -212,21 +223,34 @@ class GenerationResult:
                 f"surface at level {self.level:.2f})",
                 "", "Responses (initial uniform density -> generated):"]
         for k in self.final.responses:
+            if k in self.internal:   # regional stress constraints added by generate
+                continue
             a = self.initial.peaks.get(k, self.initial.responses[k])
             b = self.final.peaks.get(k, self.final.responses[k])
             rows.append(f"  {k:<22s} {a:10.4g} -> {b:10.4g}")
         if p.constraints:
-            rows += ["", "Constraints:"]
+            src = (f"the generated shape (check round {self.chosen_round})" if self.checks
+                   else "the density model (no shape check was run)")
+            rows += ["", f"Constraints, on {src}:"]
             for c in p.constraints:
-                v = self.final.peaks.get(c.response.label, self.final.responses[c.response.label])
-                ok = _violation(c, v) <= 0.02
-                rows.append(f"  [{'OK ' if ok else 'VIOLATED'}] {c.response.label} = {v:.4g} "
-                            f"{c.sense} {c.limit:g}")
+                lab = c.response.label
+                v = self.checked[lab] if self.checks else _value(self.final, lab)
+                over = _violation(c, v)
+                tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
+                note = (f"  ({100 * over:.1f}% over, within the {100 * self.check_tol:g}% tolerance)"
+                        if tag == "OK*" else "")
+                rows.append(f"  [{tag}] {lab} = {v:.4g} {c.sense} {c.limit:g}{note}")
+        for row in self.checks:
+            rows.append(f"  round {row['round']} after {row['iterations']} iterations"
+                        f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
+                        + ", ".join(f"{k} model {row['model'][k]:.4g} / shape {row['check'][k]:.4g}"
+                                    for k in row["model"]))
         return "\n".join(rows)
 
     def to_dict(self) -> dict:
         return {"part": self.part.to_dict(), "final_responses": self.final.responses,
-                "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level,
+                "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
+                "chosen_round": self.chosen_round, "internal": self.internal,
                 "message": self.message, "history": self.history, "seconds": self.seconds,
                 "backend": self.backend}
 
@@ -243,82 +267,232 @@ def _initial_fraction(part, an, dm) -> float:
             empty = an.run_density(dm(np.zeros(dm.n), 1.0)[0], gradients=False).responses[lab]
             full = an.run_density(dm(np.ones(dm.n), 1.0)[0], gradients=False).responses[lab]
             return float(np.clip((c.limit - empty) / max(full - empty, 1e-30), 0.05, 0.95))
+    if isinstance(part.objective, Minimize) and isinstance(part.objective.response, (Mass, Volume)):
+        return 1.0   # least material under stiffness/stress limits: start feasible, carve away
     return 0.5
 
 
+def _value(ev: Evaluation, label: str) -> float:
+    """Reported value of a response: the true peak for stress, else the value."""
+    return ev.peaks.get(label, ev.responses[label])
+
+
+def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
+    """Split element centres into ``k`` groups of about equal size by
+    recursive bisection across the widest extent; returns one box per group.
+    Cut planes sit between element layers, so every element is in exactly
+    one box; outer faces are open (very large)."""
+    big = 1e6
+    out = []
+
+    def split(pts, lo, hi, n):
+        if n <= 1 or len(pts) < 2:
+            out.append(G.box_between(tuple(lo), tuple(hi)))
+            return
+        a = int(np.argmax(np.ptp(pts, axis=0)))
+        vals = np.sort(pts[:, a])
+        n_left = n // 2
+        cut = vals[int(len(vals) * n_left / n)] - 0.5 * h     # between layers
+        left = pts[:, a] < cut
+        if left.all() or not left.any():                     # one layer only
+            out.append(G.box_between(tuple(lo), tuple(hi)))
+            return
+        hi_l, lo_r = hi.copy(), lo.copy()
+        hi_l[a] = lo_r[a] = cut
+        split(pts[left], lo, hi_l, n_left)
+        split(pts[~left], lo_r, hi, n - n_left)
+
+    split(np.asarray(centers, float), np.full(3, -big), np.full(3, big), k)
+    return out
+
+
 def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: int = 200,
-             beta_max: float = 16.0, beta_every: int = 40, move: float = 0.2,
-             tol: float = 0.01, init: float | None = None, verbose: bool = True) -> GenerationResult:
+             beta_max: float = 16.0, beta_every: int = 40, move: float | None = None,
+             tol: float = 0.01, init: float | None = None, check_voxel: float | None = None,
+             check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,
+             stress_regions: int = 8, verbose: bool = True) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
     ``beta_every`` iterations, or sooner once the design stops changing,
     up to ``beta_max``.  The MMA move limit shrinks as ``move * 4 / beta``
-    once beta passes 4, which keeps the sharp-projection phase stable.  Stops when the largest change in a design variable
-    falls below ``tol`` at full sharpness, or after ``maxiter``.
+    once beta passes 4, which keeps the sharp-projection phase stable.
+    Stops when the largest change in a design variable falls below ``tol``
+    at full sharpness, or after ``maxiter``.
+
+    **Stress constraints** are the hard case: stress is local, and a single
+    aggregate over the whole part gives MMA a poor model of how removing
+    material in one place raises stress in another.  So each stress
+    constraint is split internally into ``stress_regions`` regional
+    constraints (balanced boxes over the part), the aggregates are
+    recalibrated every iteration (damped) to track the true peaks, the move
+    limit defaults to 0.05 instead of 0.2, and least-mass problems start
+    from the full design (feasible) rather than half density.  Your
+    constraints are reported and checked as written.
+
+    **Checking on the real shape.**  The density model is coarse and reads
+    stress low (thin members, smeared surfaces).  With ``check_voxel`` the
+    generated *shape* is re-analysed on that (finer) grid after the run.
+    Any constraint it violates by more than ``check_tol`` is tightened in
+    the density model by the measured ratio, and the optimization continues
+    from where it was for ``refine_iters`` iterations; up to
+    ``check_rounds`` times.  The constraints you wrote are never changed:
+    only the internal targets the density model aims at.
     """
     t0 = time.time()
     study = part.to_study()
+    probe = Discretization(study)
+    radius = max(part.process.min_feature, 1.5 * probe.grid.h)
+    dm = DesignMap(part, probe.grid, probe.centers, radius)
+
+    # Internal constraints: (index of your constraint, response, sense).
+    internal = []
+    hidden = []   # labels of the regional responses generate adds
+    boxes = None
+    for i, c in enumerate(part.constraints):
+        r = c.response
+        if isinstance(r, MaxVonMises) and r.within is None and stress_regions > 1:
+            if boxes is None:
+                boxes = regional_boxes(probe.centers[~dm.void], probe.grid.h, stress_regions)
+            for j, box in enumerate(boxes):
+                regional = MaxVonMises(P=r.P, relax=r.relax, name=f"{r.label}[{j}]",
+                                       ignore_near_bcs=r.ignore_near_bcs, within=box)
+                internal.append((i, regional, c.sense))
+                hidden.append(regional.label)
+            study.monitor.append(r)   # still evaluated, for reports and checks
+        else:
+            internal.append((i, r, c.sense))
+    study.constraints = [Constraint(r, sense, part.constraints[i].limit) for i, r, sense in internal]
     an = study.analysis(backend)
     disc = an.discretization
-    radius = max(part.process.min_feature, 1.5 * disc.grid.h)
-    dm = DesignMap(part, disc.grid, disc.centers, radius)
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
-    has_stress = any(isinstance(r, MaxVonMises) for r in study.responses())
+    stress = [r for r in study.responses() if isinstance(r, MaxVonMises)]
+    has_stress_limit = any(isinstance(c.response, MaxVonMises) for c in part.constraints)
+    if move is None:
+        move = 0.05 if has_stress_limit else 0.2
+    targets = [c.limit for c in part.constraints]   # what the density model aims at
     z = np.full(dm.n, _initial_fraction(part, an, dm) if init is None else init)
-    opt = MMA(dm.n, max(len(part.constraints), 1), 0.0, 1.0, move=move)
+    opt = MMA(dm.n, max(len(internal), 1), 0.0, 1.0, move=move)
+    history: list[dict] = []
+    state = {"initial": None, "f_ref": None, "beta": 1.0}
 
-    beta, since_beta, history = 1.0, 0, []
-    initial = f_ref = None
-    converged, message = False, f"stopped at maxiter={maxiter}"
-    for it in range(maxiter):
-        rho, chain = dm(z, beta)
-        ev = an.run_density(rho)
-        if has_stress and it % 10 == 0:
-            calibrate_stress(study, ev)
-            ev = an.run_density(rho)
-        if initial is None:
-            initial, f_ref = ev, abs(ev.responses[obj]) or 1.0
+    def evaluate(rho, gradients=True, damping=0.5):
+        ev = an.run_density(rho, gradients)
+        scales = an.stress_scales
+        for r in stress:  # S is linear in scale, so rescale without re-solving
+            lab = r.label
+            raw = ev.responses[lab] / scales[lab]
+            target = ev.peaks[lab] / raw
+            new = target if state["initial"] is None else (1 - damping) * scales[lab] + damping * target
+            ev.responses[lab] = new * raw
+            if gradients:
+                ev.gradients[lab] = ev.gradients[lab] * (new / scales[lab])
+            scales[lab] = new
+        return ev
 
-        f0 = sign * ev.responses[obj] / f_ref
-        df0 = chain(sign * ev.gradients[obj] / f_ref)
-        if part.constraints:
-            g, dg = [], []
-            for c in part.constraints:
-                lab, s = c.response.label, (1.0 if c.sense == "<=" else -1.0)
-                g.append(s * (ev.responses[lab] / c.limit - 1.0))
-                dg.append(chain(s * ev.gradients[lab] / c.limit))
-        else:  # MMA needs at least one constraint: an inactive dummy
-            g, dg = [-1.0], [np.zeros(dm.n)]
+    def iterate(z, n_iters, beta_every_):
+        since_beta, change = 0, 1.0
+        for _ in range(n_iters):
+            beta = state["beta"]
+            rho, chain = dm(z, beta)
+            ev = evaluate(rho)
+            if state["initial"] is None:
+                state["initial"], state["f_ref"] = ev, abs(ev.responses[obj]) or 1.0
+            f0 = sign * ev.responses[obj] / state["f_ref"]
+            df0 = chain(sign * ev.gradients[obj] / state["f_ref"])
+            if internal:
+                g, dg = [], []
+                for i, r, sense in internal:
+                    lab, lim, sg = r.label, targets[i], (1.0 if sense == "<=" else -1.0)
+                    g.append(sg * (ev.responses[lab] / lim - 1.0))
+                    dg.append(chain(sg * ev.gradients[lab] / lim))
+            else:  # MMA needs at least one constraint: an inactive dummy
+                g, dg = [-1.0], [np.zeros(dm.n)]
 
-        z_new = opt.step(z, f0, df0, np.array(g), np.vstack(dg))
-        change = float(np.abs(z_new - z).max())
-        z = z_new
-        r = rho[dm.free]
-        history.append({"iter": it, "beta": beta, "change": change,
-                        "grey": float(np.mean(4 * r * (1 - r))), **ev.responses})
-        if verbose:
-            cons = "  ".join(f"{c.response.label}={ev.responses[c.response.label]:.4g}"
-                             for c in part.constraints)
-            print(f"  it {it:3d}  beta {beta:4.0f}  {obj}={ev.responses[obj]:.5g}  {cons}  "
-                  f"change {change:.3f}", flush=True)
+            z_new = opt.step(z, f0, df0, np.array(g), np.vstack(dg))
+            change = float(np.abs(z_new - z).max())
+            z = z_new
+            r = rho[dm.free]
+            history.append({"iter": len(history), "beta": beta, "change": change,
+                            "grey": float(np.mean(4 * r * (1 - r))), **ev.responses})
+            if verbose:
+                cons = "  ".join(f"{c.response.label}={ev.responses[c.response.label]:.4g}"
+                                 for c in part.constraints)
+                print(f"  it {len(history) - 1:3d}  beta {beta:4.0f}  {obj}={ev.responses[obj]:.5g}  "
+                      f"{cons}  change {change:.3f}", flush=True)
 
-        since_beta += 1
-        if beta < beta_max and (since_beta >= beta_every or change < tol):
-            beta, since_beta = min(2 * beta, beta_max), 0
-            # A steep projection turns small z steps into large rho jumps.
-            opt.move = move * min(1.0, 4.0 / beta)
+            since_beta += 1
+            if beta < beta_max and (since_beta >= beta_every_ or change < tol):
+                state["beta"], since_beta = min(2 * beta, beta_max), 0
+                # A steep projection turns small z steps into large rho jumps.
+                opt.move = move * min(1.0, 4.0 / state["beta"])
+                opt.reset()
+            elif beta >= beta_max and change < tol:
+                return z, True, f"converged (max change {change:.4f} < {tol})"
+        return z, False, f"stopped after {n_iters} iterations (max change {change:.3f})"
+
+    def finish(z):
+        rho, _ = dm(z, state["beta"])
+        final = evaluate(rho, gradients=False, damping=1.0)
+        shape, level = density_to_shape(part, disc.grid, dm.filtered(z), rho, dm.radius)
+        return rho, final, shape, level
+
+    z, converged, message = iterate(z, maxiter, beta_every)
+    rho, final, shape, level = finish(z)
+
+    checks, best = [], None
+    if check_voxel:
+        for rnd in range(check_rounds + 1):
+            ev = verify(part.to_study(shape), {}, check_voxel, backend)
+            model = {c.response.label: _value(final, c.response.label) for c in part.constraints}
+            shape_vals = {k: _value(ev, k) for k in ev.responses}
+            viol = [_violation(c, shape_vals[c.response.label]) for c in part.constraints]
+            feasible = all(v <= check_tol for v in viol)
+            checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
+                           "model": model, "check": shape_vals, "feasible": feasible})
+            if verbose:
+                desc = ", ".join(f"{c.response.label} {shape_vals[c.response.label]:.4g} "
+                                 f"(limit {c.limit:g})" for c in part.constraints)
+                print(f"check {rnd} on the shape at {check_voxel:g} mm: {desc}", flush=True)
+            score = sign * shape_vals[obj]
+            if feasible and (best is None or score < best[0]):
+                best = (score, rnd, rho, final, shape, level, converged, message)
+
+            # Re-aim the density model's targets using the model/shape ratio
+            # measured at the current design: the target becomes the model
+            # value that should put the shape on the limit.  Violated
+            # constraints move fully; near-binding ones with >10% slack on the
+            # shape move by the square root (damped: the ratio drifts as the
+            # design changes, so full loosening steps overshoot).
+            moved = []
+            for i, c in enumerate(part.constraints):
+                lab = c.response.label
+                ratio = c.limit / shape_vals[lab]
+                near = (model[lab] >= 0.8 * targets[i]) if c.sense == "<="                     else (model[lab] <= 1.25 * targets[i])
+                if viol[i] > check_tol:
+                    targets[i] = model[lab] * ratio
+                    moved.append(i)
+                elif viol[i] < -0.10 and near:
+                    targets[i] = model[lab] * np.sqrt(ratio)
+                    moved.append(i)
+            if not moved or rnd == check_rounds:
+                break
+            if verbose:
+                print("  new targets for the density model: " + ", ".join(
+                    f"{part.constraints[i].response.label} {targets[i]:.4g}" for i in moved), flush=True)
             opt.reset()
-        elif beta >= beta_max and change < tol:
-            converged, message = True, f"converged (max change {change:.4f} < {tol})"
-            break
+            z, converged, message = iterate(z, refine_iters, beta_every)
+            rho, final, shape, level = finish(z)
 
-    rho, _ = dm(z, beta)
-    final = an.run_density(rho, gradients=False)
-    if has_stress:
-        calibrate_stress(study, final)
-    shape, level = density_to_shape(part, disc.grid, dm.filtered(z), rho, dm.radius)
-    return GenerationResult(part, shape, rho, initial, final, dm, history, converged, message,
-                            time.time() - t0, final.backend, level)
+    if best is not None and best[1] != len(checks) - 1:  # an earlier round was better
+        _, rnd, rho, final, shape, level, converged, message = best
+        message += f"; returning the design from check round {rnd}"
+    result = GenerationResult(part, shape, rho, state["initial"], final, dm, history, converged,
+                              message, time.time() - t0, final.backend, level)
+    result.checks = checks
+    result.chosen_round = best[1] if best is not None else (len(checks) - 1 if checks else None)
+    result.check_tol = check_tol
+    result.internal = hidden
+    return result

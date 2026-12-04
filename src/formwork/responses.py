@@ -103,21 +103,40 @@ class Displacement(Response):
 
 @dataclass(eq=False)
 class MaxVonMises(Response):
-    """Smooth upper estimate of peak von Mises stress (MPa).
+    """Smooth estimate of peak von Mises stress (MPa).
 
-    Uses relaxed element stress ``s_e = rho_e**relax * vm_e`` (so void
-    elements carry no stress) aggregated with a P-norm.  ``scale`` is
-    recalibrated by the optimizer between rounds so the aggregate tracks the
-    actual peak (Le et al., 2010); backends report that peak in
-    ``Evaluation.peaks``.  Stress is sampled at element centres, which
-    under-reads surface stress by roughly h/2 of the stress gradient: always
-    check the final design with a body-fitted solver.
+    The value is a P-norm of relaxed stress samples ``w**relax * vm``, where
+    ``w`` says how much a sample point is inside the material (so void carries
+    no stress).  For an explicit shape the samples are the finite-cell
+    sub-cell centres; for a density field (topology optimization) they are
+    element centres.  The aggregate is multiplied by a scale that the
+    optimizer recalibrates so it tracks the true peak (Le et al., 2010).
+    That scale is solver state, kept on the ``Analysis``
+    (``stress_scales``), not on this declaration.
+
+    The true peak is reported in ``Evaluation.peaks``.  For an explicit shape
+    it is recovered on the surface (``Discretization.surface_von_mises``);
+    for a density field it is the largest relaxed element-centre stress.
+
+    ``ignore_near_bcs`` (mm) leaves out elements whose centre is that close
+    to a support or load node.  A rigid clamp or a uniformly spread load is
+    an idealization with a stress singularity at its edge: the peak there
+    grows without bound as the grid is refined and no amount of material
+    removes it.  Ignoring a zone of a voxel or two is standard practice;
+    the stress there needs a proper joint model (contact, bolt preload),
+    not this response.
+
+    ``within`` restricts the measure to a region, e.g. a tighter limit near
+    a weld, or several regional constraints instead of one global one.
     """
 
     P: float = 8.0
     relax: float = 0.5
-    scale: float = 1.0
     name: str = "max_von_mises"
+    ignore_near_bcs: float = 0.0
+    within: Shape | None = None   # only count elements whose centre is inside this shape
+
+    _legacy_fields = ("scale",)   # stored on the response before 0.2; ignored on load
 
 
 # ---------------------------------------------------------------------------

@@ -142,76 +142,82 @@
   "objective": {
     "type": "Minimize",
     "response": {
-      "type": "Compliance",
-      "name": "compliance"
+      "type": "Mass",
+      "name": "mass"
     }
   },
   "constraints": [
     {
       "type": "Constraint",
       "response": {
-        "type": "Mass",
-        "name": "mass"
+        "type": "MaxVonMises",
+        "P": 8.0,
+        "relax": 0.5,
+        "name": "max_von_mises",
+        "ignore_near_bcs": 3.3333333333333335,
+        "within": null
       },
       "sense": "<=",
-      "limit": 0.1
+      "limit": 133.33333333333334
+    },
+    {
+      "type": "Constraint",
+      "response": {
+        "type": "Displacement",
+        "region": {
+          "type": "Region",
+          "name": "load_pad",
+          "selector": {
+            "type": "Box",
+            "center": [
+              {
+                "type": "Const",
+                "value": 114.0
+              },
+              {
+                "type": "Const",
+                "value": 20.0
+              },
+              {
+                "type": "Const",
+                "value": 80.0
+              }
+            ],
+            "size": [
+              {
+                "type": "Const",
+                "value": 12.0
+              },
+              {
+                "type": "Const",
+                "value": 14.0
+              },
+              {
+                "type": "Const",
+                "value": 1.0
+              }
+            ],
+            "round": {
+              "type": "Const",
+              "value": 0.0
+            }
+          }
+        },
+        "direction": [
+          0.0,
+          0.0,
+          -1.0
+        ],
+        "name": "tip_deflection"
+      },
+      "sense": "<=",
+      "limit": 0.6
     }
   ],
   "monitor": [
     {
-      "type": "Displacement",
-      "region": {
-        "type": "Region",
-        "name": "load_pad",
-        "selector": {
-          "type": "Box",
-          "center": [
-            {
-              "type": "Const",
-              "value": 114.0
-            },
-            {
-              "type": "Const",
-              "value": 20.0
-            },
-            {
-              "type": "Const",
-              "value": 80.0
-            }
-          ],
-          "size": [
-            {
-              "type": "Const",
-              "value": 12.0
-            },
-            {
-              "type": "Const",
-              "value": 14.0
-            },
-            {
-              "type": "Const",
-              "value": 1.0
-            }
-          ],
-          "round": {
-            "type": "Const",
-            "value": 0.0
-          }
-        }
-      },
-      "direction": [
-        0.0,
-        0.0,
-        -1.0
-      ],
-      "name": "tip_deflection"
-    },
-    {
-      "type": "MaxVonMises",
-      "P": 8.0,
-      "relax": 0.5,
-      "scale": 1.0,
-      "name": "max_von_mises"
+      "type": "Compliance",
+      "name": "compliance"
     }
   ],
   "envelope": null,
@@ -223,7 +229,8 @@
     "type": "Settings",
     "penal": 3.0,
     "emin": 1e-06,
-    "projection_width": 0.5
+    "projection_width": 1.0,
+    "cells": 3
   },
-  "name": "generative_bracket"
+  "name": "generative_bracket_mass"
 }

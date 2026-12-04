@@ -1,0 +1,1115 @@
+# Formwork theory manual: the mathematics of generative design
+
+**Version:** describes formwork 0.2.0. **Status:** living document. When the
+code's mathematics changes, change this document in the same commit.
+
+**Scope.** This manual states, in one notation, every mathematical model that
+`fw.generate` and the analyses it relies on use:
+
+- the elasticity problem and its voxel discretization;
+- the two material models: finite cell for explicit shapes, SIMP for density fields;
+- the responses and their sensitivities;
+- density filtering, projection and continuation;
+- the optimizer (MMA);
+- the stress constraint machinery;
+- the conversion of a density field into a shape;
+- the shape check-and-correct loop.
+
+It also records what each model is known to get right, what it does not, and
+which open problems remain (§13).
+
+**Conventions.** The notation follows the topology optimization literature
+where a convention exists. The main sources are:
+
+- Bendsøe & Sigmund (2003) for SIMP;
+- Wang, Lazarov & Sigmund (2011) for filtering and projection;
+- Le et al. (2010) for stress aggregation;
+- Svanberg (1987, 2007) for MMA;
+- Parvizian, Düster & Rank (2007) and Schillinger & Ruess (2015) for the
+  finite cell method.
+
+Where the code departs from a convention, the departure is stated. §14 maps
+each symbol to its identifier in the code.
+
+---
+
+## Contents
+
+1. [Notation](#1-notation)
+2. [Problem statements](#2-problem-statements)
+3. [Linear elasticity and its discretization](#3-linear-elasticity-and-its-discretization)
+4. [Geometry: signed distance functions](#4-geometry-signed-distance-functions)
+5. [Material model A: finite cell method for explicit shapes](#5-material-model-a-finite-cell-method-for-explicit-shapes)
+6. [Material model B: SIMP for density fields](#6-material-model-b-simp-for-density-fields)
+7. [Responses and sensitivities](#7-responses-and-sensitivities)
+8. [Stress: aggregation, relaxation, normalization, recovery](#8-stress-aggregation-relaxation-normalization-recovery)
+9. [Design parametrization for generation: interfaces, filter, projection](#9-design-parametrization-for-generation-interfaces-filter-projection)
+10. [Optimizers](#10-optimizers)
+11. [From density to shape](#11-from-density-to-shape)
+12. [Check and correct: closing the model-to-shape gap](#12-check-and-correct-closing-the-model-to-shape-gap)
+13. [Verification status and open problems](#13-verification-status-and-open-problems)
+14. [Symbol-to-code map](#14-symbol-to-code-map)
+15. [References](#15-references)
+
+---
+
+## 1. Notation
+
+Scalars are italic ($E$, $h$). Vectors and matrices over degrees of freedom
+(DOFs) or elements are bold ($\mathbf u$, $\mathbf K$, $\boldsymbol\rho$).
+A subscript $e$ denotes an element-level quantity ($\mathbf u_e \in \mathbb
+R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
+
+| Symbol | Meaning |
+|---|---|
+| $D \subset \mathbb R^3$ | Analysis domain, an axis-aligned box (`Domain`) |
+| $\Omega(\boldsymbol\theta) \subseteq D$ | The part (material region) |
+| $\Gamma_D,\ \Gamma_N$ | Supported and loaded boundary regions |
+| $h$ | Voxel edge length; elements are cubes of side $h$ |
+| $N_e,\ N_n$ | Number of elements and nodes of the voxel grid |
+| $n_{\text{dof}} = 3N_n$ | Number of displacement DOFs |
+| $\mathbf u,\ \mathbf f$ | Global displacement and load vectors |
+| $\mathbf K$ | Global stiffness matrix (free-free block after constraints) |
+| $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Isotropic elasticity matrix (Voigt), $E_0$ Young's modulus, $\nu$ Poisson's ratio |
+| $\mathbf B(\boldsymbol\xi)$ | Strain–displacement matrix at natural point $\boldsymbol\xi \in [-1,1]^3$ |
+| $\mathbf V$ | Von Mises quadratic form, $\sigma_{\text{vm}}^2 = \boldsymbol\sigma^{\mathsf T}\mathbf V\boldsymbol\sigma$ |
+| $\phi(\mathbf x;\boldsymbol\theta)$ | Signed distance function (SDF), negative inside $\Omega$ |
+| $\boldsymbol\theta \in \mathbb R^{n_\theta}$ | CAD design parameters (parametric studies) |
+| $n_c$ | Finite-cell sub-cells per voxel edge; $Q = n_c^3$ sub-cells per element |
+| $k \in \{1,\dots,Q\}$ | Sub-cell index; $\boldsymbol\xi_k$ sub-cell centre, $\mathbf x_{ek}$ its position in element $e$ |
+| $\alpha_{ek}$ | Fill (inside-ness) of sub-cell $k$ of element $e$ |
+| $\boldsymbol\rho \in [0,1]^{n}$ | Design variables, one per free voxel (generation) |
+| $\tilde{\boldsymbol\rho}$ | Filtered density |
+| $\bar{\boldsymbol\rho}$ | Physical (projected) density |
+| $r$ | Filter radius |
+| $\beta,\ \eta$ | Projection sharpness and threshold ($\eta = 1/2$) |
+| $p$ | SIMP penalization exponent ($p = 3$) |
+| $E_{\min}$ | Void stiffness, $E_{\min} = \epsilon E_0$, $\epsilon = 10^{-6}$ |
+| $q$ | Stress relaxation exponent ($q = 1/2$) |
+| $P$ | P-norm exponent of the stress aggregate ($P = 8$) |
+| $c$ | Stress normalization factor (adaptive) |
+| $\kappa_e \in \{0,1\}$ | Stress mask: whether element $e$ counts in a stress response |
+| $g_i,\ \bar g_i$ | Constraint response $i$ and its limit |
+| $\hat g_i$ | Internal target the density model aims at (§12) |
+| $\lambda$ | Adjoint vector |
+| $\tau$ | Iso-level at which a density field is cut into a shape |
+
+---
+
+## 2. Problem statements
+
+Formwork solves two families of design problems on one analysis core.
+
+### 2.1 Parametric shape optimization (`fw.optimize`)
+
+Given a CAD shape $\Omega(\boldsymbol\theta)$ defined by its SDF, with box
+bounds $\boldsymbol\theta^{\min} \le \boldsymbol\theta \le \boldsymbol\theta^{\max}$:
+
+$$
+\begin{aligned}
+\min_{\boldsymbol\theta}\quad & f\big(\mathbf u(\boldsymbol\theta),\boldsymbol\theta\big)\\
+\text{s.t.}\quad & g_i\big(\mathbf u(\boldsymbol\theta),\boldsymbol\theta\big) \le \bar g_i,\quad i=1,\dots,m,\\
+& \mathbf K(\boldsymbol\theta)\,\mathbf u(\boldsymbol\theta) = \mathbf f,\\
+& \boldsymbol\theta^{\min} \le \boldsymbol\theta \le \boldsymbol\theta^{\max}.
+\end{aligned}
+\tag{2.1}
+$$
+
+$n_\theta$ is small ($\lesssim 50$). The stiffness comes from material model A
+(§5).
+
+### 2.2 Requirements-driven generation (`fw.generate`)
+
+A `Part` gives:
+
+- the domain $D$;
+- the interfaces, which fix some voxels solid ($\mathcal S$) and some void ($\mathcal V$);
+- the material, loads and supports;
+- an objective and constraints.
+
+The design is one density variable per free voxel,
+$\mathcal F = \{1..N_e\} \setminus (\mathcal S \cup \mathcal V)$, $n = |\mathcal F|$:
+
+$$
+\begin{aligned}
+\min_{\boldsymbol\rho \in [0,1]^n}\quad & f\big(\bar{\boldsymbol\rho}(\boldsymbol\rho)\big)\\
+\text{s.t.}\quad & g_i\big(\bar{\boldsymbol\rho}(\boldsymbol\rho)\big) \le \hat g_i,\quad i=1,\dots,m,\\
+& \mathbf K(\bar{\boldsymbol\rho})\,\mathbf u = \mathbf f.
+\end{aligned}
+\tag{2.2}
+$$
+
+The stiffness comes from material model B (§6). The map
+$\boldsymbol\rho \mapsto \bar{\boldsymbol\rho}$ is the filter and projection
+chain of §9. The targets $\hat g_i$ start at the user's limits $\bar g_i$.
+They are then moved by the check-and-correct loop (§12), so that the
+*extracted shape* $\Omega_\tau(\tilde{\boldsymbol\rho})$ (§11), analysed with
+model A, satisfies the user's limits:
+
+$$
+g_i^{A}\big(\Omega_\tau(\tilde{\boldsymbol\rho})\big) \le \bar g_i\ (1 + t_{\text{check}}),\qquad t_{\text{check}} = 0.02 .
+\tag{2.3}
+$$
+
+The constraints the user wrote are never changed; only the internal targets
+$\hat g_i$ are.
+
+The relation between (2.2) and (2.3) is the central modelling issue of the
+generative tool:
+
+- (2.2) is the problem the optimizer can differentiate;
+- (2.3) is the statement about the part.
+
+§12 is the bridge between them.
+
+---
+
+## 3. Linear elasticity and its discretization
+
+### 3.1 Continuous problem
+
+Small-strain, isotropic linear elasticity, static, one load case. Find
+$\mathbf u \in \mathcal U = \{\mathbf v \in H^1(D)^3 : \mathbf v = 0 \text{ on } \Gamma_D\}$
+such that
+
+$$
+a(\mathbf u, \mathbf v) = \ell(\mathbf v)\quad\forall\,\mathbf v \in \mathcal U,
+\qquad
+a(\mathbf u,\mathbf v) = \int_D E(\mathbf x)\, \boldsymbol\varepsilon(\mathbf v)^{\mathsf T}\hat{\mathbf D}\,\boldsymbol\varepsilon(\mathbf u)\,\mathrm d\mathbf x,
+\qquad
+\ell(\mathbf v) = \int_{\Gamma_N} \mathbf t\cdot\mathbf v\,\mathrm dS .
+\tag{3.1}
+$$
+
+The geometry enters only through the modulus field $E(\mathbf x)$. In the
+fictitious-domain (immersed) setting this field is $E_0$ in $\Omega$ and
+$E_{\min}$ in $D \setminus \Omega$. Formwork never meshes $\Omega$.
+
+**Voigt convention.** Strain and stress are ordered
+$[xx,\ yy,\ zz,\ yz,\ xz,\ xy]$ with *engineering* shear strains
+($\gamma_{yz} = 2\varepsilon_{yz}$). Then
+
+$$
+\hat{\mathbf D} = \frac{1}{(1+\nu)(1-2\nu)}
+\begin{bmatrix}
+1-\nu & \nu & \nu & & & \\
+\nu & 1-\nu & \nu & & & \\
+\nu & \nu & 1-\nu & & & \\
+& & & \tfrac{1-2\nu}{2} & & \\
+& & & & \tfrac{1-2\nu}{2} & \\
+& & & & & \tfrac{1-2\nu}{2}
+\end{bmatrix},
+\qquad
+\mathbf V = \begin{bmatrix}
+1 & -\tfrac12 & -\tfrac12 & & & \\
+-\tfrac12 & 1 & -\tfrac12 & & & \\
+-\tfrac12 & -\tfrac12 & 1 & & & \\
+& & & 3 & & \\ & & & & 3 & \\ & & & & & 3
+\end{bmatrix}.
+\tag{3.2}
+$$
+
+$\mathbf D_0 = E_0\hat{\mathbf D}$ and
+$\sigma_{\text{vm}}(\boldsymbol\sigma) = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf V\boldsymbol\sigma}$.
+
+### 3.2 Voxel grid and the trilinear hexahedron
+
+$D$ is covered by $n_x \times n_y \times n_z$ cubes of side $h$. The grid
+starts at the domain's lower corner and may overshoot the upper corner by
+less than one voxel. Each element is an 8-node trilinear hexahedron
+($Q_1$). In natural coordinates $\boldsymbol\xi \in [-1,1]^3$, with node
+$a$ at $\hat{\boldsymbol\xi}_a \in \{-1,1\}^3$:
+
+$$
+N_a(\boldsymbol\xi) = \tfrac18 \prod_{j=1}^3 \big(1 + \hat\xi_{a,j}\,\xi_j\big),
+\qquad
+\frac{\partial N_a}{\partial x_j} = \frac{2}{h}\,\frac{\partial N_a}{\partial \xi_j},
+\qquad
+\det\mathbf J = (h/2)^3 .
+\tag{3.3}
+$$
+
+$\mathbf B(\boldsymbol\xi) \in \mathbb R^{6\times 24}$ maps the element DOFs
+$\mathbf u_e$ to Voigt strain, and the stress at a point is
+$\boldsymbol\sigma = \mathbf D_0 \mathbf B(\boldsymbol\xi)\mathbf u_e$.
+The unit-modulus element stiffness is
+
+$$
+\hat{\mathbf K}^0 = \int_{[-1,1]^3} \mathbf B^{\mathsf T}\hat{\mathbf D}\mathbf B\ \det\mathbf J\ \mathrm d\boldsymbol\xi ,
+\tag{3.4}
+$$
+
+integrated with $2\times2\times2$ Gauss points. Every element is the same
+cube, so $\hat{\mathbf K}^0$ is computed once.
+
+### 3.3 Stiffness as a weighted basis
+
+Both material models (§5, §6) write each element's stiffness as a weighted
+sum of fixed unit-modulus basis matrices:
+
+$$
+\mathbf K_e = E_0 \sum_{k=1}^{Q} s_{ek}\,\hat{\mathbf K}_k ,
+\qquad
+\mathbf K = \mathop{\mathsf A}_{e=1}^{N_e} \mathbf K_e .
+\tag{3.5}
+$$
+
+Here $\mathsf A$ is standard assembly. Model B is the case $Q = 1$,
+$\hat{\mathbf K}_1 = \hat{\mathbf K}^0$. Model A uses the finite-cell basis
+of §5. Because the weights $s_{ek}$ enter linearly,
+
+$$
+\frac{\partial \mathbf K}{\partial s_{ek}} = E_0\,\mathsf A_e\big(\hat{\mathbf K}_k\big),
+\qquad
+\mathbf a^{\mathsf T}\frac{\partial\mathbf K}{\partial s_{ek}}\mathbf b = E_0\,\mathbf a_e^{\mathsf T}\hat{\mathbf K}_k\mathbf b_e .
+\tag{3.6}
+$$
+
+This one contraction (`LinearElastic.contract`) is all the physics needed
+for every sensitivity in §7.
+
+### 3.4 Boundary conditions
+
+- **Supports** (`Fixed`) set the selected DOFs of every grid node inside a
+  support region's selector shape to zero (homogeneous Dirichlet).
+- **Loads** (`Force`) spread a total force $\mathbf F$ evenly over the
+  $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$.
+
+This is a nodal, not a consistent, traction load. Both are idealizations
+with singular stress at the region's edge (§8.5).
+
+**Region selection.** A region selects the nodes $\mathbf x_a$ with
+$\phi_{\text{sel}}(\mathbf x_a) \le 10^{-6} + 0.01h$. If none qualify, the
+tolerance falls back to the nearest node layer within $h/2$. With symmetry
+(§3.5), this fallback searches both halves together.
+
+### 3.5 Mirror symmetry
+
+With `Domain(symmetry="y")`, only the half $y \ge y_0$ (the domain's
+mid-plane) is discretized. A model qualifies only if it is symmetric: the
+loads and the supports, taken as wholes, must equal their mirror images.
+This is verified, not assumed; a non-symmetric model is refused. The reduced
+problem then holds:
+
+- **Plane condition:** $u_y = 0$ on the plane $y = y_0$.
+- **Load shares:** a region with $N_\Gamma^{\text{full}}$ nodes over the
+  *whole* part puts $\mathbf F\,w_a$ on each analysed node $a$, with
+  $w_a = \tfrac12 / N_\Gamma^{\text{full}}$ on the plane and
+  $1/N_\Gamma^{\text{full}}$ off it. The half-model therefore carries
+  exactly half the load wherever the region sits.
+- **Extensive responses** (mass, volume, compliance) are multiplied by
+  $\varsigma = 2$.
+- **Mean displacements** (§7.3) average over the full region; a mirrored
+  node contributes its mirror displacement, with the sign of $u_y$ reversed.
+
+### 3.6 Linear solve
+
+$\mathbf K_{ff}$ (the free-free block) is symmetric positive definite, and
+it is factored once per analysis. The NumPy backend uses SuperLU with
+$\texttt{MMD\_AT\_PLUS\_A}$ ordering and without pivoting. Pivoting is
+unnecessary for an SPD matrix, and partial pivoting on the $E_{\min}$-scale
+diagonals of void regions blew up fill-in by up to 25×. Every adjoint solve
+reuses the factors. The JAX backend offers the same direct path (host
+callback), or Jacobi-preconditioned CG.
+
+---
+
+## 4. Geometry: signed distance functions
+
+A shape is a tree of primitives and Boolean operations evaluated to an SDF
+$\phi(\mathbf x;\boldsymbol\theta)$. $\phi < 0$ inside, and $|\phi|$ is (at
+least near the surface) the distance to $\partial\Omega$. Sharp Booleans
+are $\min$ / $\max$. Blended Booleans with radius $k > 0$ use the polynomial
+smooth minimum:
+
+$$
+\operatorname{smin}_k(a,b) = b(1-\chi) + a\chi - k\,\chi(1-\chi),
+\qquad
+\chi = \operatorname{clamp}\!\Big(\tfrac12 + \tfrac{b-a}{2k},\,0,\,1\Big),
+\qquad
+\operatorname{smax}_k(a,b) = -\operatorname{smin}_k(-a,-b).
+\tag{4.1}
+$$
+
+Union is $\operatorname{smin}$, intersection is $\operatorname{smax}$, and
+difference is $\operatorname{smax}(a,-b)$.
+
+**Remarks.**
+
+- Booleans of SDFs are *not* SDFs in general. Away from the surface they
+  bound the distance from below, and they have kinks on medial surfaces
+  (points equidistant from two faces). Both matter for §5: the fill uses
+  $\phi$ only within one sub-cell of the surface, where it is accurate. At a
+  medial kink, the derivative in $\boldsymbol\theta$ is one-sided (§13.2).
+- **Derivatives in $\boldsymbol\theta$** come from forward-mode dual numbers
+  (`ad.Dual`) on the NumPy backend and from reverse mode on the JAX backend.
+  Forward mode costs $O(n_\theta \times N_e Q)$, which suits few parameters
+  and many points.
+- A `SampledField` is an SDF stored on a regular grid and interpolated
+  trilinearly. Generated designs (§11) are stored in this form.
+
+---
+
+## 5. Material model A: finite cell method for explicit shapes
+
+Used by `Analysis.run`: parametric studies, `verify`, and the shape check of
+`generate`. It is a finite cell method (FCM; Parvizian, Düster & Rank 2007)
+with a smoothed indicator, chosen so that every response is $C^1$ in
+$\boldsymbol\theta$.
+
+### 5.1 Sub-cell basis
+
+Each element is divided into $Q = n_c^3$ congruent sub-cells (default
+$n_c = 3$, so $Q = 27$). Sub-cell $k$ has centre $\boldsymbol\xi_k$ and
+occupies $\square_k \subset [-1,1]^3$. Its unit-modulus stiffness is
+
+$$
+\hat{\mathbf K}_k = \int_{\square_k} \mathbf B^{\mathsf T}\hat{\mathbf D}\mathbf B\ \det\mathbf J\ \mathrm d\boldsymbol\xi,
+\qquad
+\sum_{k=1}^Q \hat{\mathbf K}_k = \hat{\mathbf K}^0 ,
+\tag{5.1}
+$$
+
+integrated with $2\times2\times2$ Gauss points inside $\square_k$. The
+integrand is a polynomial of degree at most 2 in each $\xi_j$, so this rule
+is exact. The identity in (5.1) therefore holds to rounding error: a fully
+solid element recovers the standard element exactly.
+
+### 5.2 Smoothed fill
+
+Each sub-cell gets a fill $\alpha_{ek} \in [0,1]$ from the SDF at its
+centre $\mathbf x_{ek}$:
+
+$$
+\alpha_{ek} = H\!\Big(\!-\frac{\phi(\mathbf x_{ek};\boldsymbol\theta)}{w}\Big),
+\qquad
+H(t) = \begin{cases}
+0 & t \le -1\\
+\tfrac12(1+t)^2 & -1 < t \le 0\\
+1 - \tfrac12(1-t)^2 & 0 < t < 1\\
+1 & t \ge 1
+\end{cases},
+\qquad
+w = \frac{h}{n_c}.
+\tag{5.2}
+$$
+
+$H$ is the integral of the hat function $\Lambda(t) = \max(0, 1-|t|)$, so it
+is $C^1$ and piecewise quadratic. The ramp half-width $w$ is one sub-cell
+(`Settings.projection_width = 1`).
+
+**Proposition 5.1 (volume is linear in a flat face's position).** Take a
+column of sub-cell centres at spacing $w$, and a flat face crossing it at
+position $s$, with $\phi = x - s$ along the column. Then
+
+$$
+\frac{\mathrm d}{\mathrm ds}\sum_k \alpha_k\,w = \sum_k \Lambda\Big(\frac{s - x_k}{w}\Big) = 1 ,
+$$
+
+because integer-shifted hat functions form a partition of unity. The
+discrete volume $\sum_k \alpha_k w$ therefore moves exactly with the face,
+and its derivative never jumps when the face crosses a sample. Corollary:
+volume follows the geometry with no staircase error for faces away from the
+domain boundary. A face *on* the domain boundary loses the outer half of its
+ramp, which costs about 1–2% of volume (§13.1).
+
+Earlier ramps failed this test, which is why $H$ was chosen:
+
+- tanh is not a partition of unity;
+- a linear ramp is $C^0$, so derivatives disagree at ties;
+- smoothstep has zero slope where faces align with samples, so the gradient vanishes there.
+
+### 5.3 Model fields
+
+From the fills, model A defines three element fields:
+
+$$
+v_e = \frac1Q\sum_k \alpha_{ek}\ \ (\text{volume fraction}),
+\qquad
+s_{ek} = \epsilon + (1-\epsilon)\,\alpha_{ek}\ \ (\text{stiffness weights in (3.5)}),
+\qquad
+\omega_{ek} = \max\!\Big(H\!\big(1 - \tfrac{\phi(\mathbf x_{ek})}{w}\big),\ 10^{-9}\Big)\ \ (\text{stress-sample weights}).
+\tag{5.3}
+$$
+
+There is no penalization: a half-filled sub-cell has half the stiffness
+where it is. The stress weight $\omega$ uses the ramp shifted outward by one
+width. A sample exactly on the surface therefore counts fully, and a sample
+one sub-cell inside counts fully. The floor of $10^{-9}$ keeps
+$\omega^{q-1}$ finite in (8.4).
+
+### 5.4 Derivatives with respect to the parameters
+
+By the chain rule through (5.2):
+
+$$
+\frac{\partial\alpha_{ek}}{\partial\boldsymbol\theta} = -\frac{1}{w}\,\Lambda\!\Big(\!-\frac{\phi_{ek}}{w}\Big)\,\frac{\partial\phi_{ek}}{\partial\boldsymbol\theta},
+\qquad
+\frac{\partial s_{ek}}{\partial\boldsymbol\theta} = (1-\epsilon)\frac{\partial\alpha_{ek}}{\partial\boldsymbol\theta},
+\qquad
+\frac{\partial v_e}{\partial\boldsymbol\theta} = \frac1Q\sum_k\frac{\partial\alpha_{ek}}{\partial\boldsymbol\theta},
+\tag{5.4}
+$$
+
+and similarly for $\omega$. Every response $R$ is a function of the fields
+$(\mathbf v, \mathbf s, \boldsymbol\omega)$ and of $\mathbf u$. The backend
+computes the partials $\partial R/\partial(\mathbf v,\mathbf s,\boldsymbol\omega)$,
+including the adjoint term (§7). It then contracts them with (5.4):
+
+$$
+\frac{\mathrm dR}{\mathrm d\boldsymbol\theta}
+= \sum_e \frac{\partial R}{\partial v_e}\frac{\partial v_e}{\partial\boldsymbol\theta}
++ \sum_{e,k}\frac{\partial R}{\partial s_{ek}}\frac{\partial s_{ek}}{\partial\boldsymbol\theta}
++ \sum_{e,k}\frac{\partial R}{\partial \omega_{ek}}\frac{\partial \omega_{ek}}{\partial\boldsymbol\theta}.
+\tag{5.5}
+$$
+
+This separation of geometry (fields) from physics (field partials) is the
+architectural core: the physics never sees $\boldsymbol\theta$.
+
+---
+
+## 6. Material model B: SIMP for density fields
+
+Used by `Analysis.run_density`, which is what `generate` optimizes. This is
+the modified SIMP model (Bendsøe 1989; Sigmund 2007):
+
+$$
+E(\bar\rho_e) = E_{\min} + \bar\rho_e^{\,p}\,(E_0 - E_{\min})
+\quad\Longleftrightarrow\quad
+s_{e1} = \epsilon + (1-\epsilon)\,\bar\rho_e^{\,p},\quad Q=1,
+\tag{6.1}
+$$
+
+with $p = 3$. The other fields are $v_e = \bar\rho_e$ and
+$\omega_{e1} = \bar\rho_e$, with one stress sample at the element centre
+($\boldsymbol\xi = \mathbf 0$). The field partials of §7 are therefore
+reused unchanged; only the chain to the variables differs:
+
+$$
+\frac{\mathrm dR}{\mathrm d\bar\rho_e} = \frac{\partial R}{\partial v_e} + (1-\epsilon)\,p\,\bar\rho_e^{\,p-1}\frac{\partial R}{\partial s_{e1}} + \frac{\partial R}{\partial \omega_{e1}} .
+\tag{6.2}
+$$
+
+Penalization is correct for *design*: it makes intermediate densities
+uneconomical and drives the design toward 0/1. It is wrong for *analysing* a
+shape: penalized cut cells are too soft, 25–60% in our validation before
+v0.2. That is why model A exists. The two models deliberately disagree on
+grey material, and §12 handles the consequence.
+
+---
+
+## 7. Responses and sensitivities
+
+Let $\varsigma$ be the symmetry factor (1, or 2 with a symmetry plane), and
+$V_e = h^3$. All gradients below are partials with respect to the model
+fields; (5.5) or (6.2) completes them.
+
+### 7.1 Mass and volume
+
+$$
+M = \varsigma\, \varrho\, 10^{-9} \sum_e V_e\, v_e\ \ [\text{kg}],
+\qquad
+\mathcal V = \varsigma \sum_e V_e\, v_e\ \ [\text{mm}^3],
+\qquad
+\frac{\partial M}{\partial v_e} = \varsigma\,\varrho\,10^{-9} V_e .
+\tag{7.1}
+$$
+
+The factor $10^{-9}$ converts mm³·kg/m³ to kg.
+
+### 7.2 Compliance
+
+$$
+C = \varsigma\,\mathbf f^{\mathsf T}\mathbf u,
+\qquad
+\frac{\partial C}{\partial s_{ek}} = -\varsigma\,E_0\,\mathbf u_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e .
+\tag{7.2}
+$$
+
+This is self-adjoint ($\boldsymbol\lambda = \mathbf u$).
+
+### 7.3 Mean displacement of a region
+
+$$
+\delta = \mathbf l^{\mathsf T}\mathbf u,
+\qquad
+\mathbf K\boldsymbol\lambda = \mathbf l,
+\qquad
+\frac{\partial\delta}{\partial s_{ek}} = -E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e .
+\tag{7.3}
+$$
+
+$\mathbf l$ averages the displacement along a unit direction $\mathbf d$
+over the region's nodes, the mirror image included under symmetry (§3.5).
+
+### 7.4 General adjoint form
+
+For any response $R(\mathbf u, \mathbf s, \boldsymbol\omega)$ with explicit
+partials, solve one adjoint system per response and contract:
+
+$$
+\mathbf K\boldsymbol\lambda = \frac{\partial R}{\partial\mathbf u},
+\qquad
+\frac{\mathrm dR}{\mathrm ds_{ek}} = \frac{\partial R}{\partial s_{ek}} - E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e .
+\tag{7.4}
+$$
+
+The cost is one back-substitution per response with the existing factors.
+Responses are registered per backend (`@NumpyBackend.implements`); a new
+response needs only $R$ and its partials.
+
+---
+
+## 8. Stress: aggregation, relaxation, normalization, recovery
+
+Stress is the hardest response. Formwork follows the established route:
+
+- **Relaxation**, to remove the singular optimum (Cheng & Guo 1997; the
+  qp-approach of Bruggi 2008).
+- **P-norm aggregation**, to replace a local maximum with one smooth
+  function (Duysinx & Sigmund 1998).
+- **Adaptive normalization**, to make the aggregate track the true peak
+  (Le et al. 2010).
+- **Regional constraints**, to restore locality (París et al. 2010; Le et
+  al. 2010).
+
+On top of that comes a shape-specific *recovery* of the reported peak.
+
+### 8.1 Stress samples
+
+Model A samples stress at the sub-cell centres. Model B samples it at the
+element centre. In both cases the sample stress is the solid-material stress:
+
+$$
+\boldsymbol\sigma_{ek} = \mathbf D_0\mathbf B(\boldsymbol\xi_k)\,\mathbf u_e,
+\qquad
+\sigma^{\text{vm}}_{ek} = \sqrt{\boldsymbol\sigma_{ek}^{\mathsf T}\mathbf V\boldsymbol\sigma_{ek}} .
+\tag{8.1}
+$$
+
+This is the "microscopic" stress of the stress-based topology optimization
+literature: the stress the solid material would carry under that strain.
+
+### 8.2 Relaxation and mask
+
+$$
+\sigma_{ek}^{\text{r}} = \kappa_e\,\omega_{ek}^{\,q}\,\sigma^{\text{vm}}_{ek},
+\qquad q = \tfrac12 .
+\tag{8.2}
+$$
+
+The factor $\omega^q$ makes void carry no stress, which removes the
+singular-optima problem. $\kappa_e = 0$ in two cases:
+
+- The element centre is within $\delta_{\text{bc}}$ (`ignore_near_bcs`) of a
+  support or load node. These are the singular zones of §8.5.
+- The element centre lies outside the `within` shape (regional constraints, §8.6).
+
+### 8.3 P-norm aggregate with adaptive normalization
+
+$$
+S = c\,\Big(\sum_{e,k} \big(\sigma^{\text{r}}_{ek}\big)^P\Big)^{1/P},
+\qquad P = 8 .
+\tag{8.3}
+$$
+
+For numerical safety, (8.3) is evaluated as
+$S = c\,\sigma^{\text{r}}_{\max}\big(\sum(\sigma^{\text{r}}/\sigma^{\text{r}}_{\max})^P\big)^{1/P}$.
+The P-norm over-estimates the maximum by up to a factor $N^{1/P}$ (with $N$
+the number of samples). The normalization $c$ corrects this. After each
+evaluation, $c$ is reset so that $S$ equals the reported peak
+$\sigma^{\star}$ (§8.4):
+
+$$
+c^{(t)} = (1-\gamma)\,c^{(t-1)} + \gamma\,\frac{\sigma^\star}{S/c}\Big|_{t},
+\qquad
+\gamma = \begin{cases} 1 & \text{parametric (between SLSQP rounds), verify, final report}\\ \tfrac12 & \text{generate (every iteration)}\end{cases}
+\tag{8.3a}
+$$
+
+$c$ is treated as a constant when differentiating. The resulting gradient is
+inconsistent by $\partial c/\partial(\cdot)$, which is standard practice
+(Le et al. 2010) and acceptable because $c$ changes slowly. Because $S$ is
+linear in $c$, rescaling needs no new solve. $c$ is solver state, held on
+the `Analysis` (`stress_scales`), not on the response declaration.
+
+### 8.4 Sensitivity of the aggregate
+
+Write $A = \sum (\sigma^{\text{r}})^P$. Then
+$\partial S / \partial\sigma^{\text{r}}_{ek} = c\,A^{1/P-1}(\sigma^{\text{r}}_{ek})^{P-1} =: \psi_{ek}$, and
+
+$$
+\frac{\partial S}{\partial\omega_{ek}} = \psi_{ek}\,\kappa_e\,q\,\omega_{ek}^{\,q-1}\sigma^{\text{vm}}_{ek},
+\qquad
+\frac{\partial S}{\partial\mathbf u_e} = \sum_k \psi_{ek}\,\kappa_e\,\omega_{ek}^{\,q}\ \frac{\mathbf B_k^{\mathsf T}\mathbf D_0\mathbf V\boldsymbol\sigma_{ek}}{\sigma^{\text{vm}}_{ek}} .
+\tag{8.4}
+$$
+
+The stiffness partials then follow from the adjoint (7.4).
+
+### 8.5 Singularities and what $\delta_{\text{bc}}$ means
+
+A rigid clamp or a uniformly spread nodal load is a stress singularity at
+the region's edge: the peak there grows without bound as $h \to 0$. No layout
+of material removes it. Excluding a zone of radius $\delta_{\text{bc}}$
+(typically one voxel) is a modelling decision, not a numerical one. The
+physical fix is a joint model (bolt preload, contact, or distributed
+coupling); see §13.3.
+
+### 8.6 Regional constraints
+
+One aggregate over the whole part gives MMA a poor model of local stress. So
+`generate` splits each global stress constraint into $K_r = 8$ regional ones:
+
+- **Regions:** boxes $\{R_j\}$ formed by recursive bisection of the
+  non-void element centres across their widest extent, with equal element
+  counts. Cut planes fall between element layers, so the boxes partition the
+  elements.
+- **Constraints:** each region gets the mask $\kappa_e^{(j)} = \kappa_e\,[\mathbf x_e \in R_j]$,
+  its own normalization $c_j$, and the same target $\hat g$.
+- **Reporting:** the global response is kept as a monitored quantity, used
+  for reporting and for the check.
+
+### 8.7 Reported peak: surface recovery (model A only)
+
+The constrained aggregate is differentiable. The number *reported*, and
+targeted by (8.3a), is a recovered peak $\sigma^\star$. For an explicit
+shape it is computed in three steps.
+
+1. **Projection to the surface.** Take each sample with
+   $|\phi(\mathbf x_{ek})| < h/n_c$. Move it to the surface along the SDF
+   normal and clamp it to its element:
+
+   $$
+   \mathbf x'_{ek} = \mathbf x_{ek} - \phi(\mathbf x_{ek})\,\mathbf n,
+   \qquad
+   \mathbf n = \frac{\nabla\phi}{\|\nabla\phi\|},
+   $$
+
+   with $\nabla\phi$ by central differences (step $10^{-3}h$). Then evaluate
+   $\boldsymbol\sigma = \mathbf D_0\mathbf B(\boldsymbol\xi'_{ek})\mathbf u_e$
+   there. Samples with $\phi \le 0$ keep their own point; all others are
+   discarded.
+2. **Anchoring rule.** A node is *anchored* if some element touching it has
+   $v_e \ge 0.05$. An element is *readable* if all 8 of its nodes are
+   anchored. A node held only by $E_{\min}$ moves arbitrarily, so the strain
+   of an element that reaches such a node is meaningless.
+3. **Peak.**
+   $$
+   \sigma^\star = \max_e\ \kappa_e\,[e\ \text{readable}]\ \max_k \sigma^{\text{vm}}(\mathbf x'_{ek}) .
+   \tag{8.5}
+   $$
+
+For model B, $\sigma^\star = \max_{e,k} \sigma^{\text{r}}_{ek}$ (the relaxed
+centre stress). This is the root of the model gap discussed in §12–13.
+
+---
+
+## 9. Design parametrization for generation: interfaces, filter, projection
+
+This follows the three-field scheme of Wang, Lazarov & Sigmund (2011):
+design variables $\boldsymbol\rho$, filtered $\tilde{\boldsymbol\rho}$,
+physical $\bar{\boldsymbol\rho}$.
+
+### 9.1 Interfaces and passive elements
+
+Each interface compiles to a solid region, a void region, and boundary
+conditions:
+
+- **`BoltHole`:** boss solid, bore and head access void, mating annulus clamped.
+- **`LoadPad`:** pad solid, face loaded.
+- **`KeepOut`:** void.
+- **`KeepIn`:** solid.
+
+Classification uses element centres $\mathbf x_e$:
+
+$$
+\mathcal V = \{e : \min_j \phi_{\text{void},j}(\mathbf x_e) \le 0\} \cup \{e : \phi_{\text{env}}(\mathbf x_e) > 0\},
+\qquad
+\mathcal S = \{e : \min_j \phi_{\text{solid},j}(\mathbf x_e) \le 0\} \setminus \mathcal V,
+\qquad
+\mathcal F = \text{rest}.
+\tag{9.1}
+$$
+
+Void wins over solid. Passive elements hold fixed physical densities
+($\bar\rho_e = 1$ on $\mathcal S$, $0$ on $\mathcal V$), and only
+$\mathcal F$ carries variables. The full-length vector $\mathbf x$ is
+$\rho$ on $\mathcal F$, 1 on $\mathcal S$, 0 on $\mathcal V$.
+
+### 9.2 Density filter
+
+This is the linear "hat" filter (Bruns & Tortorelli 2001; Bourdin 2001):
+
+$$
+\tilde\rho_e = \sum_{i} H_{ei}\,x_i,
+\qquad
+H_{ei} = \frac{\max\big(0,\ r - \|\mathbf x_e - \mathbf x_i\|\big)}{\sum_j \max\big(0,\ r - \|\mathbf x_e - \mathbf x_j\|\big)},
+\qquad
+r = \max\big(\texttt{min\_feature},\ 1.5h\big).
+\tag{9.2}
+$$
+
+Neighbours outside the grid are dropped, and the weights are renormalized.
+Passive elements take part in the filter as fixed values, so material blends
+smoothly into bosses and pads. The filter gives:
+
+- mesh-independence;
+- no checkerboards;
+- an approximate minimum length scale for solid members, about $r$.
+
+It does *not* guarantee a minimum length scale (§13.3).
+
+### 9.3 Projection
+
+This is the smoothed Heaviside of Wang, Lazarov & Sigmund (2011), applied on
+$\mathcal F$:
+
+$$
+\bar\rho_e = \frac{\tanh(\beta\eta) + \tanh\big(\beta(\tilde\rho_e - \eta)\big)}{\tanh(\beta\eta) + \tanh\big(\beta(1-\eta)\big)},
+\qquad
+\frac{\partial\bar\rho_e}{\partial\tilde\rho_e} = \frac{\beta\,\operatorname{sech}^2\big(\beta(\tilde\rho_e-\eta)\big)}{\tanh(\beta\eta) + \tanh\big(\beta(1-\eta)\big)},
+\qquad \eta = \tfrac12 .
+\tag{9.3}
+$$
+
+### 9.4 Chain rule to the design variables
+
+With $\mathbf P = \operatorname{diag}(\partial\bar\rho_e/\partial\tilde\rho_e \cdot [e\in\mathcal F])$:
+
+$$
+\frac{\mathrm dR}{\mathrm d\boldsymbol\rho} = \Big[\mathbf H^{\mathsf T}\,\mathbf P\,\frac{\mathrm dR}{\mathrm d\bar{\boldsymbol\rho}}\Big]_{\mathcal F}.
+\tag{9.4}
+$$
+
+This chain is applied in NumPy, outside the backend. Any backend that
+returns $\mathrm dR/\mathrm d\bar{\boldsymbol\rho}$ (6.2) supports generation.
+
+### 9.5 Continuation
+
+$\beta$ starts at 1 and doubles, up to $\beta_{\max} = 16$. A doubling
+happens after `beta_every` iterations (40 by default), or sooner if
+$\max|\Delta\rho| <$ `tol` (0.01). At each doubling:
+
+- the MMA move limit becomes $m = m_0 \min(1, 4/\beta)$;
+- the asymptote history is reset (§10.1).
+
+A steep projection turns small steps in $\boldsymbol\rho$ into large jumps
+in $\bar{\boldsymbol\rho}$. The run stops when $\beta = \beta_{\max}$ and
+$\max|\Delta\rho| <$ `tol`, or at `maxiter`.
+
+**Grey level**, reported as a diagnostic:
+$\mathcal G = \frac{1}{n}\sum_{e\in\mathcal F} 4\bar\rho_e(1-\bar\rho_e) \in [0,1]$.
+
+---
+
+## 10. Optimizers
+
+### 10.1 MMA (generation)
+
+This is the Method of Moving Asymptotes (Svanberg 1987), in the 2007
+formulation, for problem (2.2). The problem is normalized as:
+
+- **objective:** $f_0 = \pm f / |f(\boldsymbol\rho^{(0)})|$ (sign $-$ for `Maximize`);
+- **constraints:** $f_i = \sigma_i\big(g_i/\hat g_i - 1\big)$, with
+  $\sigma_i = +1$ for $\le$ and $-1$ for $\ge$.
+
+At iterate $\mathbf x^{(t)}$, each function is replaced by the convex,
+separable approximation
+
+$$
+\tilde f_i(\mathbf x) = \sum_j\Big(\frac{p_{ij}}{U_j - x_j} + \frac{q_{ij}}{x_j - L_j}\Big) + r_i,
+\qquad
+\begin{aligned}
+p_{ij} &= (U_j - x_j^{(t)})^2\big(1.001\,(\partial_j f_i)^+ + 0.001\,(\partial_j f_i)^- + \tfrac{10^{-5}}{x_j^{\max}-x_j^{\min}}\big),\\
+q_{ij} &= (x_j^{(t)} - L_j)^2\big(0.001\,(\partial_j f_i)^+ + 1.001\,(\partial_j f_i)^- + \tfrac{10^{-5}}{x_j^{\max}-x_j^{\min}}\big),
+\end{aligned}
+\tag{10.1}
+$$
+
+with $r_i$ chosen so that $\tilde f_i(\mathbf x^{(t)}) = f_i(\mathbf x^{(t)})$.
+
+**Asymptotes.** Let $\Delta = x^{\max} - x^{\min}$.
+
+- First two iterations: $L_j, U_j = x_j \mp 0.5\Delta$.
+- After that: $L_j = x_j - \gamma_j(x_j^{(t-1)} - L_j^{(t-1)})$, and $U_j$ likewise.
+  The factor $\gamma_j$ is 1.2, 0.7 or 1, according to the sign of
+  $(x^{(t)}_j - x^{(t-1)}_j)(x^{(t-1)}_j - x^{(t-2)}_j)$.
+- Clamped to $x_j - L_j \in [0.01\Delta,\ 10\Delta]$.
+
+**Move limits.** $x_j \in [\alpha_j,\beta_j]$ with
+$\alpha_j = \max(x_j^{\min},\ L_j + 0.1(x_j - L_j),\ x_j - m\Delta)$, and
+$\beta_j$ likewise.
+
+**Subproblem.** With the artificial variables $a_0 = 1$, $a_i = 0$,
+$c_i = 1000$, $d_i = 1$:
+
+$$
+\min_{\mathbf x,\mathbf y,z}\ \tilde f_0(\mathbf x) + a_0 z + \sum_i\big(c_i y_i + \tfrac12 d_i y_i^2\big)
+\quad\text{s.t.}\quad \tilde f_i(\mathbf x) - a_i z - y_i \le 0,\ \ \boldsymbol\alpha\le\mathbf x\le\boldsymbol\beta,\ \ \mathbf y, z \ge 0 .
+\tag{10.2}
+$$
+
+It is solved exactly by a primal-dual interior-point Newton method. The
+$m \ll n$ structure means only an $(m+1)\times(m+1)$ dense system is solved.
+For feasible problems, $\mathbf y \to 0$.
+
+**Settings.**
+
+- **Move limit:** $m_0 = 0.2$, or $0.05$ when a stress limit is present.
+- **Start:** $\boldsymbol\rho^{(0)} = \mathbf 1$ for least-mass problems
+  (feasible start, carve away). With a mass or volume budget, start at the
+  uniform density that meets the budget. Otherwise start at $0.5$.
+
+### 10.2 SLSQP (parametric)
+
+Problem (2.1) is solved with SciPy's SLSQP, on variables scaled to
+$[0,1]$ by their bounds. The objective is normalized by its initial value,
+and constraints take the form $1 - g_i/\bar g_i \ge 0$. Stress constraints
+run in `rounds`: $c$ is recalibrated with $\gamma = 1$ between rounds, so
+that within a round the constraint function is fixed and smooth, as SLSQP's
+line search assumes.
+
+---
+
+## 11. From density to shape
+
+A generated design must become a shape $\Omega_\tau$, so that it can be
+exported, re-analysed with model A, and composed with exact interfaces.
+
+1. **Field.** Take the element-centre values of $\tilde{\boldsymbol\rho}$.
+   Under symmetry, mirror them across the plane. Pad them with one layer of
+   zeros (which closes the part). Let $I[\tilde\rho](\mathbf x)$ be their
+   trilinear interpolant.
+2. **Pseudo-distance.**
+   $$
+   \phi_{\text{gen}}(\mathbf x) = 2r\,\big(\tau - I[\tilde\rho](\mathbf x)\big).
+   \tag{11.1}
+   $$
+   Since $\tilde\rho$ ramps from 0 to 1 over about the filter diameter $2r$,
+   this has the right sign everywhere and about unit slope near the surface.
+   It is not a distance far from the surface.
+3. **Composition with interfaces.**
+   $$
+   \phi_\tau = \operatorname{smax}\Big(\operatorname{smin}_{k}\big(\phi_{\text{gen}},\ \min_j\phi_{\text{solid},j}\big),\ -\min_j\phi_{\text{void},j}\Big),
+   \qquad k = h/2,
+   \tag{11.2}
+   $$
+   then intersected with the envelope if there is one. Solids are blended
+   in; voids are cut sharply, so bores are exact cylinders.
+4. **Level by volume matching.** Choose $\tau$ so that the shape holds the
+   same material as the density model:
+   $$
+   \#\{\text{sub-samples } \mathbf y : \phi_\tau(\mathbf y)\le 0\} = 27\sum_e\bar\rho_e ,
+   \tag{11.3}
+   $$
+   counting on a $3\times3\times3$ sub-sampling of every element, solved by
+   bisection on $\tau\in[0.02, 0.98]$ (30 steps). Cutting at
+   $\tau = \eta = 0.5$ instead loses the partial-voxel edges of thin members
+   and produces a part lighter and softer than what was optimized.
+
+The result is stored as a `SampledField` plus the interface primitives
+(about 0.3 MB), and it reloads without re-optimizing.
+
+---
+
+## 12. Check and correct: closing the model-to-shape gap
+
+### 12.1 The gap
+
+For the same layout, model B and model A disagree. Let
+$g_i^{B}(\bar{\boldsymbol\rho})$ be the density-model response and
+$g_i^{A}(\Omega_\tau)$ the shape's response analysed with model A on a check
+grid of size $h_c$. Their ratio is
+
+$$
+\mu_i = \frac{g_i^{A}(\Omega_\tau)}{g_i^{B}(\bar{\boldsymbol\rho})} .
+\tag{12.1}
+$$
+
+It is far from 1 for stress. In the reference bracket example,
+$\mu_{\sigma} \approx 1.3$–$1.8$ across rounds, because centre-sampled,
+relaxed SIMP stress has no surface recovery. For deflection $\mu$ is below 1.
+
+### 12.2 Target update
+
+With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
+`generate` repeats the following for rounds $t = 0, 1, \dots, n_{\text{rounds}}$:
+
+1. Extract $\Omega_\tau$ (§11) and analyse it with model A at $h_c$, which
+   gives $g^A_i$ with the recovered stress peak (8.5).
+2. Record the round. Mark it feasible if every constraint has violation
+   $v_i = \sigma_i(g^A_i - \bar g_i)/|\bar g_i| \le t_{\text{check}}$.
+3. Re-aim each target, holding $\mu_i$ fixed at its measured value. The
+   target becomes the model value that would put the shape on its limit:
+   $$
+   \hat g_i \leftarrow
+   \begin{cases}
+   g_i^B \cdot \dfrac{\bar g_i}{g_i^A} & v_i > t_{\text{check}}\ \ (\text{violated: full step})\\[2mm]
+   g_i^B \cdot \Big(\dfrac{\bar g_i}{g_i^A}\Big)^{1/2} & v_i < -0.10 \text{ and } g_i \text{ near-binding in the model}\ \ (\text{slack: half step in log})\\[1mm]
+   \hat g_i & \text{otherwise}
+   \end{cases}
+   \tag{12.2}
+   $$
+   "Near-binding" means $g_i^B \ge 0.8\hat g_i$ for $\le$ constraints.
+4. If no target moved, or this was the last round, stop. Otherwise reset the
+   MMA history and run `refine_iters` (60) more iterations at the current
+   $\beta$.
+
+The returned design is the best feasible round by objective. If no round was
+feasible, it is the last one.
+
+### 12.3 Interpretation and assumptions
+
+(12.2) is a fixed-point iteration on the targets. It converges if $\mu_i$
+varies slowly as the design changes between rounds. It is a secant-free,
+ratio-based correction, close in spirit to the global-local stress
+correction schemes of the literature, but the
+optimizer never sees $\partial\mu/\partial\boldsymbol\rho$. Consequences:
+
+- **Conservative, not optimal.** It lands inside the feasible set (for
+  example 128 of 133 MPa), and the slack shrinks only with more rounds.
+- **Resolution matters.** It fails when $\mu$ is not slowly varying. Members
+  thinner than about 3 density voxels change $\mu$ by factors of 3–9
+  between rounds, and the targets oscillate. Set $r \gtrsim 2.5h$
+  (`Process.min_feature`).
+- **Check grid must resolve members.** $h_c$ must resolve the members:
+  model A's own accuracy (§13.1) is part of $\mu$.
+
+---
+
+## 13. Verification status and open problems
+
+### 13.1 Verified (in `tests/`)
+
+Errors are value / reference − 1. "Cut" means surfaces fall inside voxels.
+
+| Case | Grid | Deflection | Peak surface stress |
+|---|---|---|---|
+| Four-point bending (10 mm deep), aligned | $h=2.5$ (4 voxels deep) | −1.7% | −2.3% |
+| | $h=1.25$ (8 deep) | +0.5% | −0.0% |
+| Four-point bending, cut | $h=2.5$ | −6.8% | −6.1% |
+| | $h=1.25$ | −1.7% | −1.8% |
+| Plate with hole, Kt (Heywood, $d/W = 0.25$) | $h=2.5$ | n/a | +3.7% |
+| | $h=1.25$ | n/a | +5.5% |
+
+Other tests cover:
+
+- **Volume:** within 0.6% at coarse and 0.1% at fine resolution for
+  interior faces; −2.5% to 0 for a face on the domain boundary.
+- **Gradients:** every response's $\mathrm dR/\mathrm d\boldsymbol\theta$
+  (model A) and the design gradient $\mathrm dR/\mathrm d\boldsymbol\rho$
+  through filter and projection (model B, several $\beta$) match central
+  finite differences. The JAX backend matches the NumPy values and
+  gradients.
+- **Generation building blocks:** MMA on Svanberg's test problem, filter
+  rows summing to 1, the projection derivative, and regional boxes
+  partitioning the elements.
+- **Symmetry:** refusal of asymmetric models, mirror-weighted means.
+- **Anchoring rule:** scrambling void-held nodes leaves $\sigma^\star$
+  unchanged.
+- **Plain element:** against Timoshenko beam theory.
+
+### 13.2 Known limitations
+
+1. **The density model reads stress about 40% low** relative to the shape
+   (§12.1). This costs three check rounds in the reference example.
+2. **Faces on the domain boundary** lose half their fill ramp (§5.2).
+3. **Medial kinks.** Where round-number dimensions align a medial surface of
+   $\phi$ with sub-cell centres, $\mathrm dR/\mathrm d\boldsymbol\theta$ is
+   a valid one-sided derivative and may differ from a central difference by
+   about 1%.
+4. **Regions select nodes, not material.** Load on void nodes past the
+   part's edge does not reach the part.
+5. **Normalization gradient.** $c$ is not differentiated (§8.3), so stress
+   gradients are inconsistent by $\partial c$ in `generate` (damped,
+   $\gamma = 1/2$).
+6. **The filter at a symmetry plane** truncates and renormalizes rather than
+   mirroring. This is a small bias in $\tilde\rho$ next to the plane.
+7. **Linear statics, one load case, isotropic material.** There is no
+   buckling, contact, fatigue or anisotropy (relevant to AM).
+8. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
+
+### 13.3 Open problems (the roadmap, stated formally)
+
+- **P1. Close the model gap at its source.** Give model B a stress measure
+  consistent with model A's $\sigma^\star$. One route is surface recovery
+  on the projected field: sample stress at the $\tilde\rho = \tau$
+  iso-surface, with the same anchoring rule. The other is model A applied to
+  $\phi_{\text{gen}}$ directly, so that generation differentiates the
+  shape's own response. Target: $\mu_\sigma \to 1 \pm 0.1$, making §12 a
+  safeguard rather than a necessity.
+- **P2. Length-scale control.** Today the length scale comes only from the
+  filter. Replace it with a robust formulation (eroded, intermediate and
+  dilated projections, $\eta \in \{0.5 \pm \Delta\eta\}$; Wang, Lazarov &
+  Sigmund 2011). This guarantees minimum solid and void sizes, and that
+  would also bound $\mu$.
+- **P3. Joint models.** Replace clamped faces and nodal loads with
+  distributed coupling (RBE3-like) or bolt springs. This removes
+  $\delta_{\text{bc}}$ as a tuning parameter (§8.5).
+- **P4. Consistent stress sensitivities.** Differentiate the normalization,
+  or use an aggregate that needs none (for example a lower-bound KS function
+  with adaptive $P$).
+- **P5. Scalable solves.** Use a geometric multigrid preconditioner for CG
+  on the voxel hierarchy (and GPU through JAX). This is required for
+  $h \le 1$ mm generation.
+- **P6. Convergence of check-and-correct.** Find conditions on $\mu$ under
+  which (12.2) converges, and the size of its fixed-point gap from the true
+  optimum of (2.3).
+
+---
+
+## 14. Symbol-to-code map
+
+| Symbol | Code | Location |
+|---|---|---|
+| $h,\ N_e$ | `grid.h`, `grid.n_elements` | `physics/fem.py` `VoxelGrid` |
+| $\hat{\mathbf D},\ \mathbf V$ | `elasticity_matrix(1, nu)`, `_V` | `physics/fem.py` |
+| $\mathbf B(\boldsymbol\xi)$ | `strain_matrix(xi, h)` | `physics/fem.py` |
+| $\hat{\mathbf K}^0$ | `ke`, `K_el` | `hex8_stiffness`, `Discretization` |
+| $\hat{\mathbf K}_k,\ \boldsymbol\xi_k$ | `K_sub`, `xi_sub` | `subcell_stiffness` |
+| $\mathbf D_0\mathbf B_k$ | `DB_sub`, `DB_el` | `Discretization` |
+| $n_c,\ w$ | `Settings.cells`, `projection_width` | `study.py`, `Discretization` |
+| $H,\ \Lambda$ | `Discretization.inside(phi, shift)` | `physics/discretize.py` |
+| $v_e,\ s_{ek},\ \omega_{ek}$ | `Model.vol`, `Model.scale`, `Model.ws` | `backends/numpy_backend.py` |
+| $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
+| $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
+| $\varsigma$ | `sym_factor` | `Discretization` |
+| $\mathbf l$ | `mean_displacement_vector` | `Discretization` |
+| $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
+| $q,\ P,\ \delta_{\text{bc}}$ | `MaxVonMises.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
+| $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
+| $\sigma^\star$ | `Evaluation.peaks`, `surface_von_mises` | `Discretization` |
+| $\boldsymbol\rho,\ \tilde{\boldsymbol\rho},\ \bar{\boldsymbol\rho}$ | `z`, `xt` / `filtered(z)`, `rho` | `topology.py` `DesignMap` |
+| $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
+| $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
+| $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
+| $\hat g_i$ | `targets` | `generate` |
+| $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks` |
+| $\tau,\ \phi_{\text{gen}}$ | `level`, `_shape_at_level` | `density_to_shape` |
+| $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
+| $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
+| $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
+
+---
+
+## 15. References
+
+- Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
+- Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
+- Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
+- Bruggi, M. (2008). On an alternative approach to stress constraints relaxation in topology optimization. *Struct. Multidisc. Optim.* 36, 125–141.
+- Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
+- Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
+- Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
+- Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
+- París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
+- Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
+- Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
+- Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
+- Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
+- Svanberg, K. (1987). The method of moving asymptotes: a new method for structural optimization. *Int. J. Numer. Methods Eng.* 24, 359–373.
+- Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
+- Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
+- Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

@@ -8,7 +8,7 @@ mass, subject to a stress limit and a tip-deflection limit.
 Everything below the imports is a *declaration*: there are no modelling
 steps, only a description of the part and what it must do.
 
-Run:  uv run examples/bracket.py                   (full run, a few minutes)
+Run:  uv run examples/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 6 minutes)
       uv run examples/bracket.py --quick           (coarse grid, under a minute)
       uv run examples/bracket.py --backend jax     (same study on the JAX backend)
 """
@@ -50,8 +50,12 @@ def build_study(voxel: float = 10.0 / 3.0) -> fw.Study:
     # --- where it is held and loaded (regions are shapes, not faces) -------------
     # Four M6 bolts at y = W/2 +/- 12, z = 12 and 68: clamped pads on the back face.
     # The plate must carry load from the strut and arm out to these pads.
+    # Both pads of a row are declared: the study describes the whole part, and
+    # symmetry="y" only lets the solver analyse half of it.
     def bolt_pad(name, z):
-        return fw.Region(name, G.box_between((-1, W / 2 + 7, z - 5), (0.5, W / 2 + 17, z + 5)))
+        return fw.Region(name, G.union(
+            G.box_between((-1, W / 2 + 7, z - 5), (0.5, W / 2 + 17, z + 5)),
+            G.box_between((-1, W / 2 - 17, z - 5), (0.5, W / 2 - 7, z + 5))))
 
     bolts_low, bolts_high = bolt_pad("bolts_low", 12.0), bolt_pad("bolts_high", 68.0)
     tip = fw.Region("tip", G.box_between((L - 10, W / 2 - 6, H - 0.5), (L + 1, W / 2 + 6, H + 1)))
@@ -67,7 +71,10 @@ def build_study(voxel: float = 10.0 / 3.0) -> fw.Study:
         loads=[fw.Force(tip, (0, 0, -LOAD_N))],
         objective=fw.Minimize(fw.Mass()),
         constraints=[
-            fw.MaxVonMises() <= MATERIAL.yield_strength / SAFETY_FACTOR,
+            # The bolt pads are rigid clamps, whose edges are stress
+            # singularities: leave 10/3 mm round supports and loads out (a
+            # fixed distance, so the 2 mm check means the same thing).
+            fw.MaxVonMises(ignore_near_bcs=10 / 3) <= MATERIAL.yield_strength / SAFETY_FACTOR,
             deflection <= 0.6,
         ],
     )
@@ -82,7 +89,9 @@ def main():
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    study = build_study(voxel=4.0 if args.quick else 10.0 / 3.0)
+    # 2.5 mm puts 2.5 voxels through the thinnest member the bounds allow
+    # (6 mm): about the least the analysis can read (README, "Analysis model").
+    study = build_study(voxel=4.0 if args.quick else 2.5)
     (out / "study.json").write_text(study.to_json(indent=2))
 
     backend = fw.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
@@ -91,7 +100,7 @@ def main():
     print(result.report())
 
     # Independent check on a finer grid: optimizers exploit discretization error.
-    fine = fw.verify(study, result.values, voxel=2.5 if args.quick else 2.0, backend=backend)
+    fine = fw.verify(study, result.values, voxel=2.5 if args.quick else 1.5, backend=backend)
     print("\nVerification on a finer grid:")
     print(fine.summary())
     (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))

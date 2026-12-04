@@ -1,217 +1,404 @@
-  it   0  beta    1  compliance=1.0663e+05  mass=0.09044  change 0.200
-  it   1  beta    1  compliance=5.649e+05  mass=0.08552  change 0.200
-  it   2  beta    1  compliance=1.1564e+06  mass=0.07326  change 0.200
-  it   3  beta    1  compliance=1.0955e+06  mass=0.0666  change 0.200
-  it   4  beta    1  compliance=2.1885e+05  mass=0.06599  change 0.200
-  it   5  beta    1  compliance=44937  mass=0.07263  change 0.200
-  it   6  beta    1  compliance=18524  mass=0.08705  change 0.200
-  it   7  beta    1  compliance=11794  mass=0.09565  change 0.147
-  it   8  beta    1  compliance=9362.8  mass=0.09815  change 0.115
-  it   9  beta    1  compliance=8046.8  mass=0.09868  change 0.134
-  it  10  beta    1  compliance=7057.8  mass=0.0988  change 0.133
-  it  11  beta    1  compliance=6234  mass=0.09889  change 0.166
-  it  12  beta    1  compliance=5552.5  mass=0.09899  change 0.163
-  it  13  beta    1  compliance=4973.3  mass=0.09903  change 0.198
-  it  14  beta    1  compliance=4486.1  mass=0.09912  change 0.179
-  it  15  beta    1  compliance=4084.1  mass=0.0992  change 0.146
-  it  16  beta    1  compliance=3753.2  mass=0.0993  change 0.167
-  it  17  beta    1  compliance=3477.5  mass=0.09937  change 0.187
-  it  18  beta    1  compliance=3257.5  mass=0.09947  change 0.200
-  it  19  beta    1  compliance=3090.3  mass=0.09957  change 0.187
-  it  20  beta    1  compliance=2958.5  mass=0.09964  change 0.184
-  it  21  beta    1  compliance=2858.3  mass=0.09972  change 0.156
-  it  22  beta    1  compliance=2782.7  mass=0.09977  change 0.164
-  it  23  beta    1  compliance=2724.5  mass=0.09982  change 0.165
-  it  24  beta    1  compliance=2682.7  mass=0.09987  change 0.199
-  it  25  beta    1  compliance=2651.5  mass=0.0999  change 0.194
-  it  26  beta    1  compliance=2629  mass=0.09993  change 0.200
-  it  27  beta    1  compliance=2611.8  mass=0.09994  change 0.200
-  it  28  beta    1  compliance=2596.5  mass=0.09995  change 0.200
-  it  29  beta    1  compliance=2581.8  mass=0.09995  change 0.200
-  it  30  beta    1  compliance=2568.1  mass=0.09996  change 0.200
-  it  31  beta    1  compliance=2555.1  mass=0.09996  change 0.200
-  it  32  beta    1  compliance=2541.7  mass=0.09996  change 0.200
-  it  33  beta    1  compliance=2528.5  mass=0.09996  change 0.200
-  it  34  beta    1  compliance=2515.8  mass=0.09996  change 0.200
-  it  35  beta    1  compliance=2504.2  mass=0.09997  change 0.200
-  it  36  beta    1  compliance=2493.8  mass=0.09997  change 0.200
-  it  37  beta    1  compliance=2483.3  mass=0.09997  change 0.200
-  it  38  beta    1  compliance=2471.9  mass=0.09997  change 0.200
-  it  39  beta    1  compliance=2459.3  mass=0.09996  change 0.200
-  it  40  beta    2  compliance=2355.4  mass=0.09545  change 0.105
-  it  41  beta    2  compliance=2182.1  mass=0.09952  change 0.056
-  it  42  beta    2  compliance=2156.4  mass=0.09994  change 0.052
-  it  43  beta    2  compliance=2149.2  mass=0.09997  change 0.057
-  it  44  beta    2  compliance=2143.7  mass=0.09997  change 0.064
-  it  45  beta    2  compliance=2139.1  mass=0.09998  change 0.072
-  it  46  beta    2  compliance=2135.2  mass=0.09998  change 0.083
-  it  47  beta    2  compliance=2131.5  mass=0.09998  change 0.098
-  it  48  beta    2  compliance=2128  mass=0.09998  change 0.116
-  it  49  beta    2  compliance=2124.4  mass=0.09998  change 0.129
-  it  50  beta    2  compliance=2120.7  mass=0.09998  change 0.112
-  it  51  beta    2  compliance=2116.6  mass=0.09998  change 0.139
-  it  52  beta    2  compliance=2111.2  mass=0.09997  change 0.172
-  it  53  beta    2  compliance=2103.8  mass=0.09996  change 0.163
-  it  54  beta    2  compliance=2094.8  mass=0.09996  change 0.200
-  it  55  beta    2  compliance=2085  mass=0.09996  change 0.200
-  it  56  beta    2  compliance=2073.1  mass=0.09995  change 0.200
-  it  57  beta    2  compliance=2059.4  mass=0.09995  change 0.200
-  it  58  beta    2  compliance=2040.9  mass=0.09994  change 0.200
-  it  59  beta    2  compliance=2008.6  mass=0.09993  change 0.200
-  it  60  beta    2  compliance=1955.5  mass=0.09994  change 0.200
-  it  61  beta    2  compliance=1898.3  mass=0.09996  change 0.200
-  it  62  beta    2  compliance=1850.4  mass=0.09997  change 0.200
-  it  63  beta    2  compliance=1819.4  mass=0.09997  change 0.200
-  it  64  beta    2  compliance=1804.7  mass=0.09998  change 0.200
-  it  65  beta    2  compliance=1801.2  mass=0.09998  change 0.199
-  it  66  beta    2  compliance=1798.9  mass=0.09999  change 0.199
-  it  67  beta    2  compliance=1797  mass=0.09999  change 0.197
-  it  68  beta    2  compliance=1795.2  mass=0.09999  change 0.200
-  it  69  beta    2  compliance=1793.5  mass=0.09999  change 0.195
-  it  70  beta    2  compliance=1791.8  mass=0.09999  change 0.197
-  it  71  beta    2  compliance=1790.4  mass=0.09999  change 0.200
-  it  72  beta    2  compliance=1789.4  mass=0.09999  change 0.129
-  it  73  beta    2  compliance=1788.9  mass=0.1  change 0.094
-  it  74  beta    2  compliance=1788.7  mass=0.1  change 0.082
-  it  75  beta    2  compliance=1788.6  mass=0.1  change 0.081
-  it  76  beta    2  compliance=1788.5  mass=0.1  change 0.076
-  it  77  beta    2  compliance=1788.4  mass=0.1  change 0.070
-  it  78  beta    2  compliance=1788.3  mass=0.1  change 0.065
-  it  79  beta    2  compliance=1788.2  mass=0.1  change 0.066
-  it  80  beta    4  compliance=1491.3  mass=0.09579  change 0.089
-  it  81  beta    4  compliance=1418.4  mass=0.09956  change 0.040
-  it  82  beta    4  compliance=1407.6  mass=0.09996  change 0.034
-  it  83  beta    4  compliance=1405.1  mass=0.09998  change 0.037
-  it  84  beta    4  compliance=1403.4  mass=0.09998  change 0.042
-  it  85  beta    4  compliance=1402  mass=0.09999  change 0.046
-  it  86  beta    4  compliance=1400.9  mass=0.09999  change 0.051
-  it  87  beta    4  compliance=1400  mass=0.09999  change 0.057
-  it  88  beta    4  compliance=1399.2  mass=0.09999  change 0.065
-  it  89  beta    4  compliance=1398.5  mass=0.09999  change 0.094
-  it  90  beta    4  compliance=1397.7  mass=0.09999  change 0.143
-  it  91  beta    4  compliance=1396.8  mass=0.09999  change 0.199
-  it  92  beta    4  compliance=1395.5  mass=0.09999  change 0.200
-  it  93  beta    4  compliance=1393.7  mass=0.09999  change 0.196
-  it  94  beta    4  compliance=1392  mass=0.09999  change 0.199
-  it  95  beta    4  compliance=1390.6  mass=0.09999  change 0.198
-  it  96  beta    4  compliance=1389.3  mass=0.09999  change 0.187
-  it  97  beta    4  compliance=1388.3  mass=0.09999  change 0.164
-  it  98  beta    4  compliance=1387.4  mass=0.09999  change 0.189
-  it  99  beta    4  compliance=1386.6  mass=0.09999  change 0.113
-  it 100  beta    4  compliance=1386.1  mass=0.1  change 0.119
-  it 101  beta    4  compliance=1385.7  mass=0.1  change 0.145
-  it 102  beta    4  compliance=1385.3  mass=0.1  change 0.167
-  it 103  beta    4  compliance=1384.9  mass=0.1  change 0.199
-  it 104  beta    4  compliance=1384.4  mass=0.1  change 0.200
-  it 105  beta    4  compliance=1383.9  mass=0.09999  change 0.199
-  it 106  beta    4  compliance=1383.4  mass=0.1  change 0.160
-  it 107  beta    4  compliance=1382.9  mass=0.1  change 0.158
-  it 108  beta    4  compliance=1382.4  mass=0.1  change 0.187
-  it 109  beta    4  compliance=1382.1  mass=0.1  change 0.197
-  it 110  beta    4  compliance=1381.7  mass=0.1  change 0.199
-  it 111  beta    4  compliance=1381.5  mass=0.1  change 0.149
-  it 112  beta    4  compliance=1381.3  mass=0.1  change 0.152
-  it 113  beta    4  compliance=1381.1  mass=0.1  change 0.097
-  it 114  beta    4  compliance=1381  mass=0.1  change 0.087
-  it 115  beta    4  compliance=1381  mass=0.1  change 0.074
-  it 116  beta    4  compliance=1380.9  mass=0.1  change 0.072
-  it 117  beta    4  compliance=1380.9  mass=0.1  change 0.070
-  it 118  beta    4  compliance=1380.8  mass=0.1  change 0.069
-  it 119  beta    4  compliance=1380.7  mass=0.1  change 0.069
-  it 120  beta    8  compliance=1105.9  mass=0.09751  change 0.065
-  it 121  beta    8  compliance=1073.1  mass=0.09984  change 0.035
-  it 122  beta    8  compliance=1069.7  mass=0.09998  change 0.040
-  it 123  beta    8  compliance=1068.7  mass=0.09999  change 0.049
-  it 124  beta    8  compliance=1067.9  mass=0.09999  change 0.056
-  it 125  beta    8  compliance=1067.2  mass=0.09999  change 0.065
-  it 126  beta    8  compliance=1066.6  mass=0.09999  change 0.074
-  it 127  beta    8  compliance=1066  mass=0.09999  change 0.081
-  it 128  beta    8  compliance=1065.3  mass=0.09999  change 0.088
-  it 129  beta    8  compliance=1064.7  mass=0.09999  change 0.092
-  it 130  beta    8  compliance=1064.1  mass=0.09999  change 0.093
-  it 131  beta    8  compliance=1063.4  mass=0.09999  change 0.095
-  it 132  beta    8  compliance=1062.7  mass=0.09999  change 0.099
-  it 133  beta    8  compliance=1061.9  mass=0.09999  change 0.100
-  it 134  beta    8  compliance=1061.1  mass=0.09999  change 0.100
-  it 135  beta    8  compliance=1060.2  mass=0.09999  change 0.099
-  it 136  beta    8  compliance=1059.4  mass=0.09999  change 0.100
-  it 137  beta    8  compliance=1058.6  mass=0.09999  change 0.100
-  it 138  beta    8  compliance=1057.8  mass=0.09999  change 0.100
-  it 139  beta    8  compliance=1057.1  mass=0.09999  change 0.100
-  it 140  beta    8  compliance=1056.4  mass=0.09999  change 0.100
-  it 141  beta    8  compliance=1055.7  mass=0.09999  change 0.099
-  it 142  beta    8  compliance=1055.1  mass=0.1  change 0.100
-  it 143  beta    8  compliance=1054.6  mass=0.1  change 0.099
-  it 144  beta    8  compliance=1054.1  mass=0.1  change 0.099
-  it 145  beta    8  compliance=1053.8  mass=0.1  change 0.099
-  it 146  beta    8  compliance=1053.5  mass=0.1  change 0.099
-  it 147  beta    8  compliance=1053.2  mass=0.1  change 0.098
-  it 148  beta    8  compliance=1053  mass=0.1  change 0.095
-  it 149  beta    8  compliance=1052.9  mass=0.1  change 0.098
-  it 150  beta    8  compliance=1052.7  mass=0.1  change 0.097
-  it 151  beta    8  compliance=1052.6  mass=0.1  change 0.097
-  it 152  beta    8  compliance=1052.5  mass=0.1  change 0.096
-  it 153  beta    8  compliance=1052.4  mass=0.1  change 0.066
-  it 154  beta    8  compliance=1052.3  mass=0.1  change 0.058
-  it 155  beta    8  compliance=1052.3  mass=0.1  change 0.054
-  it 156  beta    8  compliance=1052.2  mass=0.1  change 0.060
-  it 157  beta    8  compliance=1052.2  mass=0.1  change 0.071
-  it 158  beta    8  compliance=1052.1  mass=0.1  change 0.079
-  it 159  beta    8  compliance=1052.1  mass=0.1  change 0.044
-  it 160  beta   16  compliance=928.64  mass=0.09976  change 0.045
-  it 161  beta   16  compliance=924.65  mass=0.09997  change 0.046
-  it 162  beta   16  compliance=923.18  mass=0.09998  change 0.048
-  it 163  beta   16  compliance=922.03  mass=0.09998  change 0.049
-  it 164  beta   16  compliance=921.11  mass=0.09999  change 0.049
-  it 165  beta   16  compliance=920.34  mass=0.09999  change 0.048
-  it 166  beta   16  compliance=919.66  mass=0.09999  change 0.049
-  it 167  beta   16  compliance=919.02  mass=0.09999  change 0.049
-  it 168  beta   16  compliance=918.44  mass=0.09999  change 0.049
-  it 169  beta   16  compliance=917.92  mass=0.09999  change 0.050
-  it 170  beta   16  compliance=917.45  mass=0.09999  change 0.050
-  it 171  beta   16  compliance=917.02  mass=0.09999  change 0.050
-  it 172  beta   16  compliance=916.61  mass=0.1  change 0.049
-  it 173  beta   16  compliance=916.25  mass=0.1  change 0.049
-  it 174  beta   16  compliance=915.91  mass=0.1  change 0.049
-  it 175  beta   16  compliance=915.58  mass=0.1  change 0.050
-  it 176  beta   16  compliance=915.24  mass=0.1  change 0.050
-  it 177  beta   16  compliance=914.92  mass=0.1  change 0.050
-  it 178  beta   16  compliance=914.65  mass=0.1  change 0.050
-  it 179  beta   16  compliance=914.45  mass=0.1  change 0.050
-  it 180  beta   16  compliance=914.26  mass=0.1  change 0.050
-  it 181  beta   16  compliance=914.13  mass=0.09999  change 0.050
-  it 182  beta   16  compliance=913.94  mass=0.09999  change 0.050
-  it 183  beta   16  compliance=913.74  mass=0.09999  change 0.050
-  it 184  beta   16  compliance=913.57  mass=0.1  change 0.050
-  it 185  beta   16  compliance=913.41  mass=0.1  change 0.050
-  it 186  beta   16  compliance=913.3  mass=0.1  change 0.050
-  it 187  beta   16  compliance=913.19  mass=0.1  change 0.050
-  it 188  beta   16  compliance=913.08  mass=0.1  change 0.050
-  it 189  beta   16  compliance=913  mass=0.1  change 0.050
-  it 190  beta   16  compliance=912.93  mass=0.1  change 0.049
-  it 191  beta   16  compliance=912.86  mass=0.1  change 0.049
-  it 192  beta   16  compliance=912.8  mass=0.1  change 0.043
-  it 193  beta   16  compliance=912.77  mass=0.1  change 0.028
-  it 194  beta   16  compliance=912.74  mass=0.1  change 0.043
-  it 195  beta   16  compliance=912.71  mass=0.1  change 0.048
-  it 196  beta   16  compliance=912.69  mass=0.1  change 0.049
-  it 197  beta   16  compliance=912.66  mass=0.1  change 0.047
-  it 198  beta   16  compliance=912.64  mass=0.1  change 0.047
-  it 199  beta   16  compliance=912.62  mass=0.1  change 0.038
-Part 'generative_bracket' [numpy]: stopped at maxiter=200 (720 s, 200 iterations, 4312 design voxels, filter radius 8.33 mm, grey 0.023, surface at level 0.48)
+  it   0  beta    1  mass=0.80466  max_von_mises=27.71  tip_deflection=0.0478  change 0.050
+  it   1  beta    1  mass=0.769  max_von_mises=30.81  tip_deflection=0.05367  change 0.050
+  it   2  beta    1  mass=0.73208  max_von_mises=34.64  tip_deflection=0.06092  change 0.050
+  it   3  beta    1  mass=0.69399  max_von_mises=39.38  tip_deflection=0.07  change 0.050
+  it   4  beta    1  mass=0.65485  max_von_mises=45.26  tip_deflection=0.08152  change 0.050
+  it   5  beta    1  mass=0.61477  max_von_mises=52.63  tip_deflection=0.09641  change 0.050
+  it   6  beta    1  mass=0.57392  max_von_mises=61.99  tip_deflection=0.116  change 0.050
+  it   7  beta    1  mass=0.53244  max_von_mises=74.06  tip_deflection=0.1423  change 0.050
+  it   8  beta    1  mass=0.49051  max_von_mises=90.22  tip_deflection=0.1786  change 0.050
+  it   9  beta    1  mass=0.44829  max_von_mises=112.5  tip_deflection=0.2299  change 0.050
+  it  10  beta    1  mass=0.40603  max_von_mises=135.7  tip_deflection=0.3035  change 0.050
+  it  11  beta    1  mass=0.36409  max_von_mises=137.4  tip_deflection=0.4076  change 0.050
+  it  12  beta    1  mass=0.32265  max_von_mises=157.1  tip_deflection=0.5691  change 0.050
+  it  13  beta    1  mass=0.29208  max_von_mises=152.7  tip_deflection=0.6169  change 0.050
+  it  14  beta    1  mass=0.27025  max_von_mises=142.2  tip_deflection=0.6245  change 0.050
+  it  15  beta    1  mass=0.25633  max_von_mises=135.1  tip_deflection=0.6193  change 0.050
+  it  16  beta    1  mass=0.24528  max_von_mises=137.1  tip_deflection=0.6025  change 0.050
+  it  17  beta    1  mass=0.23092  max_von_mises=126.5  tip_deflection=0.5919  change 0.050
+  it  18  beta    1  mass=0.21316  max_von_mises=131.1  tip_deflection=0.5875  change 0.050
+  it  19  beta    1  mass=0.19272  max_von_mises=141.9  tip_deflection=0.5856  change 0.050
+  it  20  beta    1  mass=0.17032  max_von_mises=144.8  tip_deflection=0.5887  change 0.050
+  it  21  beta    1  mass=0.16082  max_von_mises=143.9  tip_deflection=0.595  change 0.050
+  it  22  beta    1  mass=0.15193  max_von_mises=140.8  tip_deflection=0.5949  change 0.050
+  it  23  beta    1  mass=0.14526  max_von_mises=138.9  tip_deflection=0.5966  change 0.050
+  it  24  beta    1  mass=0.13907  max_von_mises=136.5  tip_deflection=0.5969  change 0.050
+  it  25  beta    1  mass=0.13426  max_von_mises=133.9  tip_deflection=0.5984  change 0.050
+  it  26  beta    1  mass=0.13001  max_von_mises=132.2  tip_deflection=0.5982  change 0.050
+  it  27  beta    1  mass=0.12695  max_von_mises=131.5  tip_deflection=0.5989  change 0.050
+  it  28  beta    1  mass=0.1243  max_von_mises=132  tip_deflection=0.5989  change 0.050
+  it  29  beta    1  mass=0.12254  max_von_mises=133.8  tip_deflection=0.5995  change 0.050
+  it  30  beta    1  mass=0.12108  max_von_mises=134.2  tip_deflection=0.5993  change 0.050
+  it  31  beta    1  mass=0.12007  max_von_mises=134.7  tip_deflection=0.5995  change 0.050
+  it  32  beta    1  mass=0.11919  max_von_mises=134.8  tip_deflection=0.5995  change 0.050
+  it  33  beta    1  mass=0.11852  max_von_mises=134.2  tip_deflection=0.5996  change 0.050
+  it  34  beta    1  mass=0.11791  max_von_mises=133.4  tip_deflection=0.5996  change 0.050
+  it  35  beta    1  mass=0.11744  max_von_mises=133  tip_deflection=0.5997  change 0.050
+  it  36  beta    1  mass=0.11701  max_von_mises=133  tip_deflection=0.5997  change 0.050
+  it  37  beta    1  mass=0.11666  max_von_mises=133.1  tip_deflection=0.5998  change 0.050
+  it  38  beta    1  mass=0.11636  max_von_mises=133.4  tip_deflection=0.5998  change 0.050
+  it  39  beta    1  mass=0.11611  max_von_mises=133.6  tip_deflection=0.5999  change 0.050
+  it  40  beta    2  mass=0.11121  max_von_mises=135  tip_deflection=0.5739  change 0.050
+  it  41  beta    2  mass=0.10907  max_von_mises=136.9  tip_deflection=0.5993  change 0.050
+  it  42  beta    2  mass=0.10889  max_von_mises=134.5  tip_deflection=0.5996  change 0.050
+  it  43  beta    2  mass=0.10877  max_von_mises=133.2  tip_deflection=0.5998  change 0.050
+  it  44  beta    2  mass=0.10867  max_von_mises=132.8  tip_deflection=0.5998  change 0.050
+  it  45  beta    2  mass=0.1086  max_von_mises=132.6  tip_deflection=0.5998  change 0.050
+  it  46  beta    2  mass=0.10853  max_von_mises=132.6  tip_deflection=0.5999  change 0.050
+  it  47  beta    2  mass=0.10848  max_von_mises=132.6  tip_deflection=0.5999  change 0.050
+  it  48  beta    2  mass=0.10842  max_von_mises=132.8  tip_deflection=0.5999  change 0.050
+  it  49  beta    2  mass=0.10837  max_von_mises=133  tip_deflection=0.5999  change 0.050
+  it  50  beta    2  mass=0.10832  max_von_mises=133.3  tip_deflection=0.5999  change 0.050
+  it  51  beta    2  mass=0.10828  max_von_mises=133.4  tip_deflection=0.5999  change 0.050
+  it  52  beta    2  mass=0.10824  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  53  beta    2  mass=0.1082  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  54  beta    2  mass=0.10816  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  55  beta    2  mass=0.10813  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  56  beta    2  mass=0.1081  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  57  beta    2  mass=0.10808  max_von_mises=133.5  tip_deflection=0.5999  change 0.050
+  it  58  beta    2  mass=0.10805  max_von_mises=133.4  tip_deflection=0.5999  change 0.050
+  it  59  beta    2  mass=0.10803  max_von_mises=133.3  tip_deflection=0.6  change 0.050
+  it  60  beta    2  mass=0.10801  max_von_mises=133.3  tip_deflection=0.5999  change 0.050
+  it  61  beta    2  mass=0.10798  max_von_mises=133.4  tip_deflection=0.6  change 0.050
+  it  62  beta    2  mass=0.10796  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  63  beta    2  mass=0.10794  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  64  beta    2  mass=0.10792  max_von_mises=133.7  tip_deflection=0.6  change 0.050
+  it  65  beta    2  mass=0.10791  max_von_mises=133.7  tip_deflection=0.6  change 0.050
+  it  66  beta    2  mass=0.10789  max_von_mises=133.7  tip_deflection=0.6  change 0.050
+  it  67  beta    2  mass=0.10787  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  68  beta    2  mass=0.10785  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  69  beta    2  mass=0.10783  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  70  beta    2  mass=0.10782  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  71  beta    2  mass=0.1078  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  72  beta    2  mass=0.10778  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  73  beta    2  mass=0.10777  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  74  beta    2  mass=0.10775  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  75  beta    2  mass=0.10773  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  76  beta    2  mass=0.10772  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  77  beta    2  mass=0.1077  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  78  beta    2  mass=0.10769  max_von_mises=133.4  tip_deflection=0.6  change 0.050
+  it  79  beta    2  mass=0.10768  max_von_mises=133.4  tip_deflection=0.6  change 0.050
+  it  80  beta    4  mass=0.098401  max_von_mises=152  tip_deflection=0.5181  change 0.050
+  it  81  beta    4  mass=0.092393  max_von_mises=143.6  tip_deflection=0.602  change 0.050
+  it  82  beta    4  mass=0.092002  max_von_mises=141.5  tip_deflection=0.5993  change 0.046
+  it  83  beta    4  mass=0.091739  max_von_mises=137.4  tip_deflection=0.599  change 0.046
+  it  84  beta    4  mass=0.09148  max_von_mises=134.9  tip_deflection=0.5991  change 0.048
+  it  85  beta    4  mass=0.09127  max_von_mises=133.5  tip_deflection=0.5994  change 0.049
+  it  86  beta    4  mass=0.091125  max_von_mises=133  tip_deflection=0.5996  change 0.050
+  it  87  beta    4  mass=0.091024  max_von_mises=133  tip_deflection=0.5997  change 0.050
+  it  88  beta    4  mass=0.090945  max_von_mises=132.9  tip_deflection=0.5998  change 0.050
+  it  89  beta    4  mass=0.090875  max_von_mises=133  tip_deflection=0.5998  change 0.050
+  it  90  beta    4  mass=0.090816  max_von_mises=133  tip_deflection=0.5998  change 0.050
+  it  91  beta    4  mass=0.09077  max_von_mises=133  tip_deflection=0.5999  change 0.050
+  it  92  beta    4  mass=0.090734  max_von_mises=133.1  tip_deflection=0.5999  change 0.050
+  it  93  beta    4  mass=0.090704  max_von_mises=133  tip_deflection=0.5999  change 0.050
+  it  94  beta    4  mass=0.09068  max_von_mises=133.1  tip_deflection=0.5999  change 0.050
+  it  95  beta    4  mass=0.09066  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it  96  beta    4  mass=0.090642  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it  97  beta    4  mass=0.090626  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it  98  beta    4  mass=0.090609  max_von_mises=133.6  tip_deflection=0.6  change 0.050
+  it  99  beta    4  mass=0.090594  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 100  beta    4  mass=0.090582  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it 101  beta    4  mass=0.090571  max_von_mises=133.3  tip_deflection=0.6  change 0.050
+  it 102  beta    4  mass=0.09056  max_von_mises=133.5  tip_deflection=0.6  change 0.050
+  it 103  beta    4  mass=0.09055  max_von_mises=133.4  tip_deflection=0.6  change 0.050
+  it 104  beta    4  mass=0.090542  max_von_mises=133.3  tip_deflection=0.6  change 0.050
+  it 105  beta    4  mass=0.090536  max_von_mises=133.4  tip_deflection=0.6  change 0.050
+  it 106  beta    4  mass=0.09053  max_von_mises=133.3  tip_deflection=0.6  change 0.050
+  it 107  beta    4  mass=0.090524  max_von_mises=133.3  tip_deflection=0.6  change 0.050
+  it 108  beta    4  mass=0.090519  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 109  beta    4  mass=0.090514  max_von_mises=133  tip_deflection=0.6  change 0.050
+  it 110  beta    4  mass=0.090509  max_von_mises=132.9  tip_deflection=0.6  change 0.050
+  it 111  beta    4  mass=0.090505  max_von_mises=133.2  tip_deflection=0.6  change 0.049
+  it 112  beta    4  mass=0.0905  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 113  beta    4  mass=0.090497  max_von_mises=133.2  tip_deflection=0.6  change 0.050
+  it 114  beta    4  mass=0.090494  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 115  beta    4  mass=0.090491  max_von_mises=133.2  tip_deflection=0.6  change 0.050
+  it 116  beta    4  mass=0.090488  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 117  beta    4  mass=0.090485  max_von_mises=133.2  tip_deflection=0.6  change 0.050
+  it 118  beta    4  mass=0.090482  max_von_mises=133.1  tip_deflection=0.6  change 0.050
+  it 119  beta    4  mass=0.090478  max_von_mises=133.2  tip_deflection=0.6  change 0.050
+  it 120  beta    8  mass=0.081655  max_von_mises=122.3  tip_deflection=0.4624  change 0.025
+  it 121  beta    8  mass=0.077669  max_von_mises=142.4  tip_deflection=0.5096  change 0.025
+  it 122  beta    8  mass=0.074001  max_von_mises=146.7  tip_deflection=0.5581  change 0.025
+  it 123  beta    8  mass=0.070941  max_von_mises=136.7  tip_deflection=0.6045  change 0.025
+  it 124  beta    8  mass=0.070739  max_von_mises=134.7  tip_deflection=0.6016  change 0.025
+  it 125  beta    8  mass=0.070598  max_von_mises=133.9  tip_deflection=0.5992  change 0.025
+  it 126  beta    8  mass=0.070341  max_von_mises=133.5  tip_deflection=0.5992  change 0.025
+  it 127  beta    8  mass=0.070083  max_von_mises=133  tip_deflection=0.5992  change 0.025
+  it 128  beta    8  mass=0.069859  max_von_mises=133.2  tip_deflection=0.5995  change 0.025
+  it 129  beta    8  mass=0.069705  max_von_mises=132.7  tip_deflection=0.5997  change 0.025
+  it 130  beta    8  mass=0.069599  max_von_mises=132.2  tip_deflection=0.5998  change 0.025
+  it 131  beta    8  mass=0.069524  max_von_mises=131.9  tip_deflection=0.5998  change 0.025
+  it 132  beta    8  mass=0.069463  max_von_mises=131.6  tip_deflection=0.5999  change 0.025
+  it 133  beta    8  mass=0.069407  max_von_mises=131.1  tip_deflection=0.5999  change 0.025
+  it 134  beta    8  mass=0.069355  max_von_mises=130.4  tip_deflection=0.5999  change 0.025
+  it 135  beta    8  mass=0.069307  max_von_mises=129.5  tip_deflection=0.5999  change 0.025
+  it 136  beta    8  mass=0.069261  max_von_mises=128.3  tip_deflection=0.6  change 0.025
+  it 137  beta    8  mass=0.069221  max_von_mises=127.3  tip_deflection=0.6  change 0.025
+  it 138  beta    8  mass=0.069187  max_von_mises=126.4  tip_deflection=0.6  change 0.025
+  it 139  beta    8  mass=0.069156  max_von_mises=125.8  tip_deflection=0.6  change 0.025
+  it 140  beta    8  mass=0.069128  max_von_mises=124.9  tip_deflection=0.6001  change 0.025
+  it 141  beta    8  mass=0.069102  max_von_mises=124.6  tip_deflection=0.6001  change 0.025
+  it 142  beta    8  mass=0.069079  max_von_mises=123.8  tip_deflection=0.6001  change 0.025
+  it 143  beta    8  mass=0.06906  max_von_mises=123.6  tip_deflection=0.6001  change 0.025
+  it 144  beta    8  mass=0.06904  max_von_mises=122.9  tip_deflection=0.6002  change 0.025
+  it 145  beta    8  mass=0.069025  max_von_mises=122.5  tip_deflection=0.6001  change 0.025
+  it 146  beta    8  mass=0.069011  max_von_mises=122  tip_deflection=0.6001  change 0.025
+  it 147  beta    8  mass=0.068996  max_von_mises=121.5  tip_deflection=0.6  change 0.025
+  it 148  beta    8  mass=0.068982  max_von_mises=121.4  tip_deflection=0.6  change 0.025
+  it 149  beta    8  mass=0.068967  max_von_mises=121.4  tip_deflection=0.6  change 0.025
+  it 150  beta    8  mass=0.068952  max_von_mises=122.4  tip_deflection=0.6  change 0.025
+  it 151  beta    8  mass=0.068938  max_von_mises=122.1  tip_deflection=0.6  change 0.025
+  it 152  beta    8  mass=0.068925  max_von_mises=122.4  tip_deflection=0.6001  change 0.025
+  it 153  beta    8  mass=0.068914  max_von_mises=122.1  tip_deflection=0.6001  change 0.025
+  it 154  beta    8  mass=0.068904  max_von_mises=122.2  tip_deflection=0.6001  change 0.025
+  it 155  beta    8  mass=0.068896  max_von_mises=122  tip_deflection=0.6  change 0.025
+  it 156  beta    8  mass=0.068888  max_von_mises=122.4  tip_deflection=0.6  change 0.025
+  it 157  beta    8  mass=0.06888  max_von_mises=122.2  tip_deflection=0.6  change 0.025
+  it 158  beta    8  mass=0.068872  max_von_mises=122.6  tip_deflection=0.6  change 0.025
+  it 159  beta    8  mass=0.068864  max_von_mises=122.6  tip_deflection=0.6  change 0.025
+  it 160  beta   16  mass=0.0664  max_von_mises=109.6  tip_deflection=0.4666  change 0.012
+  it 161  beta   16  mass=0.064548  max_von_mises=120.8  tip_deflection=0.4915  change 0.012
+  it 162  beta   16  mass=0.062664  max_von_mises=142.3  tip_deflection=0.5215  change 0.012
+  it 163  beta   16  mass=0.060925  max_von_mises=154.2  tip_deflection=0.5512  change 0.012
+  it 164  beta   16  mass=0.059108  max_von_mises=160.7  tip_deflection=0.5855  change 0.012
+  it 165  beta   16  mass=0.058031  max_von_mises=143.8  tip_deflection=0.6041  change 0.012
+  it 166  beta   16  mass=0.057924  max_von_mises=136.9  tip_deflection=0.6019  change 0.012
+  it 167  beta   16  mass=0.057804  max_von_mises=133  tip_deflection=0.6012  change 0.012
+  it 168  beta   16  mass=0.057691  max_von_mises=132.1  tip_deflection=0.6013  change 0.012
+  it 169  beta   16  mass=0.057576  max_von_mises=132  tip_deflection=0.6015  change 0.012
+  it 170  beta   16  mass=0.05751  max_von_mises=132.6  tip_deflection=0.6008  change 0.012
+  it 171  beta   16  mass=0.057442  max_von_mises=132.2  tip_deflection=0.6004  change 0.012
+  it 172  beta   16  mass=0.057379  max_von_mises=132.2  tip_deflection=0.6  change 0.012
+  it 173  beta   16  mass=0.057313  max_von_mises=131.8  tip_deflection=0.6  change 0.012
+  it 174  beta   16  mass=0.057249  max_von_mises=131.7  tip_deflection=0.5999  change 0.012
+  it 175  beta   16  mass=0.057188  max_von_mises=131.4  tip_deflection=0.5999  change 0.012
+  it 176  beta   16  mass=0.05713  max_von_mises=131.4  tip_deflection=0.5999  change 0.012
+  it 177  beta   16  mass=0.057073  max_von_mises=131.2  tip_deflection=0.5999  change 0.012
+  it 178  beta   16  mass=0.057016  max_von_mises=131.1  tip_deflection=0.5999  change 0.012
+  it 179  beta   16  mass=0.056962  max_von_mises=131.2  tip_deflection=0.5999  change 0.012
+  it 180  beta   16  mass=0.05691  max_von_mises=131.3  tip_deflection=0.5999  change 0.012
+  it 181  beta   16  mass=0.056857  max_von_mises=131.4  tip_deflection=0.5999  change 0.012
+  it 182  beta   16  mass=0.056806  max_von_mises=131.4  tip_deflection=0.5999  change 0.012
+  it 183  beta   16  mass=0.056755  max_von_mises=131.5  tip_deflection=0.5999  change 0.012
+  it 184  beta   16  mass=0.056704  max_von_mises=131.6  tip_deflection=0.5999  change 0.012
+  it 185  beta   16  mass=0.056654  max_von_mises=131.7  tip_deflection=0.6  change 0.012
+  it 186  beta   16  mass=0.056607  max_von_mises=131.9  tip_deflection=0.6  change 0.012
+  it 187  beta   16  mass=0.056561  max_von_mises=132  tip_deflection=0.6  change 0.012
+  it 188  beta   16  mass=0.056519  max_von_mises=131.9  tip_deflection=0.6  change 0.012
+  it 189  beta   16  mass=0.056478  max_von_mises=132.1  tip_deflection=0.6001  change 0.012
+  it 190  beta   16  mass=0.05644  max_von_mises=131.4  tip_deflection=0.6003  change 0.012
+  it 191  beta   16  mass=0.056404  max_von_mises=131.9  tip_deflection=0.6004  change 0.012
+  it 192  beta   16  mass=0.056376  max_von_mises=131  tip_deflection=0.6004  change 0.012
+  it 193  beta   16  mass=0.056349  max_von_mises=131.5  tip_deflection=0.6004  change 0.012
+  it 194  beta   16  mass=0.056327  max_von_mises=130.7  tip_deflection=0.6003  change 0.012
+  it 195  beta   16  mass=0.056303  max_von_mises=131.1  tip_deflection=0.6002  change 0.012
+  it 196  beta   16  mass=0.056284  max_von_mises=131  tip_deflection=0.6002  change 0.012
+  it 197  beta   16  mass=0.056261  max_von_mises=130.9  tip_deflection=0.6001  change 0.012
+  it 198  beta   16  mass=0.05624  max_von_mises=130.6  tip_deflection=0.6  change 0.012
+  it 199  beta   16  mass=0.056217  max_von_mises=130.5  tip_deflection=0.6  change 0.012
+check 0 on the shape at 2 mm: max_von_mises 173.4 (limit 133.333), tip_deflection 0.4369 (limit 0.6)
+  new targets for the density model: max_von_mises 100.4, tip_deflection 0.7032
+  it 200  beta   16  mass=0.056195  max_von_mises=130.5  tip_deflection=0.6  change 0.012
+  it 201  beta   16  mass=0.0581  max_von_mises=126.7  tip_deflection=0.5664  change 0.012
+  it 202  beta   16  mass=0.059717  max_von_mises=125  tip_deflection=0.544  change 0.012
+  it 203  beta   16  mass=0.061063  max_von_mises=123.9  tip_deflection=0.5284  change 0.012
+  it 204  beta   16  mass=0.061331  max_von_mises=123.4  tip_deflection=0.5303  change 0.012
+  it 205  beta   16  mass=0.062497  max_von_mises=121.9  tip_deflection=0.5214  change 0.012
+  it 206  beta   16  mass=0.063363  max_von_mises=120.1  tip_deflection=0.517  change 0.012
+  it 207  beta   16  mass=0.064692  max_von_mises=117.4  tip_deflection=0.5077  change 0.012
+  it 208  beta   16  mass=0.065694  max_von_mises=114  tip_deflection=0.5035  change 0.012
+  it 209  beta   16  mass=0.066956  max_von_mises=109.2  tip_deflection=0.4971  change 0.012
+  it 210  beta   16  mass=0.065501  max_von_mises=108  tip_deflection=0.5072  change 0.012
+  it 211  beta   16  mass=0.063777  max_von_mises=106.1  tip_deflection=0.5195  change 0.012
+  it 212  beta   16  mass=0.062204  max_von_mises=105.5  tip_deflection=0.5339  change 0.012
+  it 213  beta   16  mass=0.061199  max_von_mises=103.7  tip_deflection=0.5431  change 0.012
+  it 214  beta   16  mass=0.060324  max_von_mises=104.3  tip_deflection=0.554  change 0.012
+  it 215  beta   16  mass=0.059613  max_von_mises=107.6  tip_deflection=0.5637  change 0.012
+  it 216  beta   16  mass=0.059249  max_von_mises=107.8  tip_deflection=0.5666  change 0.012
+  it 217  beta   16  mass=0.059105  max_von_mises=108.8  tip_deflection=0.5695  change 0.012
+  it 218  beta   16  mass=0.058996  max_von_mises=108.3  tip_deflection=0.5687  change 0.012
+  it 219  beta   16  mass=0.059007  max_von_mises=108.9  tip_deflection=0.5693  change 0.012
+  it 220  beta   16  mass=0.059105  max_von_mises=107.5  tip_deflection=0.5652  change 0.012
+  it 221  beta   16  mass=0.059126  max_von_mises=108.4  tip_deflection=0.5657  change 0.012
+  it 222  beta   16  mass=0.059227  max_von_mises=106.3  tip_deflection=0.5628  change 0.012
+  it 223  beta   16  mass=0.059159  max_von_mises=106.8  tip_deflection=0.5647  change 0.012
+  it 224  beta   16  mass=0.05925  max_von_mises=104.7  tip_deflection=0.5623  change 0.012
+  it 225  beta   16  mass=0.0592  max_von_mises=103.6  tip_deflection=0.5631  change 0.012
+  it 226  beta   16  mass=0.059244  max_von_mises=102.5  tip_deflection=0.562  change 0.012
+  it 227  beta   16  mass=0.059223  max_von_mises=101.8  tip_deflection=0.5618  change 0.012
+  it 228  beta   16  mass=0.059195  max_von_mises=101.4  tip_deflection=0.5625  change 0.012
+  it 229  beta   16  mass=0.059196  max_von_mises=101.1  tip_deflection=0.5621  change 0.012
+  it 230  beta   16  mass=0.059194  max_von_mises=100.9  tip_deflection=0.562  change 0.012
+  it 231  beta   16  mass=0.059185  max_von_mises=100.7  tip_deflection=0.5619  change 0.012
+  it 232  beta   16  mass=0.059167  max_von_mises=100.6  tip_deflection=0.562  change 0.012
+  it 233  beta   16  mass=0.059136  max_von_mises=100.6  tip_deflection=0.5622  change 0.012
+  it 234  beta   16  mass=0.059094  max_von_mises=100.5  tip_deflection=0.5627  change 0.012
+  it 235  beta   16  mass=0.059054  max_von_mises=100.5  tip_deflection=0.5632  change 0.012
+  it 236  beta   16  mass=0.059016  max_von_mises=100.5  tip_deflection=0.5636  change 0.012
+  it 237  beta   16  mass=0.058982  max_von_mises=100.4  tip_deflection=0.5639  change 0.012
+  it 238  beta   16  mass=0.058939  max_von_mises=100.6  tip_deflection=0.5645  change 0.012
+  it 239  beta   16  mass=0.058918  max_von_mises=100.5  tip_deflection=0.5647  change 0.012
+  it 240  beta   16  mass=0.058825  max_von_mises=101.2  tip_deflection=0.566  change 0.012
+  it 241  beta   16  mass=0.058892  max_von_mises=100.7  tip_deflection=0.5646  change 0.012
+  it 242  beta   16  mass=0.05878  max_von_mises=102.1  tip_deflection=0.5667  change 0.012
+  it 243  beta   16  mass=0.058865  max_von_mises=101.5  tip_deflection=0.5644  change 0.012
+  it 244  beta   16  mass=0.058813  max_von_mises=101.8  tip_deflection=0.5657  change 0.012
+  it 245  beta   16  mass=0.058821  max_von_mises=101.1  tip_deflection=0.5649  change 0.012
+  it 246  beta   16  mass=0.058788  max_von_mises=100.9  tip_deflection=0.5656  change 0.012
+  it 247  beta   16  mass=0.05875  max_von_mises=100.8  tip_deflection=0.5658  change 0.012
+  it 248  beta   16  mass=0.058742  max_von_mises=100.7  tip_deflection=0.566  change 0.012
+  it 249  beta   16  mass=0.05873  max_von_mises=100.7  tip_deflection=0.5659  change 0.012
+  it 250  beta   16  mass=0.058737  max_von_mises=100.7  tip_deflection=0.5657  change 0.012
+  it 251  beta   16  mass=0.05873  max_von_mises=100.6  tip_deflection=0.5657  change 0.012
+  it 252  beta   16  mass=0.05873  max_von_mises=100.5  tip_deflection=0.5656  change 0.012
+  it 253  beta   16  mass=0.058704  max_von_mises=100.6  tip_deflection=0.566  change 0.012
+  it 254  beta   16  mass=0.058693  max_von_mises=100.5  tip_deflection=0.5661  change 0.012
+  it 255  beta   16  mass=0.058642  max_von_mises=100.7  tip_deflection=0.5667  change 0.012
+  it 256  beta   16  mass=0.058643  max_von_mises=100.8  tip_deflection=0.5668  change 0.012
+  it 257  beta   16  mass=0.058567  max_von_mises=101.3  tip_deflection=0.5677  change 0.012
+  it 258  beta   16  mass=0.058612  max_von_mises=101.8  tip_deflection=0.5673  change 0.012
+  it 259  beta   16  mass=0.058547  max_von_mises=101.8  tip_deflection=0.5679  change 0.012
+check 1 on the shape at 2 mm: max_von_mises 160.8 (limit 133.333), tip_deflection 0.408 (limit 0.6)
+  new targets for the density model: max_von_mises 83.31, tip_deflection 0.6882
+  it 260  beta   16  mass=0.058579  max_von_mises=100.5  tip_deflection=0.5675  change 0.012
+  it 261  beta   16  mass=0.060779  max_von_mises=96.96  tip_deflection=0.5322  change 0.012
+  it 262  beta   16  mass=0.06246  max_von_mises=94.24  tip_deflection=0.5098  change 0.012
+  it 263  beta   16  mass=0.064583  max_von_mises=92.97  tip_deflection=0.4868  change 0.012
+  it 264  beta   16  mass=0.06625  max_von_mises=91.88  tip_deflection=0.473  change 0.012
+  it 265  beta   16  mass=0.06821  max_von_mises=91.11  tip_deflection=0.4583  change 0.012
+  it 266  beta   16  mass=0.0702  max_von_mises=90.75  tip_deflection=0.4464  change 0.012
+  it 267  beta   16  mass=0.071415  max_von_mises=90.34  tip_deflection=0.442  change 0.012
+  it 268  beta   16  mass=0.072892  max_von_mises=89.51  tip_deflection=0.4374  change 0.012
+  it 269  beta   16  mass=0.074608  max_von_mises=88.8  tip_deflection=0.4306  change 0.012
+  it 270  beta   16  mass=0.076459  max_von_mises=87.55  tip_deflection=0.4223  change 0.012
+  it 271  beta   16  mass=0.076927  max_von_mises=85.71  tip_deflection=0.4206  change 0.012
+  it 272  beta   16  mass=0.074896  max_von_mises=85.33  tip_deflection=0.4301  change 0.012
+  it 273  beta   16  mass=0.072965  max_von_mises=85.58  tip_deflection=0.4384  change 0.012
+  it 274  beta   16  mass=0.071498  max_von_mises=86.51  tip_deflection=0.4446  change 0.012
+  it 275  beta   16  mass=0.070222  max_von_mises=92.35  tip_deflection=0.4513  change 0.012
+  it 276  beta   16  mass=0.069271  max_von_mises=92.51  tip_deflection=0.4558  change 0.012
+  it 277  beta   16  mass=0.068606  max_von_mises=92.96  tip_deflection=0.4583  change 0.012
+  it 278  beta   16  mass=0.06824  max_von_mises=88.67  tip_deflection=0.4579  change 0.012
+  it 279  beta   16  mass=0.067675  max_von_mises=86.85  tip_deflection=0.4623  change 0.012
+  it 280  beta   16  mass=0.067489  max_von_mises=85.54  tip_deflection=0.4615  change 0.012
+  it 281  beta   16  mass=0.067173  max_von_mises=85.44  tip_deflection=0.4643  change 0.012
+  it 282  beta   16  mass=0.066979  max_von_mises=85.34  tip_deflection=0.4647  change 0.012
+  it 283  beta   16  mass=0.06686  max_von_mises=84.68  tip_deflection=0.4648  change 0.012
+  it 284  beta   16  mass=0.066683  max_von_mises=84.49  tip_deflection=0.4652  change 0.012
+  it 285  beta   16  mass=0.066526  max_von_mises=84.21  tip_deflection=0.466  change 0.012
+  it 286  beta   16  mass=0.066296  max_von_mises=84.07  tip_deflection=0.4674  change 0.012
+  it 287  beta   16  mass=0.066101  max_von_mises=84.33  tip_deflection=0.4686  change 0.012
+  it 288  beta   16  mass=0.065858  max_von_mises=84.12  tip_deflection=0.47  change 0.012
+  it 289  beta   16  mass=0.065641  max_von_mises=84.06  tip_deflection=0.4718  change 0.012
+  it 290  beta   16  mass=0.065378  max_von_mises=84.12  tip_deflection=0.4737  change 0.012
+  it 291  beta   16  mass=0.065183  max_von_mises=83.84  tip_deflection=0.4754  change 0.012
+  it 292  beta   16  mass=0.064981  max_von_mises=84.17  tip_deflection=0.4771  change 0.012
+  it 293  beta   16  mass=0.064868  max_von_mises=83.96  tip_deflection=0.4779  change 0.012
+  it 294  beta   16  mass=0.064758  max_von_mises=84.04  tip_deflection=0.4787  change 0.012
+  it 295  beta   16  mass=0.064688  max_von_mises=83.98  tip_deflection=0.4791  change 0.012
+  it 296  beta   16  mass=0.064667  max_von_mises=83.97  tip_deflection=0.4789  change 0.012
+  it 297  beta   16  mass=0.064592  max_von_mises=83.98  tip_deflection=0.4795  change 0.012
+  it 298  beta   16  mass=0.064595  max_von_mises=83.86  tip_deflection=0.479  change 0.012
+  it 299  beta   16  mass=0.064534  max_von_mises=83.98  tip_deflection=0.4795  change 0.012
+  it 300  beta   16  mass=0.064536  max_von_mises=83.81  tip_deflection=0.479  change 0.012
+  it 301  beta   16  mass=0.064467  max_von_mises=84.01  tip_deflection=0.4798  change 0.012
+  it 302  beta   16  mass=0.064458  max_von_mises=83.75  tip_deflection=0.4795  change 0.012
+  it 303  beta   16  mass=0.064385  max_von_mises=83.84  tip_deflection=0.4801  change 0.012
+  it 304  beta   16  mass=0.064371  max_von_mises=83.62  tip_deflection=0.4801  change 0.012
+  it 305  beta   16  mass=0.064326  max_von_mises=83.76  tip_deflection=0.4804  change 0.012
+  it 306  beta   16  mass=0.064326  max_von_mises=83.54  tip_deflection=0.4801  change 0.012
+  it 307  beta   16  mass=0.064291  max_von_mises=83.6  tip_deflection=0.4803  change 0.012
+  it 308  beta   16  mass=0.06427  max_von_mises=83.56  tip_deflection=0.4803  change 0.012
+  it 309  beta   16  mass=0.064263  max_von_mises=83.57  tip_deflection=0.4803  change 0.012
+  it 310  beta   16  mass=0.064232  max_von_mises=83.62  tip_deflection=0.4805  change 0.012
+  it 311  beta   16  mass=0.064238  max_von_mises=83.5  tip_deflection=0.4804  change 0.012
+  it 312  beta   16  mass=0.064195  max_von_mises=83.59  tip_deflection=0.4807  change 0.012
+  it 313  beta   16  mass=0.064211  max_von_mises=83.47  tip_deflection=0.4804  change 0.012
+  it 314  beta   16  mass=0.064181  max_von_mises=83.52  tip_deflection=0.4806  change 0.012
+  it 315  beta   16  mass=0.064187  max_von_mises=83.46  tip_deflection=0.4805  change 0.012
+  it 316  beta   16  mass=0.064171  max_von_mises=83.43  tip_deflection=0.4806  change 0.012
+  it 317  beta   16  mass=0.064161  max_von_mises=83.46  tip_deflection=0.4806  change 0.012
+  it 318  beta   16  mass=0.064145  max_von_mises=83.46  tip_deflection=0.4808  change 0.012
+  it 319  beta   16  mass=0.064133  max_von_mises=83.44  tip_deflection=0.4808  change 0.012
+check 2 on the shape at 2 mm: max_von_mises 151.5 (limit 133.333), tip_deflection 0.3649 (limit 0.6)
+  new targets for the density model: max_von_mises 73.92
+  it 320  beta   16  mass=0.064112  max_von_mises=83.98  tip_deflection=0.4811  change 0.012
+  it 321  beta   16  mass=0.066035  max_von_mises=82.45  tip_deflection=0.4616  change 0.012
+  it 322  beta   16  mass=0.06784  max_von_mises=81.92  tip_deflection=0.4474  change 0.012
+  it 323  beta   16  mass=0.069665  max_von_mises=81.68  tip_deflection=0.4357  change 0.012
+  it 324  beta   16  mass=0.071467  max_von_mises=81.48  tip_deflection=0.4268  change 0.012
+  it 325  beta   16  mass=0.07342  max_von_mises=81.22  tip_deflection=0.4185  change 0.012
+  it 326  beta   16  mass=0.075421  max_von_mises=85.38  tip_deflection=0.4113  change 0.012
+  it 327  beta   16  mass=0.077617  max_von_mises=82.32  tip_deflection=0.4022  change 0.012
+  it 328  beta   16  mass=0.079632  max_von_mises=80.8  tip_deflection=0.3944  change 0.012
+  it 329  beta   16  mass=0.081831  max_von_mises=79.58  tip_deflection=0.3867  change 0.012
+  it 330  beta   16  mass=0.082279  max_von_mises=77.81  tip_deflection=0.3848  change 0.012
+  it 331  beta   16  mass=0.081261  max_von_mises=76.9  tip_deflection=0.3881  change 0.012
+  it 332  beta   16  mass=0.079729  max_von_mises=76.8  tip_deflection=0.3941  change 0.012
+  it 333  beta   16  mass=0.078332  max_von_mises=77.31  tip_deflection=0.4001  change 0.012
+  it 334  beta   16  mass=0.077499  max_von_mises=77.11  tip_deflection=0.402  change 0.012
+  it 335  beta   16  mass=0.076842  max_von_mises=76.22  tip_deflection=0.4032  change 0.012
+  it 336  beta   16  mass=0.076201  max_von_mises=76.54  tip_deflection=0.4048  change 0.012
+  it 337  beta   16  mass=0.075662  max_von_mises=75.82  tip_deflection=0.406  change 0.012
+  it 338  beta   16  mass=0.075205  max_von_mises=76.58  tip_deflection=0.4072  change 0.012
+  it 339  beta   16  mass=0.074987  max_von_mises=75.78  tip_deflection=0.4067  change 0.012
+  it 340  beta   16  mass=0.07475  max_von_mises=76.16  tip_deflection=0.4069  change 0.012
+  it 341  beta   16  mass=0.074689  max_von_mises=75.36  tip_deflection=0.4061  change 0.012
+  it 342  beta   16  mass=0.074512  max_von_mises=75.94  tip_deflection=0.4068  change 0.012
+  it 343  beta   16  mass=0.074519  max_von_mises=75.19  tip_deflection=0.4059  change 0.012
+  it 344  beta   16  mass=0.074427  max_von_mises=75.62  tip_deflection=0.4065  change 0.012
+  it 345  beta   16  mass=0.074434  max_von_mises=75.04  tip_deflection=0.406  change 0.012
+  it 346  beta   16  mass=0.07443  max_von_mises=74.85  tip_deflection=0.4059  change 0.012
+  it 347  beta   16  mass=0.07442  max_von_mises=74.78  tip_deflection=0.4058  change 0.012
+  it 348  beta   16  mass=0.074442  max_von_mises=74.51  tip_deflection=0.4055  change 0.012
+  it 349  beta   16  mass=0.074385  max_von_mises=74.82  tip_deflection=0.4058  change 0.012
+  it 350  beta   16  mass=0.074419  max_von_mises=74.44  tip_deflection=0.4054  change 0.012
+  it 351  beta   16  mass=0.074357  max_von_mises=74.78  tip_deflection=0.4058  change 0.012
+  it 352  beta   16  mass=0.074394  max_von_mises=74.37  tip_deflection=0.4053  change 0.012
+  it 353  beta   16  mass=0.074362  max_von_mises=74.24  tip_deflection=0.4052  change 0.012
+  it 354  beta   16  mass=0.074352  max_von_mises=74.13  tip_deflection=0.4051  change 0.012
+  it 355  beta   16  mass=0.074296  max_von_mises=74.08  tip_deflection=0.4052  change 0.012
+  it 356  beta   16  mass=0.074229  max_von_mises=74.06  tip_deflection=0.4055  change 0.012
+  it 357  beta   16  mass=0.074146  max_von_mises=74.05  tip_deflection=0.4058  change 0.012
+  it 358  beta   16  mass=0.074054  max_von_mises=74.03  tip_deflection=0.4062  change 0.012
+  it 359  beta   16  mass=0.073957  max_von_mises=74.15  tip_deflection=0.4066  change 0.012
+  it 360  beta   16  mass=0.07384  max_von_mises=74.28  tip_deflection=0.4072  change 0.012
+  it 361  beta   16  mass=0.073746  max_von_mises=74.56  tip_deflection=0.4076  change 0.012
+  it 362  beta   16  mass=0.073668  max_von_mises=74.31  tip_deflection=0.4077  change 0.012
+  it 363  beta   16  mass=0.073577  max_von_mises=74.46  tip_deflection=0.4082  change 0.012
+  it 364  beta   16  mass=0.073504  max_von_mises=74.33  tip_deflection=0.4083  change 0.012
+  it 365  beta   16  mass=0.073405  max_von_mises=74.87  tip_deflection=0.4091  change 0.012
+  it 366  beta   16  mass=0.073325  max_von_mises=74.51  tip_deflection=0.4092  change 0.012
+  it 367  beta   16  mass=0.073234  max_von_mises=74.45  tip_deflection=0.4098  change 0.012
+  it 368  beta   16  mass=0.073144  max_von_mises=74.54  tip_deflection=0.4102  change 0.012
+  it 369  beta   16  mass=0.073073  max_von_mises=74.76  tip_deflection=0.4108  change 0.012
+  it 370  beta   16  mass=0.073025  max_von_mises=74.52  tip_deflection=0.4107  change 0.012
+  it 371  beta   16  mass=0.072961  max_von_mises=74.47  tip_deflection=0.4111  change 0.012
+  it 372  beta   16  mass=0.072904  max_von_mises=74.38  tip_deflection=0.4114  change 0.012
+  it 373  beta   16  mass=0.072871  max_von_mises=74.36  tip_deflection=0.4114  change 0.012
+  it 374  beta   16  mass=0.07286  max_von_mises=74.42  tip_deflection=0.4111  change 0.012
+  it 375  beta   16  mass=0.07285  max_von_mises=74.5  tip_deflection=0.4109  change 0.012
+  it 376  beta   16  mass=0.072864  max_von_mises=74.51  tip_deflection=0.4105  change 0.012
+  it 377  beta   16  mass=0.07287  max_von_mises=74.54  tip_deflection=0.4102  change 0.012
+  it 378  beta   16  mass=0.072879  max_von_mises=74.55  tip_deflection=0.4099  change 0.012
+  it 379  beta   16  mass=0.07289  max_von_mises=74.5  tip_deflection=0.4097  change 0.012
+check 3 on the shape at 2 mm: max_von_mises 127.5 (limit 133.333), tip_deflection 0.3131 (limit 0.6)
+Part 'generative_bracket_mass' [numpy]: stopped after 60 iterations (max change 0.012) (624 s, 380 iterations, 4312 design voxels, filter radius 8.33 mm, grey 0.037, surface at level 0.47)
 
 Responses (initial uniform density -> generated):
-  compliance              1.066e+05 ->      912.6
-  mass                      0.09044 ->        0.1
-  tip_deflection              35.54 ->      0.304
-  max_von_mises                8168 ->      94.51
+  mass                       0.8047 ->    0.07289
+  tip_deflection             0.0478 ->     0.4095
+  compliance                  143.4 ->       1229
+  max_von_mises               27.71 ->      74.35
 
-Constraints:
-  [OK ] mass = 0.1 <= 0.1
-
-Re-analysis of the generated shape at 2.5 mm:
-  compliance                         979.46
-  mass                              0.10274
-  tip_deflection                    0.32643
-  max_von_mises                      143.26
-mesh: 37,220 mm^3 -> C:\Users\chanc\AppData\Local\Temp\claude\922d2c6ef1cef8c4\c5beeaeb-b942-4475-9678-06fe04a241af\scratchpad\gen_full\bracket_generative.stl
+Constraints, on the generated shape (check round 3):
+  [OK ] max_von_mises = 127.5 <= 133.333
+  [OK ] tip_deflection = 0.3131 <= 0.6
+  round 0 after 200 iterations: max_von_mises model 130.5 / shape 173.4, tip_deflection model 0.6 / shape 0.4369
+  round 1 after 260 iterations: max_von_mises model 100.5 / shape 160.8, tip_deflection model 0.5675 / shape 0.408
+  round 2 after 320 iterations: max_von_mises model 83.98 / shape 151.5, tip_deflection model 0.4811 / shape 0.3649
+  round 3 after 380 iterations (returned): max_von_mises model 74.35 / shape 127.5, tip_deflection model 0.4095 / shape 0.3131
+shape: 0.3 MB -> out/bracket_generative/shape.json
+mesh: 27,007 mm^3 -> out/bracket_generative/bracket_generative.stl

@@ -5,6 +5,11 @@ size them.  Here nothing is drawn.  The part is four M6 bolt holes on the
 wall, a pad that carries 3 kN at the far end, and a cable run that must stay
 clear.  ``fw.generate`` decides where material goes.
 
+The default goal matches examples/bracket.py: least mass with peak stress
+under yield / 1.5 and tip deflection under 0.6 mm, checked on the generated
+shape itself (not just the coarse density model).  ``--goal stiffness``
+instead makes it as stiff as possible for at most 100 g.
+
 Outputs (in --out): part.json (the requirements), shape.json (the generated
 design), result.json (responses and history), an STL and plots.  The shape
 reloads without re-running the optimization:
@@ -13,8 +18,9 @@ reloads without re-running the optimization:
     fw.realize(shape, {}, part.domain, resolution=0.5).save_stl("fine.stl")
     fw.verify(part.to_study(shape), {}, voxel=2.0)
 
-Run:  uv run examples/bracket_generative.py               (about 12 minutes)
-      uv run examples/bracket_generative.py --quick       (coarse grid, about 40 s)
+Run:  uv run examples/bracket_generative.py                    (about 11 minutes)
+      uv run examples/bracket_generative.py --quick            (5 mm grid, about 2 minutes)
+      uv run examples/bracket_generative.py --goal stiffness
       uv run examples/bracket_generative.py --backend jax
 """
 
@@ -30,10 +36,11 @@ from formwork import geometry as G
 L, W, H = 120.0, 40.0, 80.0          # design space: reach, width, height (mm)
 LOAD_N = 3_000.0
 MATERIAL = fw.materials.ALSI10MG_AM
-MASS_BUDGET = 0.10                    # kg (the sized parametric bracket is 0.135 kg)
+SAFETY_FACTOR = 1.5
+MASS_BUDGET = 0.10                    # kg, for --goal stiffness
 
 
-def build_part(voxel: float = 10.0 / 3.0) -> fw.Part:
+def build_part(voxel: float = 10.0 / 3.0, goal: str = "mass") -> fw.Part:
     bolts = [fw.BoltHole(f"bolt_{tag}", at=(0.0, y, z), axis="-x", size="M6", boss=4.0, depth=8.0)
              for tag, y, z in [("ll", 8, 12), ("lr", 32, 12), ("ul", 8, 68), ("ur", 32, 68)]]
     pad = fw.LoadPad("load_pad", at=(114.0, W / 2, H), normal="+z", size=(12.0, 14.0),
@@ -41,15 +48,28 @@ def build_part(voxel: float = 10.0 / 3.0) -> fw.Part:
     cable = fw.KeepOut("cable_run", G.Cylinder((60.0, W / 2, 30.0), 10.0, 2 * W, "y"))
 
     tip_deflection = fw.Displacement(pad.region, direction=(0, 0, -1), name="tip_deflection")
+    # The bolt faces are modelled as rigid clamps, whose edges are stress
+    # singularities: leave one voxel round supports and loads out.
+    stress = fw.MaxVonMises(ignore_near_bcs=voxel)
+    if goal == "mass":
+        objective = fw.Minimize(fw.Mass())
+        constraints = [stress <= MATERIAL.yield_strength / SAFETY_FACTOR, tip_deflection <= 0.6]
+        monitor = [fw.Compliance()]
+    elif goal == "stiffness":
+        objective = fw.Minimize(fw.Compliance())
+        constraints = [fw.Mass() <= MASS_BUDGET]
+        monitor = [tip_deflection, stress]
+    else:
+        raise ValueError(f"goal must be 'mass' or 'stiffness', not {goal!r}")
     return fw.Part(
-        name="generative_bracket",
+        name=f"generative_bracket_{goal}",
         domain=fw.Domain(lo=(0, 0, 0), hi=(L, W, H), voxel=voxel, symmetry="y"),
         material=MATERIAL,
         interfaces=[*bolts, pad, cable],
         process=fw.Process(min_feature=2.5 * voxel),
-        objective=fw.Minimize(fw.Compliance()),
-        constraints=[fw.Mass() <= MASS_BUDGET],
-        monitor=[tip_deflection, fw.MaxVonMises()],
+        objective=objective,
+        constraints=constraints,
+        monitor=monitor,
     )
 
 
@@ -57,27 +77,25 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--backend", default="numpy", help="numpy | jax")
+    ap.add_argument("--goal", default="mass", help="mass (stress + deflection limits) | stiffness")
     ap.add_argument("--out", default="out/bracket_generative")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
     voxel = 5.0 if args.quick else 10.0 / 3.0
-    part = build_part(voxel)
+    part = build_part(voxel, args.goal)
     (out / "part.json").write_text(part.to_json(indent=2))
 
+    # The density model is not the part: re-analyse the generated shape on a
+    # finer grid, and re-aim the model until the shape meets the limits.
     result = fw.generate(part, backend=args.backend,
-                         maxiter=80 if args.quick else 200, beta_every=20 if args.quick else 40)
+                         maxiter=120 if args.quick else 200, beta_every=20 if args.quick else 40,
+                         check_voxel=2.0)   # resolves the members: 2.5 mm reads ~30% high here
     print(result.report())
     shape_path = result.shape.save(out / "shape.json")
     print(f"shape: {shape_path.stat().st_size / 1e6:.1f} MB -> {shape_path}")
-
-    # The density field is not the part: re-analyse the generated shape.
-    check = result.check(voxel=2.5)
-    print("\nRe-analysis of the generated shape at 2.5 mm:")
-    print(check.summary())
-    (out / "result.json").write_text(json.dumps(
-        {**result.to_dict(), "check": check.responses}, indent=2))
+    (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))
 
     mesh = fw.realize(result.shape, {}, part.domain, resolution=1.0)
     mesh.save_stl(out / "bracket_generative.stl")
