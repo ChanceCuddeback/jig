@@ -1,0 +1,40 @@
+# formwork
+
+Declarative, differentiable CAD + FEA + optimization for mechanical parts.
+The README explains the user-facing API; `docs/theory.md` is the theory
+manual for all the math.
+
+## Commands
+
+```bash
+uv sync                      # install (Python 3.13 via uv)
+uv run pytest -q             # full suite, ~3 min
+uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
+uv run examples/bracket.py --quick          # smoke test, <1 min
+```
+
+## Architecture rules
+
+* A `Study` or `Part` is a pure declaration (serializable, hashable).
+  Solver state — stress scales, caches, factorizations — lives on the
+  `Analysis`. Optimizing or generating must never mutate the user's objects.
+* Geometry → material fields → physics. Backends compute response partials
+  with respect to the fields (`vol`, `scale`, `ws`); the chain to design
+  variables is applied outside the physics.
+* The core needs only NumPy/SciPy. JAX and PicoGK are optional backends;
+  every response must work on the NumPy and JAX backends alike.
+* Responses are keyed by label; labels must be unique in a study.
+* `symmetry="y"` models are whole-part descriptions; never silently
+  symmetrize an asymmetric load or support.
+
+## Working rules
+
+* The **shape check** (`verify`, `generate(check_voxel=...)`) is what a
+  design is judged on, never the density model's own numbers.
+* Physics changes: follow the `physics-change` skill. New responses:
+  `add-response`. Math or `docs/theory.md`: `theory-manual`. Results and
+  README numbers: `refresh-examples` and `formwork-writing`.
+* Long runs (examples, convergence studies) go in the background, one job
+  per background command, outputs in the session scratchpad — never in the
+  repo until they are final.
+* Units: mm, N, MPa, kg/m³.
