@@ -33,6 +33,7 @@ import scipy.sparse as sp
 
 from . import geometry as G
 from .backends import AnalysisBackend, Evaluation
+from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
 from .mma import MMA
 from .optimize import verify
@@ -310,7 +311,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
              beta_max: float = 16.0, beta_every: int = 40, move: float | None = None,
              tol: float = 0.01, init: float | None = None, check_voxel: float | None = None,
              check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,
-             stress_regions: int = 8, verbose: bool = True) -> GenerationResult:
+             stress_regions: int = 8, verbose: bool = True, on_event=None,
+             run_id: str | None = None) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
@@ -338,7 +340,27 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
     from where it was for ``refine_iters`` iterations; up to
     ``check_rounds`` times.  The constraints you wrote are never changed:
     only the internal targets the density model aims at.
+
+    **Watching the run.**  ``on_event`` is a listener or a list of listeners
+    (``jig.events``, ``docs/icd.md``), called with every event: one
+    ``evaluation`` per iteration with the density field, one ``check`` per
+    shape check with the shape's stress field, and so on.  ``verbose`` adds a
+    ``ConsoleListener``; ``run_id`` names the run.  A listener that raises
+    ``jig.CancelRun`` stops the run.
     """
+    emit = Emitter(listeners_from(on_event, verbose), run_id)
+    settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, move=move, tol=tol,
+                    init=init, check_voxel=check_voxel, check_rounds=check_rounds,
+                    refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions)
+    try:
+        return _generate(part, backend, emit, **settings)
+    except BaseException as e:
+        emit.fail(e)
+        raise
+
+
+def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, move, tol, init,
+              check_voxel, check_rounds, refine_iters, check_tol, stress_regions) -> GenerationResult:
     t0 = time.time()
     study = part.to_study()
     probe = Discretization(study)
@@ -376,7 +398,27 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
     z = np.full(dm.n, _initial_fraction(part, an, dm) if init is None else init)
     opt = MMA(dm.n, max(len(internal), 1), 0.0, 1.0, move=move)
     history: list[dict] = []
-    state = {"initial": None, "f_ref": None, "beta": 1.0}
+    state = {"initial": None, "f_ref": None, "beta": 1.0, "round": 0}
+
+    emit.start("generate", {
+        "name": part.name, "backend": an.backend.name,
+        "settings": {"maxiter": maxiter, "beta_max": beta_max, "beta_every": beta_every,
+                     "move": move, "tol": tol, "init": init, "check_voxel": check_voxel,
+                     "check_rounds": check_rounds, "refine_iters": refine_iters,
+                     "check_tol": check_tol, "stress_regions": stress_regions},
+        "definition": part.to_dict(),
+        "objective": {"label": obj, "sense": "max" if sign < 0 else "min",
+                      "unit": type(study.objective.response).unit},
+        "constraints": constraint_data(part.constraints),
+        "responses": response_catalog(study, hidden),
+        "design": {"n_design": dm.n, "filter_radius": dm.radius, "internal": hidden}})
+    grid = emit.grid("analysis", disc.grid, "analysis", part.domain.symmetry,
+                     {"state": np.where(dm.free, 0, np.where(dm.solid, 1, 2)).astype(np.uint8)}
+                     if emit.active else None)
+
+    def targets_by_label():
+        return {c.response.label: targets[i] for i, c in enumerate(part.constraints)}
+    emit.emit("round.started", {"round": 0, "targets": targets_by_label(), "retargeted": []})
 
     def evaluate(rho, gradients=True, damping=0.5):
         ev = an.run_density(rho, gradients)
@@ -415,13 +457,13 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
             change = float(np.abs(z_new - z).max())
             z = z_new
             r = rho[dm.free]
+            grey = float(np.mean(4 * r * (1 - r)))
             history.append({"iter": len(history), "beta": beta, "change": change,
-                            "grey": float(np.mean(4 * r * (1 - r))), **ev.responses})
-            if verbose:
-                cons = "  ".join(f"{c.response.label}={ev.responses[c.response.label]:.4g}"
-                                 for c in part.constraints)
-                print(f"  it {len(history) - 1:3d}  beta {beta:4.0f}  {obj}={ev.responses[obj]:.5g}  "
-                      f"{cons}  change {change:.3f}", flush=True)
+                            "grey": grey, **ev.responses})
+            emit.emit("evaluation", {"index": len(history) - 1, "round": state["round"],
+                                     "grid": grid, "beta": beta, "change": change, "grey": grey,
+                                     "responses": ev.responses},
+                      fields_of(ev) if emit.active else None)
 
             since_beta += 1
             if beta < beta_max and (since_beta >= beta_every_ or change < tol):
@@ -452,10 +494,13 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
             feasible = all(v <= check_tol for v in viol)
             checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
                            "model": model, "check": shape_vals, "feasible": feasible})
-            if verbose:
-                desc = ", ".join(f"{c.response.label} {shape_vals[c.response.label]:.4g} "
-                                 f"(limit {c.limit:g})" for c in part.constraints)
-                print(f"check {rnd} on the shape at {check_voxel:g} mm: {desc}", flush=True)
+            if emit.active:
+                cgrid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check",
+                                  part.domain.symmetry)
+                emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
+                                    "grid": cgrid, "level": level, "targets": targets_by_label(),
+                                    "model": model, "shape": shape_vals, "feasible": feasible},
+                          fields_of(ev))
             score = sign * shape_vals[obj]
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, rho, final, shape, level, converged, message)
@@ -479,9 +524,10 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
                     moved.append(i)
             if not moved or rnd == check_rounds:
                 break
-            if verbose:
-                print("  new targets for the density model: " + ", ".join(
-                    f"{part.constraints[i].response.label} {targets[i]:.4g}" for i in moved), flush=True)
+            state["round"] = rnd + 1
+            emit.emit("round.started", {"round": rnd + 1, "targets": targets_by_label(),
+                                        "retargeted": [part.constraints[i].response.label
+                                                       for i in moved]})
             opt.reset()
             z, converged, message = iterate(z, refine_iters, beta_every)
             rho, final, shape, level = finish(z)
@@ -495,4 +541,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
     result.chosen_round = best[1] if best is not None else (len(checks) - 1 if checks else None)
     result.check_tol = check_tol
     result.internal = hidden
+    if emit.active:
+        summary = {k: v for k, v in result.to_dict().items() if k not in ("part", "history")}
+        emit.finish("converged" if result.converged else "stopped", result.message,
+                    {"grid": grid, "result": summary}, fields_of(final))
     return result

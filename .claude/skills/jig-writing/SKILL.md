@@ -49,6 +49,8 @@ The same fact often lives in several places. Change them together:
   `tests/test_validation.py`.
 * Test count in "Install and run" ↔ `uv run pytest` output.
 * Math in prose ↔ `docs/theory.md` (use the `theory-manual` skill's notation).
+* Run events: `docs/icd.md` ↔ `src/jig/events.py` (`SCHEMA_VERSION`) ↔
+  what the drivers emit ↔ `tests/test_events.py` ↔ README "Watching a run".
 
 ## Commit messages
 

@@ -11,6 +11,7 @@ Writing ``Mass() <= 0.2`` or ``MaxVonMises() <= 120`` creates a declarative
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import ClassVar
 
 from .expr import Node
 from .geometry import Shape
@@ -53,7 +54,11 @@ class Force(Node):
 class Response(Node):
     """A physical quantity of a design.  Responses are pure declarations;
     each analysis backend implements (and differentiates) the ones it
-    supports, so the same Study runs on any backend."""
+    supports, so the same Study runs on any backend.
+
+    ``unit`` is the unit of the response's value; run events report it."""
+
+    unit: ClassVar[str] = ""
 
     @property
     def label(self) -> str:
@@ -70,6 +75,7 @@ class Response(Node):
 class Mass(Response):
     """Part mass in kg."""
 
+    unit: ClassVar[str] = "kg"
     name: str = "mass"
 
 
@@ -77,6 +83,7 @@ class Mass(Response):
 class Volume(Response):
     """Part volume in mm^3."""
 
+    unit: ClassVar[str] = "mm^3"
     name: str = "volume"
 
 
@@ -84,6 +91,7 @@ class Volume(Response):
 class Compliance(Response):
     """External work F.u (N*mm): the classic global stiffness measure."""
 
+    unit: ClassVar[str] = "N*mm"
     name: str = "compliance"
 
 
@@ -91,6 +99,7 @@ class Compliance(Response):
 class Displacement(Response):
     """Mean displacement (mm) of a region along a direction."""
 
+    unit: ClassVar[str] = "mm"
     region: Region = None
     direction: tuple = (0.0, 0.0, -1.0)
     name: str = ""
@@ -130,6 +139,7 @@ class MaxVonMises(Response):
     a weld, or several regional constraints instead of one global one.
     """
 
+    unit: ClassVar[str] = "MPa"
     P: float = 8.0
     relax: float = 0.5
     name: str = "max_von_mises"

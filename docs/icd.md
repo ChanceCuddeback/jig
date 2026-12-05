@@ -1,0 +1,387 @@
+# Run events: interface control document
+
+**Schema:** `jig.events` version **1.0**
+**Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
+**Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
+
+This document specifies what jig's optimization drivers report while they run,
+and the two encodings that carry those reports out of the process. Use it to
+build anything that watches a run: a viewer, a dashboard, a job service, or a
+web client. "MUST", "SHOULD" and "MAY" carry their RFC 2119 meanings.
+
+## 1. Scope
+
+In scope:
+
+* the **events** that `jig.optimize` (parametric) and `jig.generate`
+  (generative) emit, and the data each carries (§4);
+* the **grids and fields** those events reference (§5, §6);
+* two **encodings**: a self-contained binary message, for sockets and queues
+  (§7.2), and a run directory on disk (§7.3);
+* the **contract** between a driver and the listeners it calls (§8, §9), and
+  how the schema may change (§10).
+
+Out of scope for 1.0: surface meshes, an HTTP or websocket API, and
+authentication. §11 describes how those are meant to sit on top of this
+interface.
+
+## 2. Architecture
+
+```
+  optimize / generate                       (the drivers: physics and optimizers)
+        |
+        |  Emitter: numbers events, copies arrays, calls listeners in order
+        v
+  listeners  ---------------------------------------------------------------
+    ConsoleListener      prints progress (what verbose=True adds)
+    Recorder(root)       writes <root>/<run id>/  (run.json, events.jsonl, arrays.bin)
+    any callable         e.g. encode(event) -> websocket / queue
+        |
+        v
+  consumers in other processes
+    RunReader(path).follow()   tails a run directory while it is written
+    decode(message)            reads one binary message
+```
+
+The design keeps three boundaries:
+
+1. **The drivers know nothing about consumers.** They describe what happened
+   in a fixed vocabulary. The core still needs only NumPy and SciPy.
+2. **Events are data, not objects.** Every event is a JSON header plus
+   optional typed arrays. A client in any language can read it without
+   importing jig.
+3. **Transport is separate from content.** The binary message and the run
+   directory carry the same header; only where the array bytes live differs.
+
+## 3. Conventions
+
+* **Units:** mm, N, MPa, kg, s. Each response's unit is declared once, in
+  `run.started` (`responses[].unit`).
+* **Labels:** responses are keyed by label, the same keys as
+  `Evaluation.responses` and the result's `history`. Labels are unique within
+  a run.
+* **Numbers:** headers are strict JSON. A value that is not a finite number
+  (NaN, ±∞) is sent as `null`.
+* **Indices** (evaluation `index`, `round`, check `round`) count from 0.
+* **Times:** `t` is seconds since the run's emitter was created, from a
+  monotonic clock. Wall-clock times are ISO 8601 in UTC
+  (`started_at`, `finished_at`).
+
+## 4. Events
+
+### 4.1 Envelope
+
+Every event has these fields:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `type` | string | One of the types in §4.2–§4.8. |
+| `run` | string | Run id: the `run_id` argument of the driver, or a random 32-character hex id. |
+| `seq` | integer | Position in the run's stream: 0, 1, 2, … with no gaps. |
+| `t` | number | Seconds since the start of the run. Never decreases. |
+| `data` | object | The type's fields, below. |
+| `arrays` | object | Name → array. In memory, NumPy arrays; on the wire, array references (§6). Empty for most types. |
+
+A field marked *opt.* below may be absent; every other field MUST be present.
+
+### 4.2 `run.started`
+
+Always the first event. It describes the problem completely enough to
+reproduce it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema` | string | `"jig.events"` |
+| `version` | string | Schema version, `"1.0"` |
+| `kind` | string | `"optimize"` or `"generate"` |
+| `jig` | string | jig version that produced the run |
+| `started_at` | string | Wall-clock start, ISO 8601 UTC |
+| `name` | string | The study's or part's `name` |
+| `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
+| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved |
+| `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
+| `objective` | object | `{label, sense: "min" \| "max", unit}` |
+| `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
+| `responses` | array | Every response evaluated: `{label, kind, unit, internal}`. `internal` is true for the regional stress constraints that `generate` adds; reports leave those out. |
+| `design` | object | `optimize`: `{params: [{name, lo, hi, unit, initial}]}`. `generate`: `{n_design, filter_radius, internal: [labels]}` |
+
+### 4.3 `grid`
+
+Declares a voxel grid that later events reference by `id` (§5). Each grid is
+declared once per run, before its first use.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `id` | string | `"analysis"` for the optimization grid; `"check@<h>"` (e.g. `"check@2"`) for a shape-check grid |
+| `role` | string | `"analysis"` or `"check"` |
+| `shape` | [int, int, int] | Elements along x, y, z: `[nx, ny, nz]` |
+| `origin` | [number ×3] | Minimum corner, mm |
+| `h` | number | Element edge length, mm |
+| `mirror` | string or null | Symmetry axis (`"y"`) if the grid holds half the part (§5.2) |
+
+Arrays: for `generate`'s analysis grid, `state` (`|u1`, one per element):
+0 = design variable, 1 = fixed solid (an interface), 2 = fixed void (bores,
+keep-outs, outside the envelope).
+
+### 4.4 `round.started`
+
+Starts a round. In `optimize`, a round is one SLSQP run after the stress
+aggregates are recalibrated. In `generate`, round 0 is the main run and round
+*k* > 0 is the refinement after shape check *k* − 1 re-aimed the targets.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `round` | integer | Round index |
+| `rounds` | integer, *opt.* | `optimize`: number of rounds |
+| `targets` | object, *opt.* | `generate`: label → the limit the density model aims at in this round ([theory §12](theory.md)) |
+| `retargeted` | [string], *opt.* | `generate`: labels whose target changed for this round; `[]` in round 0 |
+
+### 4.5 `evaluation`
+
+One analysis of a design the optimizer asked for. Evaluations correspond
+one-to-one with the result's `history`: event `index` *i* is `history[i]`.
+In `optimize` these are function evaluations, line-search steps included.
+In `generate` each is one MMA iteration.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `index` | integer | Position in `history` |
+| `round` | integer | Round it belongs to |
+| `grid` | string | Grid of its arrays (`"analysis"`) |
+| `responses` | object | label → value, every response including internal ones |
+| `values` | object, *opt.* | `optimize`: parameter name → value (mm, or the param's unit) |
+| `beta` | number, *opt.* | `generate`: projection sharpness β |
+| `change` | number, *opt.* | `generate`: largest change of a design variable in this step |
+| `grey` | number, *opt.* | `generate`: mean 4ρ(1 − ρ) over design voxels; 0 is crisp |
+
+Arrays: the fields `rho` and `von_mises` (§5.3).
+
+### 4.6 `check`
+
+`generate` only: one re-analysis of the generated **shape** on a finer grid.
+These numbers, not the density model's, are what the design is judged on.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `round` | integer | Check index (check *k* ends round *k*) |
+| `iterations` | integer | Evaluations so far |
+| `voxel` | number | Check grid's element size, mm |
+| `grid` | string | Check grid id |
+| `level` | number | Filtered-density level the shape was cut at |
+| `targets` | object | label → target the density model aimed at in this round |
+| `model` | object | label → the density model's value for each constraint |
+| `shape` | object | label → the shape's value, for every response |
+| `feasible` | boolean | Every constraint met on the shape within `check_tol` |
+
+Arrays: `rho` and `von_mises` on the check grid (§5.3).
+
+### 4.7 `note`
+
+A message for people, with no fixed meaning to programs.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `text` | string | The message |
+| `level` | string, *opt.* | `"info"` or `"warning"` |
+
+Schema 1.0 drivers do not emit notes yet; consumers MUST accept them.
+
+### 4.8 `run.finished`
+
+Always the last event, sent exactly once, including when the run fails or is
+cancelled.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | string | `"converged"`, `"stopped"` (iteration limit), `"failed"` (an exception) or `"cancelled"` (§9.3) |
+| `message` | string | The optimizer's message, or the error |
+| `seconds` | number | Run time |
+| `grid` | string, *opt.* | Grid of the arrays; present when the run completed |
+| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed |
+
+Arrays, when the run completed: `rho` and `von_mises` of the final design on
+the analysis grid.
+
+## 5. Grids and fields
+
+### 5.1 Element order
+
+A grid has `nx × ny × nz` cubic elements of edge `h`. Element (i, j, k) spans
+`origin + h·[i, j, k]` to `origin + h·[i+1, j+1, k+1]`, and its index is
+
+    e = i + nx · (j + ny · k)
+
+so x varies fastest. A field is a 1-D array of length `nx·ny·nz` in this
+order. As a 3-D array it is `values.reshape((nx, ny, nz), order="F")` in
+NumPy, or equally `values.reshape((nz, ny, nx))` in C order
+(`jig.events.as_volume`, `element_centers`).
+
+### 5.2 Mirror symmetry
+
+If `mirror` is `"y"`, the grid covers only the half of the part with
+y ≥ `origin[1]`. The whole part is that half plus its reflection in the
+plane y = `origin[1]`. Responses in events are always for the whole part.
+
+### 5.3 Fields
+
+| Name | Unit | Analysis grid | Check grid |
+|---|---|---|---|
+| `rho` | – | `optimize`: fraction of the element inside the shape. `generate`: physical density ρ̄ after filter and projection. | Fraction of the element inside the generated shape |
+| `von_mises` | MPa | `optimize`: peak surface-recovered stress of the element. `generate`: element-centre stress for solid material, **not** scaled by density | Peak surface-recovered stress of the element |
+
+Surface-recovered stress is 0 where an element cannot be read ([theory §8](theory.md)).
+In `generate`, `von_mises` in void elements is meaningless, because the
+strain there is held only by the void stiffness. Viewers SHOULD show it only
+where `rho` ≥ 0.5.
+
+## 6. Arrays
+
+Each array is little-endian, C-contiguous, and has one of these dtypes
+(NumPy `dtype.str`): `<f4`, `<f8`, `<i4`, `<i8`, `<u4`, `|u1`. Booleans are
+sent as `|u1`. On the wire, an array is a reference:
+
+```json
+{"dtype": "<f4", "shape": [5184], "offset": 41472, "nbytes": 20736}
+```
+
+`offset` is a byte offset whose base depends on the encoding (§7.2, §7.3);
+every offset is a multiple of 8.
+
+In memory, `Event.arrays` holds read-only copies made at emit time, so a
+listener MAY keep them after it returns.
+
+## 7. Encodings
+
+### 7.1 In process
+
+A listener is called with an `Event`: `type`, `run`, `seq`, `t`, `data` and
+`arrays`. `Event.header(refs)` gives the JSON form.
+
+### 7.2 Binary message
+
+`jig.events.encode(event)` gives one self-contained message, the unit to send
+over a websocket (binary frame), a queue or a pipe. `decode` reverses it.
+
+```
+offset 0   "JIG1"                    4 bytes, magic and frame version
+offset 4   header length n           u32, little-endian
+offset 8   header                    n bytes, UTF-8 JSON: the envelope (§4.1)
+           zero padding              to the next multiple of 8
+           array section             each array's bytes, each padded to 8
+```
+
+Array offsets count from the start of the array section. The header is
+compact JSON (no whitespace).
+
+### 7.3 Run directory
+
+`Recorder(root)` writes each run it hears to `<root>/<run id>/`:
+
+| File | Content |
+|---|---|
+| `run.json` | Manifest: `schema`, `version`, `run`, `kind`, `name`, `jig`, `started_at`, `status`, `files`; when finished also `message`, `seconds`, `events` (count) and `finished_at`. `status` is `"running"` until `run.finished` is recorded. Rewritten whole by atomic rename, never in place. |
+| `events.jsonl` | One header per line, in `seq` order, with array references (§6) |
+| `arrays.bin` | The array bytes, appended; offsets count from the start of the file |
+
+The writer follows this order so that a reader can tail the run safely: an
+event's array bytes are written and flushed before its header line, and each
+line ends with `\n`. A reader MUST ignore a last line without `\n` (it is
+still being written) and MAY then read the arrays of every complete line.
+`RunReader(path).follow()` does this.
+
+Two recorder options thin a run without changing its stream:
+
+* `fields_every=n` keeps the arrays of every n-th `evaluation` only. The
+  event is still recorded, with `arrays: {}`.
+* `float32=True` (the default) stores `<f8` arrays as `<f4`.
+
+For scale: the generative example's analysis grid has 5,184 elements
+(3.3 mm), so one evaluation's two fields take 41 kB as `<f4`, and a 300-
+iteration run about 12 MB. Its 2 mm check grid has 24,000 elements.
+
+## 8. Stream invariants
+
+Every run's stream satisfies these; `tests/test_events.py` checks each one:
+
+1. The first event is `run.started` and the last is `run.finished`. Each
+   occurs exactly once.
+2. `seq` runs 0, 1, 2, … without gaps, and `t` never decreases.
+3. All events of a run carry the same `run`.
+4. A `grid` event comes before any event whose `grid` field names it, and
+   every array of that event has one value per element of that grid.
+5. `evaluation` indices run 0, 1, 2, … and match the result's `history`.
+6. A run that raises still ends with `run.finished` (`"failed"` or
+   `"cancelled"`), unless it raised before `run.started`, in which case
+   there are no events at all.
+7. Every header is strict JSON (§3).
+
+## 9. Listener contract
+
+### 9.1 Calling
+
+* A listener is any callable taking one `Event`. Pass one or a list as
+  `on_event=` to `optimize` or `generate`. `verbose=True` puts a
+  `ConsoleListener` first.
+* Listeners are called **synchronously**, on the driver's thread, in the
+  order given, for every event. A slow listener slows the run. One that
+  needs to do slow work (network I/O, rendering) SHOULD hand events to a
+  queue and return.
+* A listener MUST NOT modify `data`. Arrays are read-only.
+* With no listeners (`verbose=False`, no `on_event`), the drivers build no
+  events and copy no arrays.
+
+### 9.2 Errors
+
+An exception from a listener ends the run. The driver sends `run.finished`
+with status `"failed"` to every listener, ignoring any errors they raise
+while it does so, then re-raises the original exception to its caller. A
+viewer that must never stop a run should catch its own errors.
+
+### 9.3 Cancellation
+
+A listener stops a run by raising `jig.CancelRun("reason")`. The driver sends
+`run.finished` with status `"cancelled"` and the reason as `message`, then
+re-raises `CancelRun`. A `KeyboardInterrupt` is reported the same way. A job
+service cancels a run by having its listener raise `CancelRun` at the next
+event once a cancel flag is set. Events come at least once per iteration, so
+the run stops within one analysis.
+
+## 10. Versioning
+
+The schema version is `MAJOR.MINOR`.
+
+* **Minor** changes add things: new event types, new optional fields, new
+  array names, new `status` or `role` values. Consumers MUST ignore event
+  types, fields and arrays they do not know, so they keep working.
+* **Major** changes are anything else: removing or renaming a field, changing
+  a type, unit or meaning, or changing an encoding. `RunReader` refuses a
+  run directory whose major version differs from its own.
+* The binary message's magic (`JIG1`) versions the framing only, separately
+  from the schema.
+* Producers MUST NOT emit a field this document does not specify; specify it
+  first (a minor version), then emit it.
+
+When the schema changes, update this document, `SCHEMA_VERSION` in
+`events.py`, and `tests/test_events.py` in the same commit.
+
+## 11. Building on this interface (informative)
+
+The intended path to a browser client, consistent with §1's scope:
+
+* **Job service.** A web API accepts a `Study` or `Part` as JSON
+  (`to_dict`), queues it, and runs `optimize` or `generate` in a worker
+  process with `run_id=<job id>` and `on_event=[Recorder(runs), publish]`.
+  `publish` sends `encode(event)` to a message channel. `CancelRun` carries
+  cancel requests back into the worker.
+* **Live updates.** The API relays the channel to subscribed websocket
+  clients as binary frames. A client that connects late replays the run
+  directory first, then switches to live frames.
+* **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
+  arrays readable directly as `Float32Array` views) and draws surfaces with
+  WebGL. Surface meshes are not in schema 1.0. For a server-side mesh, the
+  planned addition is a `mesh` event (vertices `<f4`, faces `<u4`, optional
+  per-vertex stress) as a minor version, extracted from `rho` at 0.5 for
+  evaluations and from the shape's SDF for checks. A client can also contour
+  `rho` itself.
+* **Grids are declared once** so that a client can allocate its volume
+  texture or contouring buffers at `grid` and stream only values afterwards.

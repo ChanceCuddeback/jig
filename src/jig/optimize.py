@@ -19,6 +19,7 @@ import numpy as np
 from scipy.optimize import minimize
 
 from .backends import Analysis, AnalysisBackend, Evaluation
+from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .responses import Maximize
 from .study import Study
 
@@ -97,12 +98,29 @@ def calibrate_stress(an: "Analysis", ev: Evaluation) -> None:
 
 
 def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-4,
-             verbose: bool = True, backend: "str | AnalysisBackend" = "numpy") -> OptResult:
+             verbose: bool = True, backend: "str | AnalysisBackend" = "numpy",
+             on_event=None, run_id: str | None = None) -> OptResult:
     """Minimize the study's objective subject to its constraints.
 
     ``backend`` picks the analysis backend by name (``"numpy"``, ``"jax"``) or
     instance (``JaxBackend(solver="cg")``).  Results do not depend on it
-    beyond solver tolerance."""
+    beyond solver tolerance.
+
+    ``on_event`` is a listener or a list of listeners (``jig.events``,
+    ``docs/icd.md``): each is called with every event of the run, such as one
+    ``evaluation`` per analysis with its responses and fields.  ``verbose``
+    adds a ``ConsoleListener``.  ``run_id`` names the run in its events
+    (default: a random id).  A listener that raises ``jig.CancelRun`` stops
+    the run."""
+    emit = Emitter(listeners_from(on_event, verbose), run_id)
+    try:
+        return _optimize(study, rounds, maxiter, ftol, backend, emit)
+    except BaseException as e:
+        emit.fail(e)
+        raise
+
+
+def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter) -> OptResult:
     params = study.design_params()
     if not params:
         raise ValueError("no design parameters: give some Params bounds=(lo, hi)")
@@ -117,6 +135,19 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
     history: list[dict] = []
     cache: dict[bytes, Evaluation] = {}
     t0 = time.time()
+    current_round = [0]
+
+    emit.start("optimize", {
+        "name": study.name, "backend": an.backend.name,
+        "settings": {"rounds": rounds, "maxiter": maxiter, "ftol": ftol},
+        "definition": study.to_dict(),
+        "objective": {"label": obj_label, "sense": "max" if sign < 0 else "min",
+                      "unit": type(study.objective.response).unit},
+        "constraints": constraint_data(study.constraints),
+        "responses": response_catalog(study),
+        "design": {"params": [{"name": p.name, "lo": p.bounds[0], "hi": p.bounds[1],
+                               "unit": p.unit, "initial": fixed_vals[p.name]} for p in params]}})
+    grid = emit.grid("analysis", an.discretization.grid, "analysis", study.domain.symmetry)
 
     def vals_of(x):
         v = dict(fixed_vals)
@@ -130,11 +161,10 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
             cache.clear()
             cache[key] = e
             history.append({"eval": len(history), "x": vals_of(x), **e.responses})
-            if verbose:
-                cons = "  ".join(f"{c.response.label}={e.responses[c.response.label]:.4g}"
-                                 for c in study.constraints)
-                print(f"  eval {len(history):3d}  {obj_label}={e.responses[obj_label]:.5g}  {cons}",
-                      flush=True)
+            emit.emit("evaluation", {"index": len(history) - 1, "round": current_round[0],
+                                     "grid": grid, "values": vals_of(x),
+                                     "responses": e.responses},
+                      fields_of(e) if emit.active else None)
         return cache[key]
 
     x = np.clip((np.array([fixed_vals[n] for n in names]) - lo) / span, 0, 1)
@@ -160,8 +190,8 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 
     res = None
     for k in range(rounds):
-        if verbose:
-            print(f"round {k + 1}/{rounds}")
+        current_round[0] = k
+        emit.emit("round.started", {"round": k, "rounds": rounds})
         if k > 0:
             cache.clear()
             calibrate_stress(an, an.run(vals_of(x)))
@@ -171,6 +201,11 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 
     final = an.run(vals_of(x))
     calibrate_stress(an, final)  # report the true peak, not the aggregate
-    return OptResult(study, vals_of(x), initial, final, history,
-                     converged=bool(res.success), message=str(res.message),
-                     seconds=time.time() - t0, backend=final.backend)
+    result = OptResult(study, vals_of(x), initial, final, history,
+                       converged=bool(res.success), message=str(res.message),
+                       seconds=time.time() - t0, backend=final.backend)
+    if emit.active:
+        summary = {k: v for k, v in result.to_dict().items() if k not in ("study", "history")}
+        emit.finish("converged" if result.converged else "stopped", result.message,
+                    {"grid": grid, "result": summary}, fields_of(final))
+    return result

@@ -26,6 +26,10 @@ uv run examples/bracket.py --quick          # smoke test, <1 min
 * Responses are keyed by label; labels must be unique in a study.
 * `symmetry="y"` models are whole-part descriptions; never silently
   symmetrize an asymmetric load or support.
+* Drivers report progress only through run events (`events.py`), never
+  `print`. `docs/icd.md` is the contract for everything that consumes them:
+  change an event's fields only together with the ICD, `SCHEMA_VERSION`
+  and `tests/test_events.py`, following its versioning rules (§10).
 
 ## Working rules
 

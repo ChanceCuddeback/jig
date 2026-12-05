@@ -77,7 +77,7 @@ uv run examples/bracket.py --quick --backend jax     # same study, JAX backend
 uv run examples/bracket.py                           # 2.5 mm grid, then a check at 1.5 mm, about 6 min
 uv run examples/bracket_generative.py --quick        # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative.py                # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                        # 57 tests, about 2 min
+uv run pytest                                        # 66 tests, about 3 min
 ```
 
 ## Backends
@@ -134,6 +134,39 @@ returning an `Analysis` whose `run` returns an `Evaluation`) or
 `@register_realization`. Grid, supports, loads and region node sets come
 from the shared `physics/discretize.Discretization`.
 
+## Watching a run
+
+`optimize` and `generate` report each step as an **event**, a JSON header
+plus optional per-element arrays, to any number of listeners. The console
+output is one listener (`verbose=True`); a `Recorder` writes the run to disk
+as it goes; any callable can stream it elsewhere.
+
+```python
+rec = jig.Recorder("runs")                       # writes runs/<run id>/
+result = jig.generate(part, check_voxel=2.0, on_event=[rec, my_listener])
+
+for ev in jig.RunReader(rec.path).events():      # or .follow() while it runs
+    if ev.type == "evaluation":
+        rho = ev.arrays["rho"]                   # density, one value per element
+    elif ev.type == "check":
+        print(ev.data["shape"])                  # the shape's responses at 2 mm
+```
+
+| Event | When | Carries |
+|---|---|---|
+| `run.started` | first | The problem: definition, objective, constraints with units, settings |
+| `grid` | before first use | Voxel grid (size, origin, element edge); for `generate`, which voxels are fixed |
+| `round.started` | each round | `generate`: the targets the density model aims at |
+| `evaluation` | each analysis | Responses; density `rho` and `von_mises` per element |
+| `check` | each shape check | The shape's responses and stress field on the check grid |
+| `run.finished` | last, always | Status (`converged`, `stopped`, `failed`, `cancelled`), result, final fields |
+
+A listener that raises `jig.CancelRun` stops the run cleanly.
+`jig.events.encode(event)` packs an event into one binary message for a
+socket or queue. [docs/icd.md](docs/icd.md) specifies the events, grids,
+encodings and the run directory, and is the contract for viewers and
+services built on them.
+
 ## How it works
 
 ```
@@ -157,6 +190,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. |
 | Generation | `topology.py`, `mma.py` | Density filter, projection with continuation, MMA (Svanberg), density-to-shape conversion. Drives any backend through `Analysis.run_density`. |
+| Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
 
 ## Theory
 
@@ -393,7 +427,10 @@ the old element-centre stress under-read both.
    stress field. PicoGK is strong here.
 9. **Optimizers:** CMA-ES or Bayesian optimization for discrete choices,
    NSGA-II for Pareto fronts.
-10. **Units** via `pint` and a schema for the JSON format, so other tools
+10. **Live viewer and job service** on the run events: a browser viewer
+    (WebGL) fed by a job API that streams `encode`d events over websockets
+    ([docs/icd.md](docs/icd.md) §11).
+11. **Units** via `pint` and a schema for the JSON format, so other tools
     (or LLMs) can author parts and studies.
 
 License: Apache-2.0, matching PicoGK.

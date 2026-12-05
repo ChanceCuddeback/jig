@@ -1,0 +1,204 @@
+"""Run events (docs/icd.md): stream invariants, encodings, recording, cancellation."""
+
+import json
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+import jig
+from jig import events as E
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from bracket import build_study  # noqa: E402
+from test_generative import small_part  # noqa: E402
+
+
+def run_optimize(**kw):
+    seen = []
+    res = jig.optimize(build_study(voxel=8.0), rounds=2, maxiter=2, verbose=False,
+                       on_event=[seen.append, *kw.pop("extra", [])], **kw)
+    return res, seen
+
+
+def stress_part():
+    p = small_part()
+    p.objective = jig.Minimize(jig.Mass())
+    p.constraints = [jig.MaxVonMises(name="s") <= 60.0, jig.Compliance() <= 200.0]
+    return p
+
+
+@pytest.fixture(scope="module")
+def generated():
+    seen = []
+    res = jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1,
+                       refine_iters=3, verbose=False, on_event=seen.append)
+    return res, seen
+
+
+def check_stream(seen, history):
+    """The invariants of docs/icd.md §8 that every run must keep."""
+    assert seen[0].type == "run.started" and seen[-1].type == "run.finished"
+    assert [e.type for e in seen].count("run.started") == 1
+    assert [e.type for e in seen].count("run.finished") == 1
+    assert [e.seq for e in seen] == list(range(len(seen)))
+    assert len({e.run for e in seen}) == 1
+    assert all(b.t >= a.t for a, b in zip(seen, seen[1:]))
+    assert set(e.type for e in seen) <= set(E.EVENT_TYPES)
+    start = seen[0].data
+    assert start["schema"] == E.SCHEMA and start["version"] == E.SCHEMA_VERSION
+    grids = {}
+    for e in seen:
+        json.dumps(e.header(), allow_nan=False)       # data is plain JSON
+        if e.type == "grid":
+            grids[e.data["id"]] = e.data
+        if "grid" in e.data and e.type != "grid":
+            assert e.data["grid"] in grids, "grid referenced before it was declared"
+            n = int(np.prod(grids[e.data["grid"]]["shape"]))
+            for a in e.arrays.values():
+                assert a.shape == (n,)
+    evals = [e for e in seen if e.type == "evaluation"]
+    assert [e.data["index"] for e in evals] == list(range(len(history)))
+    for e, h in zip(evals, history):
+        for k, v in e.data["responses"].items():
+            assert h[k] == pytest.approx(v)
+    assert seen[-1].data["status"] in E.STATUSES
+    return grids
+
+
+def test_optimize_stream_follows_the_icd():
+    res, seen = run_optimize(run_id="job-42")
+    grids = check_stream(seen, res.history)
+    assert seen[0].run == "job-42" and seen[0].data["kind"] == "optimize"
+    start = seen[0].data
+    assert {r["label"]: r["unit"] for r in start["responses"]}["mass"] == "kg"
+    assert [p["name"] for p in start["design"]["params"]] == [p.name for p in
+                                                              res.study.design_params()]
+    rounds = [e.data["round"] for e in seen if e.type == "round.started"]
+    assert rounds == [0, 1]
+    ev = next(e for e in seen if e.type == "evaluation")
+    assert set(ev.arrays) == {"rho", "von_mises"} and not ev.arrays["rho"].flags.writeable
+    assert grids["analysis"]["shape"] == list(res.final.grid.shape)
+    fin = seen[-1].data
+    assert fin["result"]["final_responses"] == pytest.approx(res.final.responses)
+    np.testing.assert_allclose(seen[-1].arrays["rho"], res.final.fields["rho"])
+
+
+def test_generate_stream_follows_the_icd(generated):
+    res, seen = generated
+    grids = check_stream(seen, res.history)
+    assert seen[0].data["design"]["internal"] == res.internal
+    state = next(e for e in seen if e.type == "grid").arrays["state"]
+    assert state.dtype == np.uint8 and set(np.unique(state)) <= {0, 1, 2}
+    assert np.count_nonzero(state == 0) == res.design_map.n
+    checks = [e for e in seen if e.type == "check"]
+    assert len(checks) == len(res.checks)
+    for e, c in zip(checks, res.checks):
+        assert e.data["shape"] == pytest.approx(c["check"])
+        assert grids[e.data["grid"]]["role"] == "check" and grids[e.data["grid"]]["h"] == 2.5
+    rounds = [e for e in seen if e.type == "round.started"]
+    assert rounds[0].data["retargeted"] == [] and len(rounds) == len(checks)
+    np.testing.assert_allclose(seen[-1].arrays["rho"], res.rho)
+
+
+def test_grid_helpers_match_the_solver_grid(generated):
+    res, seen = generated
+    g = next(e for e in seen if e.type == "grid").data
+    np.testing.assert_allclose(E.element_centers(g), res.final.grid.element_centers())
+    vol = E.as_volume(g, np.arange(np.prod(g["shape"])))
+    assert vol[1, 0, 0] == 1 and vol[0, 1, 0] == g["shape"][0]
+
+
+def test_messages_round_trip():
+    a = np.arange(7, dtype=np.float64)
+    ev = E.Event("evaluation", "r", 3, 1.5, E.jsonable({"x": np.float32(2.0), "bad": float("nan"),
+                                                       "t": (1, 2)}),
+                 {"a": a, "m": np.array([True, False, True]), "i": np.arange(3, dtype=np.int32)})
+    msg = E.encode(ev)
+    out = E.decode(msg)
+    assert out.header() == ev.header() and out.data == {"x": 2.0, "bad": None, "t": [1, 2]}
+    for k in ev.arrays:
+        np.testing.assert_array_equal(out.arrays[k], ev.arrays[k])
+    assert out.arrays["m"].dtype == np.uint8
+    head = json.loads(msg[8:8 + int.from_bytes(msg[4:8], "little")])
+    assert all(r["offset"] % 8 == 0 for r in head["arrays"].values())
+    with pytest.raises(TypeError):
+        E.wire_array(np.array(["text"]))
+    with pytest.raises(ValueError):
+        E.decode(b"nope" + msg[4:])
+
+
+def test_recorder_writes_a_run_the_reader_reads_back(tmp_path):
+    rec = jig.Recorder(tmp_path, fields_every=2)
+    res, seen = run_optimize(extra=[rec])
+    reader = jig.RunReader(rec.path)
+    m = reader.manifest
+    assert m["status"] == seen[-1].data["status"] and m["events"] == len(seen) and reader.finished
+    back = reader.events()
+    assert len(back) == len(seen)
+    assert [(e.type, e.run, e.seq, e.t, e.data) for e in back] == \
+        [(f.type, f.run, f.seq, f.t, f.data) for f in seen]
+    for e, f in zip(back, seen):
+        if e.type == "evaluation" and e.data["index"] % 2:
+            assert e.arrays == {}                       # thinned by fields_every
+        else:
+            assert set(e.arrays) == set(f.arrays)
+            for k in f.arrays:
+                np.testing.assert_allclose(e.arrays[k], f.arrays[k], rtol=1e-6)
+                assert e.arrays[k].dtype.str == ("<f4" if f.arrays[k].dtype.str == "<f8"
+                                                  else f.arrays[k].dtype.str)
+    assert [r["run"] for r in jig.list_runs(tmp_path)] == [seen[0].run]
+
+
+def test_reader_follows_a_run_while_it_is_written(tmp_path):
+    rec = jig.Recorder(tmp_path)
+    worker = threading.Thread(target=run_optimize, kwargs={"run_id": "live", "extra": [rec]})
+    worker.start()
+    path = tmp_path / "live"
+    for _ in range(400):
+        if (path / "run.json").exists():
+            break
+        threading.Event().wait(0.05)
+    got = list(jig.RunReader(path).follow(poll=0.05, timeout=60))
+    worker.join()
+    assert got[0].type == "run.started" and got[-1].type == "run.finished"
+    assert [e.seq for e in got] == list(range(len(got)))
+
+
+def test_a_listener_can_cancel_a_run(tmp_path):
+    rec = jig.Recorder(tmp_path)
+
+    def stop_at_second(e):
+        if e.type == "evaluation" and e.data["index"] == 1:
+            raise jig.CancelRun("user pressed stop")
+
+    seen = []
+    with pytest.raises(jig.CancelRun):
+        jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=5, verbose=False,
+                     on_event=[seen.append, rec, stop_at_second])
+    assert seen[-1].type == "run.finished"
+    assert seen[-1].data["status"] == "cancelled" and seen[-1].data["message"] == "user pressed stop"
+    assert jig.RunReader(rec.path).manifest["status"] == "cancelled"
+
+
+def test_a_failing_listener_fails_the_run_and_others_hear_it():
+    seen = []
+
+    def broken(e):
+        if e.type == "evaluation":
+            raise RuntimeError("viewer crashed")
+
+    with pytest.raises(RuntimeError, match="viewer crashed"):
+        jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=2, verbose=False,
+                     on_event=[seen.append, broken])
+    assert seen[-1].data["status"] == "failed" and "viewer crashed" in seen[-1].data["message"]
+
+
+def test_on_event_is_validated():
+    with pytest.raises(TypeError):
+        jig.optimize(build_study(voxel=8.0), verbose=False, on_event=3)
+    with pytest.raises(TypeError):
+        jig.optimize(build_study(voxel=8.0), verbose=False, on_event=[print, 3])
