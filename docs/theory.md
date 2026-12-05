@@ -93,6 +93,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\hat g_i$ | Internal target the density model aims at (§12) |
 | $\lambda$ | Adjoint vector |
 | $\tau$ | Iso-level at which a density field is cut into a shape |
+| $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
 
 ---
 
@@ -922,6 +923,102 @@ exported, re-analysed with model A, and composed with exact interfaces.
 The result is stored as a `SampledField` plus the interface primitives
 (about 0.3 MB), and it reloads without re-optimizing.
 
+### 11.1 Surface extraction
+
+`realize` turns any shape, parametric or generated, into a triangle mesh.
+It samples $\phi$ at the nodes of a grid of spacing $h_m$ (the
+`resolution`, independent of the analysis voxel $h$) covering $D$ padded by
+$2h_m$, sets the outermost layer of samples to $+h_m$ so the part is
+closed, and extracts the zero level set. Every method reads the same
+samples; they differ only in where the vertices go and how they are joined.
+
+**Edge crossings.** A grid edge from node $a$ to node $b$ whose samples
+differ in sign is crossed at
+
+$$
+\mathbf p = \mathbf x_a + t\,(\mathbf x_b - \mathbf x_a),
+\qquad t = \frac{\phi_a}{\phi_a - \phi_b},
+\tag{11.4}
+$$
+
+which is exact when $\phi$ is linear along the edge.
+
+**Marching cubes** (`mc`: Lewiner et al. 2003 tables; `mc-lorensen`:
+Lorensen & Cline 1987). One vertex per crossed edge, at (11.4), and
+triangles from a table indexed by the signs at a cell's eight corners. The
+two tables differ only in ambiguous cells. All vertices lie on grid edges,
+so a sharp edge or corner of $\Omega$ that passes through a cell is
+replaced by a chamfer. The error is therefore $O(h_m^2)$ on smooth parts of
+the surface but $O(h_m)$ at sharp features.
+
+`mc-project` then moves every vertex with two Newton steps toward
+$\phi = 0$:
+
+$$
+\mathbf x \leftarrow \mathbf x - \frac{\phi(\mathbf x)\,\nabla\phi(\mathbf x)}{|\nabla\phi(\mathbf x)|^2},
+\tag{11.5}
+$$
+
+each step capped at $h_m/2$ so that a vertex near a medial kink cannot
+jump to another part of the surface. $\nabla\phi$ is taken by central
+differences with step $10^{-3}h_m$. Dual numbers would not do: they carry
+derivatives in $\boldsymbol\theta$, not in $\mathbf x$, and a
+`SampledField` has none. Projection removes the vertex error but not the
+chamfers, because it moves vertices toward the nearest surface rather than
+toward the features.
+
+**Dual methods.** Every cell with a crossed edge gets one vertex. Every
+crossed edge becomes a quad joining the vertices of its four cells, wound
+so that its normal points from the inside node to the outside one. The quad
+is split into two triangles along its shorter diagonal.
+
+- `surface-nets` (Gibson 1998) places the vertex at the mean
+  $\mathbf c$ of the cell's crossings.
+- `dual-contouring` (Ju et al. 2002) places it at the minimizer of the
+  distance to the tangent planes at the crossings:
+
+  $$
+  E(\mathbf x) = \sum_i \big(\mathbf n_i\cdot(\mathbf x - \mathbf p_i)\big)^2,
+  \qquad
+  \mathbf n_i = \frac{\nabla\phi(\mathbf p_i)}{|\nabla\phi(\mathbf p_i)|},
+  \tag{11.6}
+  $$
+
+  solved about the mass point as
+
+  $$
+  \mathbf x = \mathbf c + \mathbf A^{+}(\mathbf b - \mathbf A\mathbf c),
+  \qquad
+  \mathbf A = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T},
+  \quad
+  \mathbf b = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T}\mathbf p_i .
+  \tag{11.7}
+  $$
+
+  The pseudo-inverse $\mathbf A^{+}$ drops eigenvalues below $0.1$ times
+  the largest. On a flat face $\mathbf A$ has rank 1, and the vertex stays
+  at $\mathbf c$ in the tangent directions. Along an edge it has rank 2,
+  and the vertex moves onto the edge. At a corner it has rank 3, and the
+  vertex moves onto the corner. The result is then clamped to the cell.
+
+Dual contouring is approximate in three ways:
+
+1. **One vertex per cell.** A cell crossed by two sheets of the surface (a
+   wall thinner than $h_m$, or two faces near a sharp edge) gets a single
+   shared vertex. The mesh then has non-manifold edges, and it is closed
+   but is not a 2-manifold. Manifold dual contouring (Schaefer, Ju & Warren
+   2007) fixes this by giving such cells one vertex per sheet. jig does not
+   implement it.
+2. **Corners.** A corner is recovered only if its cell has crossings on all
+   three faces that meet there. Otherwise it is clamped short of the
+   corner.
+3. **Normals at the crossings.** At a crossing next to a medial kink, the
+   normal comes from whichever face is nearer.
+
+`benchmarks/surfaces.py` measures these effects against shapes with known
+volume, area and edges. `mesh_topology` checks the result: closed means
+every edge is used by exactly two faces, in opposite directions.
+
 ---
 
 ## 12. Check and correct: closing the model-to-shape gap
@@ -1040,6 +1137,14 @@ Other tests cover:
 7. **Linear statics, one load case, isotropic material.** There is no
    buckling, contact, fatigue or anisotropy (relevant to AM).
 8. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
+9. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
+   marching cubes (the default), the median distance from points on sharp
+   edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
+   contouring brings it to about $0.05\,h_m$. But on the rotated box, plate
+   and thin wall of `benchmarks/surfaces.py` it leaves 3 to 30 non-manifold
+   edges at every $h_m$ from 1 to 0.25 mm, and the count does not fall as
+   the grid is refined (box: 4, 9, 15). At 2 mm the 1.5 mm wall has 89, and
+   every method loses 37 to 65% of its volume.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -1101,6 +1206,7 @@ Other tests cover:
 | $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
+| $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 
 ---
 
@@ -1113,9 +1219,14 @@ Other tests cover:
 - Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
+- Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
+- Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
+- Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
+- Lorensen, W. E., Cline, H. E. (1987). Marching cubes: a high resolution 3D surface construction algorithm. *Computer Graphics (SIGGRAPH '87)* 21, 163–169.
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
+- Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.

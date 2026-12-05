@@ -79,7 +79,7 @@ uv run examples/bracket/bracket.py --quick --backend jax         # same study, J
 uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 6 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                                    # 80 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 107 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -109,7 +109,7 @@ jig.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
 |---|---|---|---|
 | Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. Sparse direct solve on CPU: PARDISO with the `pardiso` extra, otherwise SuperLU (see "Accuracy and limits"). |
 | Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"` (the NumPy backend's sparse solver via `pure_callback`, CPU, exact) or `solver="cg"` (matrix-free Jacobi CG, pure JAX, GPU-capable). Enables float64. JIT compiles once per study (~1 s). |
-| Realization | `mesh` | n/a | Marching cubes to STL. |
+| Realization | `mesh` | n/a | Sampled SDF to STL: marching cubes (default) or `method=` another mesher (below). |
 | Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
 
 The two analysis backends agree to about 1e-10 in values and gradients on
@@ -136,6 +136,57 @@ def _(an, r):                      # an.model: vol (Ne,), scale (Ne, Q), ws (Ne,
 The numpy version returns its gradient with respect to the material fields
 it depends on (`vol`, `scale`, `ws`; see "Analysis model" below), and the
 backend chains them to design parameters or densities.
+
+### Meshing methods
+
+`jig.realize(shape, values, domain, resolution=h, method=...)` chooses how
+the sampled SDF becomes triangles. The methods are defined in
+[theory §11.1](docs/theory.md#111-surface-extraction).
+
+[`benchmarks/surfaces.py`](benchmarks/surfaces.py) compares them on five
+shapes whose volume, area and edges are known exactly. The shapes are a
+sphere, a cylinder, and a box, a plate with a bolt hole and a 1.5 mm wall,
+the last three turned off the grid axes. The table gives means over those
+five shapes from one run of the script. Distances are in units of `h`.
+
+| `method` | h | Volume error | Hausdorff | Median distance from sharp edges | Slivers (< 10°) | Valid on all 5 shapes |
+|---|---|---|---|---|---|---|
+| `mc` (default) | 1 mm | 1.50% | 0.53 h | 0.37 h | 10% | yes |
+| | 0.25 mm | 0.095% | 0.47 h | 0.37 h | 12% | yes |
+| `mc-project` | 0.25 mm | 0.085% | 0.46 h | 0.35 h | 12% | yes |
+| `surface-nets` | 0.25 mm | 0.16% | 0.57 h | 0.49 h | 0.1% | **no** |
+| `dual-contouring` | 1 mm | 0.43% | 0.29 h | 0.050 h | 1.0% | **no** |
+| | 0.25 mm | 0.025% | 0.23 h | 0.052 h | 0.2% | **no** |
+
+* **Marching cubes chamfers sharp edges.** Volume error falls as h² on
+  every shape. The distance from sharp edges to the mesh, though, stays at
+  0.3 to 0.4 h, a chamfer about a third of a cell deep, so the Hausdorff distance
+  converges only to first order on the box, cylinder and plate.
+  `mc-lorensen` gives the same results except in ambiguous cells.
+  `mc-project`'s Newton step improves volume error by about 10%, because it
+  moves vertices onto the surface but not out to the edges.
+* **Dual contouring keeps edges, but its meshes are not manifold.** Its
+  volume error is 3.5 to 3.8 times lower at 1 mm and finer. But one vertex per cell
+  cannot represent a cell that two sheets of the surface cross. On the
+  rotated box, the plate and the thin wall it leaves 3 to 30 non-manifold
+  edges, and their number grows as the grid is refined (box: 3, 4, 9, 15
+  at 2, 1, 0.5, 0.25 mm). Tools that need a 2-manifold, such as mesh
+  booleans and some slicers, may reject or repair such an STL.
+  [Manifold dual contouring](docs/theory.md#111-surface-extraction) is the
+  known fix; jig does not implement it yet. On the bracket's smooth, blended
+  geometry no method produced a non-manifold edge.
+* **Under-resolved walls are lost by every method.** At h = 2 mm, the 1.5 mm
+  wall loses 37% to 65% of its volume, whichever method is used.
+* **Cost:** sampling the SDF dominates at fine grids. Dual contouring
+  needs up to 4 times the memory: 561 MB against 133 MB for the plate at
+  0.25 mm. Timings in this run are rough, because other jobs were loading
+  the CPU.
+
+`mc` stays the default because it always produced a closed manifold mesh.
+For a part with sharp edges whose dimensions matter, use
+`method="dual-contouring"` and check the STL in your slicer. Run
+`uv run benchmarks/surfaces.py --quick` (about 35 s) for your own
+numbers; the report goes to `reports/benchmarks/`.
 
 **Adding a backend:** subclass `AnalysisBackend` (implement `prepare`
 returning an `Analysis` whose `run` returns an `Evaluation`) or

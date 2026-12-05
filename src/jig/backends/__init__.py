@@ -9,7 +9,7 @@ from .base import (Analysis, AnalysisBackend, Evaluation, Realized, RealizationB
                    available_backends, get_analysis_backend, get_realization_backend,
                    register_analysis, register_realization)
 from .jax_backend import JaxBackend
-from .mesh import MeshBackend, TriMesh, realize_mesh, sample_sdf
+from .mesh import MeshBackend, TriMesh, mesh_topology, realize_mesh, sample_sdf
 from .numpy_backend import NumpyBackend
 from .picogk import PicoGKBackend
 
@@ -18,6 +18,8 @@ def realize(shape, values: dict, domain, backend="mesh", **options) -> Realized:
     """Build ``shape`` at ``values`` with a realization backend.
 
     ``realize(..., resolution=1.0)`` meshes with marching cubes (default);
+    ``realize(..., method="dual-contouring")`` picks another mesher (see
+    ``jig.backends.contour``);
     ``realize(..., backend="picogk", voxel_size=0.2)`` builds PicoGK voxels.
     """
     return get_realization_backend(backend).realize(shape, values, domain, **options)
@@ -28,4 +30,5 @@ __all__ = [
     "NumpyBackend", "JaxBackend", "MeshBackend", "PicoGKBackend", "TriMesh",
     "available_backends", "get_analysis_backend", "get_realization_backend",
     "register_analysis", "register_realization", "realize", "realize_mesh", "sample_sdf",
+    "mesh_topology",
 ]

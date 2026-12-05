@@ -61,25 +61,75 @@ def sample_sdf(shape, values: dict, lo, hi, resolution: float):
 
 @register_realization
 class MeshBackend(RealizationBackend):
-    """Marching cubes on a sampled SDF (scikit-image).  Always available."""
+    """A sampled SDF meshed by marching cubes or a dual method.  Always available."""
 
     name = "mesh"
 
-    def realize(self, shape, values, domain, resolution: float = 1.0) -> TriMesh:
-        return realize_mesh(shape, values, domain, resolution)
+    def realize(self, shape, values, domain, resolution: float = 1.0,
+                method: str = "mc") -> TriMesh:
+        return realize_mesh(shape, values, domain, resolution, method)
 
 
-def realize_mesh(shape, values: dict, domain, resolution: float = 1.0) -> TriMesh:
-    """Mesh the zero level set of ``shape`` inside the domain box."""
-    from skimage.measure import marching_cubes
+def realize_mesh(shape, values: dict, domain, resolution: float = 1.0,
+                 method: str = "mc") -> TriMesh:
+    """Mesh the zero level set of ``shape`` inside the domain box.
 
-    pad = 2 * resolution
+    ``method`` is one of ``contour.METHODS``: ``"mc"`` (marching cubes, the
+    default), ``"mc-lorensen"``, ``"mc-project"``, ``"surface-nets"`` or
+    ``"dual-contouring"``; see ``jig.backends.contour``."""
+    from . import contour
+
+    if method not in contour.METHODS:
+        raise ValueError(f"method must be one of {contour.METHODS}, not {method!r}")
+    h = resolution
+    pad = 2 * h
     lo = np.array(domain.lo) - pad
     hi = np.array(domain.hi) + pad
-    field, origin = sample_sdf(shape, values, lo, hi, resolution)
-    field[[0, -1], :, :] = field[:, [0, -1], :] = field[:, :, [0, -1]] = resolution  # close it
-    verts, faces, _, _ = marching_cubes(field, level=0.0, spacing=(resolution,) * 3)
-    mesh = TriMesh(verts + origin, faces.astype(np.int64))
+    field, origin = sample_sdf(shape, values, lo, hi, h)
+    field[[0, -1], :, :] = field[:, [0, -1], :] = field[:, :, [0, -1]] = h  # close it
+    if method.startswith("mc"):
+        verts, faces = contour.marching_cubes(
+            field, h, "lorensen" if method == "mc-lorensen" else "lewiner")
+        verts = verts + origin
+        if method == "mc-project":
+            verts = contour.project_to_surface(shape, values, verts, h)
+    else:
+        verts, faces = contour.dual_contour(
+            field, h, "qef" if method == "dual-contouring" else "mean",
+            shape=shape, values=values, origin=origin)
+    mesh = TriMesh(verts, faces)
     if mesh.volume() < 0:  # make normals point outward
         mesh.faces = mesh.faces[:, ::-1].copy()
     return mesh
+
+
+def mesh_topology(mesh: TriMesh) -> dict:
+    """Whether ``mesh`` is a closed, oriented 2-manifold, and its shape class.
+
+    ``boundary_edges`` (used by one face) and ``nonmanifold_edges`` (by more
+    than two) must both be 0 for a printable part; ``misoriented_edges`` are
+    edges whose two faces traverse them in the same direction.  ``genus`` is
+    from the Euler characteristic, summed over ``components``: a solid ball
+    is 0, a plate with one hole 1."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    f = mesh.faces
+    directed = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    undirected = np.sort(directed, axis=1)
+    edges, uses = np.unique(undirected, axis=0, return_counts=True)
+    _, dir_uses = np.unique(directed, axis=0, return_counts=True)
+    used = np.unique(f)
+    nv = len(mesh.vertices)
+    adj = coo_matrix((np.ones(len(edges)), (edges[:, 0], edges[:, 1])), shape=(nv, nv))
+    _, labels = connected_components(adj, directed=False)
+    components = len(np.unique(labels[used]))
+    chi = len(used) - len(edges) + len(f)
+    return {
+        "vertices": int(len(used)), "faces": int(len(f)), "components": components,
+        "boundary_edges": int(np.count_nonzero(uses == 1)),
+        "nonmanifold_edges": int(np.count_nonzero(uses > 2)),
+        "misoriented_edges": int(np.count_nonzero(dir_uses > 1)),
+        "genus": (2 * components - chi) / 2,
+        "closed": bool(np.all(uses == 2) and np.all(dir_uses == 1)),
+    }
