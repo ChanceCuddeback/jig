@@ -55,7 +55,7 @@ from typing import Any, Callable, ClassVar
 
 import numpy as np
 
-from .mma import MMA
+from .mma import GCMMA, MMA
 
 
 @dataclass(frozen=True)
@@ -203,6 +203,45 @@ class MMAOptimizer(Optimizer):
     def options(self) -> dict[str, Any]:
         return {"move": self.move, "asyinit": self.asyinit, "asyincr": self.asyincr,
                 "asydecr": self.asydecr}
+
+
+@register_optimizer
+@dataclass(repr=False)
+class GCMMAOptimizer(MMAOptimizer):
+    """Globally convergent MMA (``mma.GCMMA``; Svanberg 2007).
+
+    Like ``"mma"``, with inner iterations that re-solve the subproblem until
+    its approximations do not underestimate any function at the candidate.
+    Each inner iteration is one analysis through ``probe`` (at most
+    ``max_inner`` per step), so a step can cost several analyses; in return
+    no step is taken on an approximation the analysis contradicts."""
+
+    name: ClassVar[str] = "gcmma"
+    max_inner: int = 10
+
+    def setup(self, problem: Problem) -> None:
+        Optimizer.setup(self, problem)
+        if self.move is None:
+            self.move = 0.05 if problem.has_stress_limit else 0.2
+        self._mma = GCMMA(problem.n, max(problem.m, 1), problem.lo, problem.hi, move=self.move,
+                          asyinit=self.asyinit, asyincr=self.asyincr, asydecr=self.asydecr,
+                          max_inner=self.max_inner)
+
+    def step(self, z, f0, df0, g, dg, probe=None):
+        if probe is None:
+            raise ValueError("gcmma needs probe(z) -> (f0, g) for its inner iterations")
+        if len(g) == 0:     # the inactive dummy constraint, as for MMA
+            g, dg = np.array([-1.0]), np.zeros((1, len(z)))
+            evaluate = lambda x: (probe(x)[0], np.array([-1.0]))  # noqa: E731
+        else:
+            evaluate = probe
+        return self._mma.step(z, f0, df0, g, dg, evaluate)
+
+    def info(self) -> dict[str, Any]:
+        return {"move": self._mma.move, "inner": self._mma.inner}
+
+    def options(self) -> dict[str, Any]:
+        return {**super().options(), "max_inner": self.max_inner}
 
 
 @register_optimizer

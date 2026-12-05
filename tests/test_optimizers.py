@@ -140,6 +140,60 @@ def test_an_optimizer_can_refuse_a_problem(monkeypatch):
         jig.generate(p, optimizer="spy", **RUN)
 
 
+# -- GCMMA ---------------------------------------------------------------------
+
+def svanberg_toy(x):
+    """Svanberg (2007)'s test problem: min |x|^2 s.t. two spheres of radius 3."""
+    c1, c2 = np.array([5, 2, 1]), np.array([3, 4, 3])
+    f = np.array([((x - c1) ** 2).sum() - 9, ((x - c2) ** 2).sum() - 9])
+    return (x ** 2).sum(), f, 2 * x, np.array([2 * (x - c1), 2 * (x - c2)])
+
+
+def test_gcmma_solves_svanbergs_toy_problem_with_conservative_steps():
+    from jig.mma import GCMMA
+    opt = GCMMA(3, 2, 0.0, 5.0, move=1.0)
+    x = np.array([4.0, 3.0, 2.0])
+    inner = 0
+    for _ in range(30):
+        f0, f, df0, df = svanberg_toy(x)
+        x = opt.step(x, f0, df0, f, df, lambda y: svanberg_toy(y)[:2])
+        inner += opt.inner
+    np.testing.assert_allclose(x, [2.0175, 1.7800, 1.2375], atol=2e-4)   # as MMA
+    assert inner >= 30                                 # every step checked its candidate
+    f0, f, df0, df = svanberg_toy(x)
+    with pytest.raises(ValueError, match="evaluate"):
+        opt.step(x, f0, df0, f, df)                    # no way to check a candidate
+
+
+def test_gcmma_raises_rho_until_the_approximation_is_conservative():
+    from jig.mma import GCMMA
+    # a strongly curved objective that MMA's first approximation underestimates
+    f = lambda x: float(np.sum(np.exp(4 * x)))         # noqa: E731
+    df = lambda x: 4 * np.exp(4 * x)                   # noqa: E731
+    opt = GCMMA(4, 1, -1.0, 1.0, move=1.0)
+    x = np.full(4, 0.5)
+    seen = []
+
+    def evaluate(y):
+        seen.append(y.copy())
+        return f(y), np.array([-1.0])
+
+    x_new = opt.step(x, f(x), df(x), np.array([-1.0]), np.zeros((1, 4)), evaluate)
+    assert opt.inner == len(seen) >= 2                 # at least one candidate was refused
+    assert f(x_new) < f(x)                             # and the accepted one descends
+
+
+def test_gcmma_through_generate_counts_its_inner_analyses():
+    seen = []
+    res = jig.generate(stress_part(), optimizer="gcmma", on_event=seen.append, **RUN)
+    evals = [e for e in seen if e.type == "evaluation"]
+    assert len(evals) == len(res.history)
+    for e in evals:
+        o = e.data["optimizer"]
+        assert o["probes"] == o["inner"] >= 1 and o["move"] == pytest.approx(0.05 * min(1, 4 / e.data["beta"]))
+    assert seen[0].data["settings"]["optimizer"]["name"] == "gcmma"
+
+
 # -- Optimality criteria -----------------------------------------------------------
 
 def test_oc_lowers_compliance_and_keeps_the_volume_limit():

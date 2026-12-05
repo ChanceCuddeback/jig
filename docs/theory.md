@@ -95,6 +95,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\tau$ | Iso-level at which a density field is cut into a shape |
 | $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
 | $\lambda_{\text{oc}},\ \zeta$ | Optimality-criteria multiplier and damping exponent (§10.3) |
+| $\varrho_i$ | GCMMA's conservatism weight for function $i$ (Svanberg's $\rho_i$, §10.4) |
 
 ---
 
@@ -946,6 +947,52 @@ volume ends a few per cent under the limit; on the small cantilever of
 `tests/test_generative.py` it was −1.9% after 80 iterations. The floor of
 $10^{-3}$ lets a variable that reached 0 grow again.
 
+### 10.4 GCMMA (generation, `optimizer="gcmma"`)
+
+The globally convergent version of MMA (Svanberg 2007). It builds the same
+approximations (10.1), but the fixed regularization $10^{-5}/\Delta$ in
+$p_{ij}$ and $q_{ij}$ becomes a weight $\varrho_i/\Delta$ for each function
+$i = 0,\dots,m$. ($\varrho_i$ is Svanberg's $\rho_i$, renamed here because
+$\rho$ is the density.) An outer iteration at $\mathbf x^{(t)}$ goes as
+follows:
+
+1. Start from
+   $\varrho_i = \max\big(\tfrac{0.1}{n}\sum_j |\partial_j f_i|\,\Delta,\ 10^{-5}\big)$.
+2. Solve subproblem (10.2) for a candidate $\hat{\mathbf x}$.
+3. Evaluate every $f_i(\hat{\mathbf x})$, with no gradients, through the
+   probe of §10. That is one analysis.
+4. If every approximation is conservative,
+   $\tilde f_i(\hat{\mathbf x}) \ge f_i(\hat{\mathbf x}) - 10^{-7}(1 + |f_i|)$,
+   accept $\hat{\mathbf x}$.
+5. Otherwise, for each $i$ that fell short by
+   $\delta_i = f_i(\hat{\mathbf x}) - \tilde f_i(\hat{\mathbf x}) > 0$, set
+
+   $$
+   \varrho_i \leftarrow \min\!\big(1.1(\varrho_i + \delta_i/d),\ 10\,\varrho_i\big),
+   \qquad
+   d = \sum_j \frac{(U_j - L_j)(\hat x_j - x_j)^2}{(U_j - \hat x_j)(\hat x_j - L_j)\,\Delta_j},
+   \tag{10.5}
+   $$
+
+   and return to step 2, with the same asymptotes and the same point.
+
+At most `max_inner` (10) inner iterations are made per step. After the last
+one the candidate is accepted whether or not it is conservative, which is
+approximate: Svanberg's convergence proof needs the loop to run to the end.
+
+Conservative approximations are what make the method globally convergent.
+Every accepted step decreases a merit function. In generation, they also
+target MMA's overshoot on the stress aggregates. The subproblem keeps
+$\tilde f_i(\hat{\mathbf x}) \le 0$, and a conservative approximation
+bounds $f_i(\hat{\mathbf x})$ from above, so an accepted step does not
+violate a constraint that the approximation said it met, provided the slack
+variables $y_i$ are zero and $c$ is held fixed. Since $c$ moves between
+steps, the reported stress can still overshoot a little. The price is one
+analysis per inner iteration. The problem is frozen while the inner
+iterations run (the probe, §10), so the loop sees a fixed function even
+though $c$ is recalibrated between steps. Asymptotes, move limits and
+continuation are as for MMA (§10.1, §9.5).
+
 ---
 
 ## 11. From density to shape
@@ -1174,10 +1221,12 @@ Other tests cover:
   through filter and projection (model B, several $\beta$) match central
   finite differences. The JAX backend matches the NumPy values and
   gradients.
-- **Optimizers:** OC lowers compliance while keeping the volume limit,
-  and refuses problems it cannot solve (§10.3). The refactor that made the
-  optimizer pluggable left MMA's results bit-identical
-  (`tests/test_optimizers.py`).
+- **Optimizers:** GCMMA reaches the same optimum as MMA on Svanberg's
+  test problem, and its weights $\varrho_i$ grow until a curved objective
+  is approximated conservatively (§10.4). OC lowers compliance while keeping
+  the volume limit, and refuses problems it cannot solve (§10.3). The
+  refactor that made the optimizer pluggable left MMA's results
+  bit-identical (`tests/test_optimizers.py`).
 - **Generation building blocks:** MMA on Svanberg's test problem, filter
   rows summing to 1, the projection derivative, and regional boxes
   partitioning the elements.
@@ -1276,6 +1325,7 @@ Other tests cover:
 | $m = m_0\min(1, 4/\beta)$, asymptote reset | `MMAOptimizer.phase` | `optimizers.py` |
 | $f_0$, $f_i$ and gradients in $\mathbf z$; probe | `problem_values`, `trial` | `topology.py` `_generate` |
 | $\lambda_{\text{oc}},\ \zeta$ (10.3) | `lam`, `OCOptimizer.damping` | `optimizers.py` |
+| $\varrho_i$, $\delta_i$, $d$ (10.5) | `rho0`/`rho`, `short0`/`short`, `dist` | `mma.py` `GCMMA.step` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 
