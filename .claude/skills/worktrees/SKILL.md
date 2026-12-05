@@ -44,12 +44,13 @@ and branch over the same repository.
 3. Give the worktree its own environment before running anything:
 
    ```bash
-   uv sync --extra jax --extra view
+   uv sync --extra jax --extra view --extra pardiso
    ```
 
    `.venv/` is per worktree and gitignored, so a new worktree has none. A bare
    `uv run` would create one *without* the extras, and the JAX and viewer
-   tests would then be skipped rather than run. uv's cache makes this quick.
+   tests would then be skipped rather than run (and the solver falls back
+   to SuperLU, several times slower). uv's cache makes this quick.
    The `VIRTUAL_ENV ... does not match` warning means uv is correctly using
    the worktree's `.venv` and ignoring the main checkout's.
 

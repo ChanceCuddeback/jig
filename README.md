@@ -72,6 +72,7 @@ uv sync                                      # core + dev tools (numpy, scipy, s
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (PyVista)
+uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax         # same study, JAX backend
@@ -106,8 +107,8 @@ jig.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
 
 | Kind | Name | Gradients | Notes |
 |---|---|---|---|
-| Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. SuperLU on CPU. |
-| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"` (SuperLU via `pure_callback`, CPU, exact) or `solver="cg"` (matrix-free Jacobi CG, pure JAX, GPU-capable). Enables float64. JIT compiles once per study (~1 s). |
+| Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. Sparse direct solve on CPU: PARDISO with the `pardiso` extra, otherwise SuperLU (see "Accuracy and limits"). |
+| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"` (the NumPy backend's sparse solver via `pure_callback`, CPU, exact) or `solver="cg"` (matrix-free Jacobi CG, pure JAX, GPU-capable). Enables float64. JIT compiles once per study (~1 s). |
 | Realization | `mesh` | n/a | Marching cubes to STL. |
 | Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
 
@@ -356,10 +357,22 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
   surface of the SDF (equidistant from two faces), where the SDF itself has
   a kink. The gradient there is a valid one-sided derivative, and it can
   differ from a central difference by about 1%.
-* The solver is SciPy SuperLU on CPU, without pivoting (K is symmetric
-  positive definite; SuperLU's default partial pivoting blew up fill-in on
-  grids with void regions, up to 25x slower). About 30k DOF solves in
-  roughly 2-4 s.
+* **Sparse solver.** K is symmetric positive definite and its pattern is
+  fixed per grid, so the pattern, the ordering and PARDISO's symbolic
+  analysis are computed once, and each new design costs a numeric
+  factorization. With the `pardiso` extra (Intel MKL, x86-64 Windows and
+  Linux) that is a multithreaded Cholesky; otherwise SciPy's SuperLU, without
+  pivoting, on a nested-dissection ordering of the grid. Both agree with the
+  previous solver to round-off: within 3e-12 (responses) and 5e-11
+  (gradients), relative, on the 2.5 mm bracket.
+  Factorization time on a 16-thread CPU:
+
+  | Grid (bracket) | Unknowns | PARDISO | SuperLU, nested dissection | SuperLU, minimum degree (before) |
+  |---|---|---|---|---|
+  | 2.5 mm | 42k | 0.15 s (+0.13 s once) | 2.5 s | 7.9 s |
+  | 2.0 mm | 80k | 0.5 s (+0.23 s once) | 8.9 s | 31 s |
+
+  `JIG_SPARSE_SOLVER=superlu` (or `pardiso`) forces a solver.
 * Units are a convention (mm, N, MPa, kg/m^3) and are not enforced yet.
 * The PicoGK backend has not been run. PicoPie documents its booleans, mesh
   and STL calls but not how to build Voxels from an implicit or a mesh.

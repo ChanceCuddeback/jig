@@ -13,7 +13,7 @@ uv run scripts/test_report.py               # full suite + report in reports/tes
 uv run scripts/test_report.py --profile     # ... with cProfile hotspots
 uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
 uv run examples/bracket/bracket.py --quick  # smoke test, <1 min
-uv sync --extra jax --extra view            # + JAX backend and the jig-view viewer
+uv sync --extra jax --extra view --extra pardiso  # + JAX backend, jig-view viewer, PARDISO solver
 uv run jig-view <runs dir> --screenshot x.png   # render a recorded run off screen
 ```
 

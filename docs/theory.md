@@ -305,11 +305,21 @@ problem then holds:
 ### 3.6 Linear solve
 
 $\mathbf K_{ff}$ (the free-free block) is symmetric positive definite, and
-it is factored once per analysis. The NumPy backend uses SuperLU with
-$\texttt{MMD\_AT\_PLUS\_A}$ ordering and without pivoting. Pivoting is
-unnecessary for an SPD matrix, and partial pivoting on the $E_{\min}$-scale
-diagonals of void regions blew up fill-in by up to 25×. Every adjoint solve
-reuses the factors. The JAX backend offers the same direct path (host
+it is factored once per analysis. Its sparsity pattern depends only on the
+grid and the supports, so the pattern of $\mathbf K_{ff}$, the map from
+element-matrix entries to its nonzeros, and the fill-reducing ordering are
+computed once and reused for every design. With MKL PARDISO installed the
+factorization is a supernodal Cholesky
+$\mathbf K_{ff} = \mathbf L\mathbf L^{\mathsf T}$ on a METIS
+nested-dissection ordering, and only its numeric phase repeats. Otherwise
+SuperLU factors $\mathbf K_{ff}$ without pivoting, in a geometric
+nested-dissection order of the grid's nodes (split the node box across its
+longest axis by a one-node plane, order both halves recursively, then the
+plane), which on 3D grids leaves 26–39% less fill than minimum degree.
+Pivoting is unnecessary for an SPD matrix, and partial pivoting on the
+$E_{\min}$-scale diagonals of void regions blew up fill-in by up to 25×.
+Both solvers are exact to round-off; they differ only in time. Every
+adjoint solve reuses the factors. The JAX backend offers the same direct path (host
 callback), or Jacobi-preconditioned CG.
 
 ---

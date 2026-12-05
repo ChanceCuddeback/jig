@@ -16,6 +16,12 @@ jax = ["jax>=0.4.30"]
 # Realization backend on LEAP 71's PicoGK kernel.
 picogk = ["picopie>=0.7"]
 viz = ["matplotlib>=3.7"]
+# Fast sparse direct solver (Intel MKL PARDISO) for the stiffness system;
+# without it jig uses SciPy's SuperLU.  MKL ships for x86-64 only.
+# jig calls pypardiso's phase-level _call_pardiso, hence the upper bound.
+pardiso = [
+    "pypardiso>=0.4.6,<0.5; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
+]
 view = [
     "pyvista>=0.49.3",
 ]

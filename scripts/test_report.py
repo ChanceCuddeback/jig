@@ -52,7 +52,7 @@ def _reports_dir() -> Path:
 
 
 REPORTS = _reports_dir()
-PACKAGES = ["jig", "numpy", "scipy", "scikit-image", "jax", "jaxlib", "pyvista", "pytest"]
+PACKAGES = ["jig", "numpy", "scipy", "scikit-image", "jax", "jaxlib", "pyvista", "pypardiso", "mkl", "pytest"]
 SLOW_DELTA_S, SLOW_DELTA_FRAC = 1.0, 0.20  # a test is "slower" past both thresholds
 
 
@@ -104,6 +104,11 @@ def environment() -> dict:
         backends = jig.available_backends()
     except Exception as e:  # report it rather than fail before the tests run
         backends = {"error": repr(e)}
+    try:
+        from jig.physics.sparse import default_sparse_solver
+        backends["sparse_solver"] = default_sparse_solver()
+    except Exception as e:  # checkouts from before the sparse module
+        backends["sparse_solver"] = repr(e)
     return {
         "commit": _git("rev-parse", "--short", "HEAD"),
         "branch": _git("branch", "--show-current"),

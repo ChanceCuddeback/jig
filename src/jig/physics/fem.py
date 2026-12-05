@@ -13,7 +13,8 @@ fixed basis matrices ``K_e = E * sum_q s_eq K_q`` with per-element weights
   where it holds it, with no penalization.
 
 Sensitivities use the adjoint method: one extra linear solve per response,
-reusing the same LU factorization as the forward solve.
+reusing the same factorization as the forward solve.  The sparse solver
+(PARDISO when installed, otherwise SuperLU) is chosen in ``sparse.py``.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-import scipy.sparse as sp
-import scipy.sparse.linalg as spla
+
+from .sparse import make_factor, resolve_solver
 
 # Local node order (natural coordinates) for the hexahedron.
 _NODES = np.array([[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
@@ -168,16 +169,18 @@ class LinearElastic:
     """Assemble / solve / adjoint for one load case on a voxel grid."""
 
     def __init__(self, grid: VoxelGrid, E: float, nu: float, penal: float = 3.0,
-                 emin: float = 1e-6, basis: np.ndarray | None = None):
+                 emin: float = 1e-6, basis: np.ndarray | None = None, solver: str | None = None):
         self.grid, self.E, self.nu, self.penal, self.emin = grid, E, nu, penal, emin
+        # Sparse solver: "pardiso", "superlu", or None / "auto" for the default
+        # (sparse.default_sparse_solver: PARDISO when installed).
+        self.solver = resolve_solver(solver)
+        self._factor = None
         self.ke, self.B0, D1 = hex8_stiffness(grid.h, nu)
         self.D0 = D1 * E
         # Unit-modulus stiffness basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q].
         self.basis = self.ke[None] if basis is None else np.asarray(basis)
         self.edof = grid.element_dofs()
         self.ndof = 3 * grid.n_nodes
-        self._iK = np.repeat(self.edof, 24, axis=1).ravel()
-        self._jK = np.tile(self.edof, (1, 24)).ravel()
         self.fixed = np.zeros(0, int)
         self.F = np.zeros(self.ndof)
         self.u = None
@@ -189,6 +192,7 @@ class LinearElastic:
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
+        self._factor = None  # the free block's pattern changed
 
     # -- forward ---------------------------------------------------------------
     def stiffness_scale(self, rho):
@@ -198,20 +202,18 @@ class LinearElastic:
 
     def factorize(self, scale: np.ndarray) -> None:
         """Assemble K for per-element weights ``scale`` on the stiffness basis,
-        shape (Ne,) or (Ne, Q), and LU-factor its free block.  ``adjoint`` and
-        ``solve_rhs`` reuse the factors."""
+        shape (Ne,) or (Ne, Q), and factor its free block.  ``adjoint`` and
+        ``solve_rhs`` reuse the factors.  The block's pattern (and PARDISO's
+        symbolic analysis) is computed on the first call after ``set_bcs``."""
         if self.fixed.size == 0:
             raise ValueError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         Q = self.basis.shape[0]
         sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
-        K = sp.coo_matrix((sK, (self._iK, self._jK)), shape=(self.ndof, self.ndof)).tocsc()
-        Kff = K[self.free][:, self.free]
-        # K is symmetric positive definite, so no pivoting is needed.  SuperLU's
-        # default partial pivoting reacts to the tiny diagonals of void regions
-        # (emin) and can blow up fill-in: 25x slower on some grids, same answer.
-        self._lu = spla.splu(Kff.tocsc(), permc_spec="MMD_AT_PLUS_A", diag_pivot_thresh=0.0,
-                             options={"SymmetricMode": True})
+        if self._factor is None:
+            nodes = tuple(int(n) + 1 for n in self.grid.shape)
+            self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes)
+        self._factor.factor(sK)
 
     def solve(self, rho: np.ndarray) -> np.ndarray:
         self.rho = rho
@@ -223,7 +225,7 @@ class LinearElastic:
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
         """K x = rhs with x = 0 at fixed DOFs, using the current factors."""
         x = np.zeros(self.ndof)
-        x[self.free] = self._lu.solve(np.asarray(rhs)[self.free])
+        x[self.free] = self._factor.solve(np.asarray(rhs)[self.free])
         return x
 
     def adjoint(self, rhs: np.ndarray) -> np.ndarray:
