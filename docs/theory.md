@@ -77,10 +77,11 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\boldsymbol\Pi$ | Re-indexing of a Voigt matrix from material to grid axes (§3.1) |
 | $\mathbf B(\boldsymbol\xi)$ | Strain–displacement matrix at natural point $\boldsymbol\xi \in [-1,1]^3$ |
 | $\mathbf V$ | Von Mises quadratic form, $\sigma_{\text{vm}}^2 = \boldsymbol\sigma^{\mathsf T}\mathbf V\boldsymbol\sigma$ |
-| $X_k,\ X_{kl}$ | Strengths: uniaxial along material axis $k$, shear in plane $kl$ |
+| $X_k,\ X_{kl}$ | Strengths: uniaxial along material axis $k$ (tension; both senses if symmetric), shear in plane $kl$ |
+| $X_k^{\text{c}}$ | Compressive strength along material axis $k$ (magnitude); $X_k^{\text{c}} = X_k$ if not given |
 | $\mathbf T$ | Diagonal strength scaling of the failure index (§8.1) |
-| $\mathbf Y,\ \sigma^{\text{fi}}$ | Failure-index form and failure index, $\sigma^{\text{fi}} = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma}$ |
-| $\mathbf M,\ \sigma^{\text{m}}$ | Form and value of a response's stress measure: $\mathbf M = \mathbf V$ or $\mathbf Y$ |
+| $\mathbf Y,\ \mathbf w,\ \sigma^{\text{fi}}$ | Failure index: quadratic form, linear term (Tsai–Wu, §8.1) and value |
+| $\mathbf M,\ \mathbf m,\ \sigma^{\text{m}}$ | A response's stress measure: quadratic form, linear term and value (8.1): $(\mathbf V, \mathbf 0)$ or $(\mathbf Y, \mathbf w)$ |
 | $\phi(\mathbf x;\boldsymbol\theta)$ | Signed distance function (SDF), negative inside $\Omega$ |
 | $\boldsymbol\theta \in \mathbb R^{n_\theta}$ | CAD design parameters (parametric studies) |
 | $n_c$ | Finite-cell sub-cells per voxel edge; $Q = n_c^3$ sub-cells per element |
@@ -350,7 +351,9 @@ loads and the supports, taken as wholes, must equal their mirror images.
 This is verified, not assumed; a non-symmetric model is refused. The
 material is always symmetric about the plane: it is isotropic, or
 orthotropic with axes along the grid axes (§3.1), whose $\hat{\mathbf D}$
-and $\mathbf Y$ have no normal–shear coupling. A material rotated off the
+and $\mathbf Y$ have no normal–shear coupling, and whose Tsai–Wu linear term
+$\mathbf w$ (8.1b) acts on normal stress only, which the mirror leaves
+unchanged. A material rotated off the
 grid axes would break this and would have to be refused (§13.3, P7). The reduced
 problem then holds:
 
@@ -663,53 +666,90 @@ element centre. In both cases the sample stress is the solid-material stress:
 $$
 \boldsymbol\sigma_{ek} = \mathbf D_0\mathbf B(\boldsymbol\xi_k)\,\mathbf u_e,
 \qquad
-\sigma^{\text{m}}_{ek} = \sqrt{\boldsymbol\sigma_{ek}^{\mathsf T}\mathbf M\boldsymbol\sigma_{ek}} .
+\sigma^{\text{m}}_{ek} = \tfrac12\Big(\mathbf m^{\mathsf T}\boldsymbol\sigma_{ek}
++ \sqrt{(\mathbf m^{\mathsf T}\boldsymbol\sigma_{ek})^2
++ 4\,\boldsymbol\sigma_{ek}^{\mathsf T}\mathbf M\boldsymbol\sigma_{ek}}\Big) .
 \tag{8.1}
 $$
 
 This is the "microscopic" stress of the stress-based topology optimization
 literature: the stress the solid material would carry under that strain.
-Each stress response (`StressResponse`) has its own measure, a quadratic
-form $\mathbf M$ (`StressResponse.form`):
+Each stress response (`StressResponse`) has its own measure
+(`StressResponse.measure`, a `StressMeasure`): a positive semi-definite
+quadratic form $\mathbf M$ and a linear term $\mathbf m$. With
+$\mathbf m = \mathbf 0$, (8.1) is
+$\sigma^{\text{m}} = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf M\boldsymbol\sigma}$.
 
-- `MaxVonMises`: $\mathbf M = \mathbf V$, so $\sigma^{\text{m}} = \sigma^{\text{vm}}$ (MPa), for any material.
-- `MaxFailureIndex`: $\mathbf M = \mathbf Y$ of the material
-  (`ElasticMaterial.strength_form`), so $\sigma^{\text{m}} = \sigma^{\text{fi}}$,
-  dimensionless, 1 at strength.
+- `MaxVonMises`: $(\mathbf M, \mathbf m) = (\mathbf V, \mathbf 0)$, so
+  $\sigma^{\text{m}} = \sigma^{\text{vm}}$ (MPa), for any material.
+- `MaxFailureIndex`: $(\mathbf M, \mathbf m) = (\mathbf Y, \mathbf w)$ of the
+  material (`ElasticMaterial.strength_measure`), so
+  $\sigma^{\text{m}} = \sigma^{\text{fi}}$, dimensionless, 1 at strength.
+
+For every $(\mathbf M, \mathbf m)$, (8.1) is non-negative, convex and
+homogeneous of degree one in $\boldsymbol\sigma$: the square root is a
+seminorm (of $\mathbf m\mathbf m^{\mathsf T} + 4\mathbf M$) and is never
+less than $|\mathbf m^{\mathsf T}\boldsymbol\sigma|$. That is all §8.2–§8.7
+need, so they apply to every measure unchanged.
 
 **Failure index.** For an isotropic material with yield strength
-$\sigma_y$ (`yield_strength`), $\mathbf Y = \mathbf V/\sigma_y^2$, so
-$\sigma^{\text{fi}} = \sigma^{\text{vm}}/\sigma_y$. For an orthotropic one,
-in material axes,
+$\sigma_y$ (`yield_strength`), $\mathbf Y = \mathbf V/\sigma_y^2$ and
+$\mathbf w = \mathbf 0$, so $\sigma^{\text{fi}} = \sigma^{\text{vm}}/\sigma_y$.
+For an orthotropic one, with tensile strengths $X_k$, compressive strengths
+$X_k^{\text{c}}$ (magnitudes) and shear strengths $X_{kl}$, in material axes,
 
 $$
 \mathbf Y = \boldsymbol\Pi\big[\mathbf T\mathbf V\mathbf T\big],
 \qquad
-\mathbf T = \operatorname{diag}\Big(\frac1{X_1},\ \frac1{X_2},\ \frac1{X_3},\
+\mathbf T = \operatorname{diag}\Big(\frac1{\sqrt{X_1X_1^{\text{c}}}},\
+\frac1{\sqrt{X_2X_2^{\text{c}}}},\ \frac1{\sqrt{X_3X_3^{\text{c}}}},\
 \frac1{\sqrt3\,X_{23}},\ \frac1{\sqrt3\,X_{13}},\ \frac1{\sqrt3\,X_{12}}\Big),
 \tag{8.1a}
 $$
 
+$$
+\mathbf w = \boldsymbol\Pi\Big[\Big(\frac1{X_1} - \frac1{X_1^{\text{c}}},\
+\frac1{X_2} - \frac1{X_2^{\text{c}}},\ \frac1{X_3} - \frac1{X_3^{\text{c}}},\
+0,\ 0,\ 0\Big)\Big] .
+\tag{8.1b}
+$$
+
+$\mathbf w^{\mathsf T}\boldsymbol\sigma + \boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma = 1$
+is the Tsai–Wu criterion (Tsai & Wu 1971) with the interaction terms
+$F_{kl} = -\tfrac12\sqrt{F_{kk}F_{ll}}$ that Tsai & Hahn (1980) recommend:
+$\mathbf w$ holds Tsai–Wu's $F_k$, and $\mathbf Y$ its $F_{kk}$, $F_{kl}$ and
+shear terms. That left side is not homogeneous, so jig does not aggregate
+it. It reports the **inverse strength ratio** instead: the stress
+$\boldsymbol\sigma$ reaches the criterion when multiplied by $\lambda > 0$
+with $\lambda\,\mathbf w^{\mathsf T}\boldsymbol\sigma + \lambda^2\boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma = 1$,
+and $1/\lambda$ is (8.1) with $(\mathbf M, \mathbf m) = (\mathbf Y, \mathbf w)$.
+So $\sigma^{\text{fi}} = 1$ exactly where Tsai–Wu reads failure, and
+$\sigma^{\text{fi}} = 0.5$ means the load can double. With
+$X_k^{\text{c}} = X_k$, $\mathbf w = \mathbf 0$ and
+$\sigma^{\text{fi}} = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma}$,
 the von Mises measure of the stress scaled component by component by the
 strengths. Its properties:
 
-- **It reads each strength.** Uniaxial stress along axis $k$ gives
-  $|\sigma|/X_k$; shear in plane $kl$ gives $|\tau|/X_{kl}$.
-- **It reduces to von Mises.** With $X_k = \sigma_y$ and
-  $X_{kl} = \sigma_y/\sqrt3$, $\mathbf Y = \mathbf V/\sigma_y^2$ exactly.
-- **It is positive semi-definite for any strengths**, because $\mathbf V$
-  is. Its null direction is $\boldsymbol\sigma \propto (X_1, X_2, X_3, 0, 0, 0)$
-  in material axes: triaxial tension in proportion to the strengths reads
-  zero, as hydrostatic stress does under von Mises.
-- **Transverse isotropy is kept.** With $X_1 = X_2$ and
-  $X_{12} = X_1/\sqrt3$, $\sigma^{\text{fi}}$ does not change when a stress
-  state turns about axis 3.
-- **It is homogeneous of degree one** in $\boldsymbol\sigma$, like
-  $\sigma^{\text{vm}}$, so §8.2–§8.7 apply to it unchanged.
-
-It is the quadratic part of the Tsai–Wu criterion (Tsai & Wu 1971) with
-equal strengths in tension and compression and the interaction terms
-$F_{kl} = -\tfrac12\sqrt{F_{kk}F_{ll}}$ that Tsai & Hahn (1980) recommend.
+- **It reads each strength.** Uniaxial tension $\sigma$ along axis $k$ gives
+  $\sigma/X_k$, compression $|\sigma|/X_k^{\text{c}}$, and shear in plane
+  $kl$ gives $|\tau|/X_{kl}$: for uniaxial stress
+  $(\mathbf w^{\mathsf T}\boldsymbol\sigma)^2 + 4\boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma
+  = \sigma^2(1/X_k + 1/X_k^{\text{c}})^2$.
+- **It reduces to von Mises.** With $X_k = X_k^{\text{c}} = \sigma_y$ and
+  $X_{kl} = \sigma_y/\sqrt3$, $\mathbf Y = \mathbf V/\sigma_y^2$ and
+  $\mathbf w = \mathbf 0$ exactly.
+- **$\mathbf Y$ is positive semi-definite for any strengths**, because
+  $\mathbf V$ is. Its null direction is
+  $\boldsymbol\sigma \propto (\sqrt{X_1X_1^{\text{c}}}, \sqrt{X_2X_2^{\text{c}}}, \sqrt{X_3X_3^{\text{c}}}, 0, 0, 0)$
+  in material axes, where $\sigma^{\text{fi}} = \max(\mathbf w^{\mathsf T}\boldsymbol\sigma, 0)$.
+  With symmetric strengths it reads zero there, as hydrostatic stress does
+  under von Mises. With $X_k < X_k^{\text{c}}$ on every axis (a printed
+  polymer), triaxial tension in that direction now fails, as it should, and
+  triaxial compression in it still reads zero.
+- **Transverse isotropy is kept.** With $X_1 = X_2$,
+  $X_1^{\text{c}} = X_2^{\text{c}}$ and $X_{12} = \sqrt{X_1X_1^{\text{c}}/3}$,
+  $\sigma^{\text{fi}}$ does not change when a stress state turns about axis 3.
+- **The mirror about y is kept** (§3.5): $\mathbf w$ has no shear terms.
 
 *Why not Hill's criterion.* Hill (1948) with an isotropic layer plane
 fixes the in-plane shear strength from $X_1$ and $X_3$, and its form is
@@ -718,11 +758,13 @@ weaker than that across its layers. Then Hill reads zero or an imaginary
 index for in-plane states such as $(\sigma, -\sigma, 0)$, so it would never
 see them fail. (8.1a) has no such bound.
 
-*Assumptions.* Tension and compression share one strength, so
-use the lower; for a print that is usually tension. There is no
-interaction with the sign of the stress, and no damage, creep or
-temperature. Strength is a material constant, not a function of the
-local layer quality.
+*Assumptions.* The Tsai–Hahn interaction is a default, not a measurement:
+biaxial tests would fix $F_{kl}$, and few exist for printed polymers. The
+criterion is fitted to uniaxial and shear strengths only, so under
+combined stress it is an interpolation. Compressive strength is the
+material's, not a buckling load: thin compressed members can buckle first
+(§13.2). There is no damage, creep or temperature. Strength is a
+material constant, not a function of the local layer quality.
 
 ### 8.2 Relaxation and mask
 
@@ -775,14 +817,30 @@ $\partial S / \partial\sigma^{\text{r}}_{ek} = c\,A^{1/P-1}(\sigma^{\text{r}}_{e
 $$
 \frac{\partial S}{\partial\omega_{ek}} = \psi_{ek}\,\kappa_e\,q\,\omega_{ek}^{\,q-1}\sigma^{\text{m}}_{ek},
 \qquad
-\frac{\partial S}{\partial\mathbf u_e} = \sum_k \psi_{ek}\,\kappa_e\,\omega_{ek}^{\,q}\ \frac{\mathbf B_k^{\mathsf T}\mathbf D_0\mathbf M\boldsymbol\sigma_{ek}}{\sigma^{\text{m}}_{ek}} .
+\frac{\partial S}{\partial\mathbf u_e} = \sum_k \psi_{ek}\,\kappa_e\,\omega_{ek}^{\,q}\ \mathbf B_k^{\mathsf T}\mathbf D_0\,
+\frac{\partial\sigma^{\text{m}}}{\partial\boldsymbol\sigma}\Big|_{\boldsymbol\sigma_{ek}} .
 \tag{8.4}
 $$
 
-The stiffness partials then follow from the adjoint (7.4). (8.4) holds for
-either measure, because $\partial\sigma^{\text{m}}/\partial\boldsymbol\sigma
-= \mathbf M\boldsymbol\sigma/\sigma^{\text{m}}$ for any symmetric
-$\mathbf M$; it is exact, apart from $c$ (§8.3).
+The stiffness partials then follow from the adjoint (7.4). The measure's
+gradient comes from differentiating
+$(\sigma^{\text{m}})^2 - (\mathbf m^{\mathsf T}\boldsymbol\sigma)\,\sigma^{\text{m}} - \boldsymbol\sigma^{\mathsf T}\mathbf M\boldsymbol\sigma = 0$,
+of which (8.1) is the non-negative root:
+
+$$
+\frac{\partial\sigma^{\text{m}}}{\partial\boldsymbol\sigma}
+= \frac{\sigma^{\text{m}}\,\mathbf m + 2\mathbf M\boldsymbol\sigma}{2\sigma^{\text{m}} - \mathbf m^{\mathsf T}\boldsymbol\sigma},
+\qquad
+\frac{\partial\sigma^{\text{m}}}{\partial\boldsymbol\sigma}\Big|_{\mathbf m = \mathbf 0}
+= \frac{\mathbf M\boldsymbol\sigma}{\sigma^{\text{m}}} .
+\tag{8.4a}
+$$
+
+The denominator is the square root in (8.1), positive wherever the stress
+is not zero. The code evaluates the right-hand form when
+$\mathbf m = \mathbf 0$, so von Mises and the symmetric index are computed
+exactly as before (`StressMeasure.gradient`). (8.4) is exact for every
+measure, apart from $c$ (§8.3).
 
 ### 8.5 Singularities and what $\delta_{\text{bc}}$ means
 
@@ -1347,23 +1405,43 @@ column is the failure index against $\sigma_{xx}/X_x$.
 | Build x, cut | $h=2.5$ | −6.7% | −5.9% | −6.4% |
 | | $h=1.25$ | −1.7% | −1.9% | −1.6% |
 
+Tension–compression asymmetry: the same beams with compressive strengths
+$X^{\text{c}} = 55, 35, 30$ MPa against tensile $X = 40, 25, 15$ MPa. Between
+the loads the top fibre is in compression and the bottom in tension, both
+at $\sigma$, so `MaxFailureIndex` within each half should read
+$\sigma/X_x^{\text{c}}$ and $\sigma/X_x$ ($h = 1.25$):
+
+| Case | Compression side | Tension side |
+|---|---|---|
+| Raster x, aligned | −2.8% | +2.3% |
+| Raster x, cut | −1.6% | −0.7% |
+| Build x, aligned | −2.4% | +2.2% |
+| Build x, cut | −2.0% | −1.0% |
+
 Other tests cover:
 
 - **Orthotropic constitutive law, exactly:** for all six axis permutations,
   a uniform stress state on a $2^3$-element patch returns strains
   $\sigma/E_k$, $-\nu_{kl}\sigma/E_k$ and $\tau/G_{kl}$ to round-off, and
-  $\sigma^{\text{fi}}$ returns $\sigma/X_k$ and $\tau/X_{kl}$. Isotropic
-  constants reproduce `Material` exactly, and `MaxFailureIndex` of an
-  isotropic material equals `MaxVonMises`$/\sigma_y$ in value, peak and
-  gradient.
+  $\sigma^{\text{fi}}$ returns $\sigma/X_k$, $|\sigma|/X_k^{\text{c}}$ and
+  $\tau/X_{kl}$. Isotropic constants reproduce `Material` exactly, and
+  `MaxFailureIndex` of an isotropic material equals `MaxVonMises`$/\sigma_y$
+  in value, peak and gradient.
+- **Tsai–Wu:** (8.1) is the inverse of the load factor that brings
+  $\mathbf w^{\mathsf T}\boldsymbol\sigma + \boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma$
+  to 1, for random stress states; (8.4a) matches finite differences; equal
+  compressive and tensile strengths give the symmetric index exactly.
+  Adding the linear term left every isotropic and symmetric result
+  bit-identical (bracket, NumPy and JAX, shape and density).
 
 - **Volume:** within 0.6% at coarse and 0.1% at fine resolution for
   interior faces; −2.5% to 0 for a face on the domain boundary.
 - **Gradients:** every response's $\mathrm dR/\mathrm d\boldsymbol\theta$
   (model A) and the design gradient $\mathrm dR/\mathrm d\boldsymbol\rho$
   through filter and projection (model B, several $\beta$) match central
-  finite differences, for isotropic and orthotropic materials. The JAX
-  backend matches the NumPy values and gradients for both.
+  finite differences, for isotropic and orthotropic materials, symmetric
+  and Tsai–Wu. The JAX backend matches the NumPy values and gradients for
+  all of them.
 - **Optimizers:** GCMMA reaches the same optimum as MMA on Svanberg's
   test problem, and its weights $\varrho_i$ grow until a curved objective
   is approximated conservatively (§10.4). OC lowers compliance while keeping
@@ -1374,10 +1452,10 @@ Other tests cover:
   rows summing to 1, the projection derivative, and regional boxes
   partitioning the elements.
 - **Symmetry:** refusal of asymmetric models, mirror-weighted means; for
-  an orthotropic material in two orientations, the half model matches the
-  full one.
-- **Generation with `MaxFailureIndex`** on an orthotropic part: the
-  returned shape passes its own check.
+  an orthotropic material in two orientations, symmetric and Tsai–Wu, the
+  half model matches the full one.
+- **Generation with `MaxFailureIndex`** on an orthotropic part with
+  tension–compression asymmetry: the returned shape passes its own check.
 - **Anchoring rule:** scrambling void-held nodes leaves $\sigma^\star$
   unchanged.
 - **Plain element:** against Timoshenko beam theory.
@@ -1402,9 +1480,12 @@ Other tests cover:
    fatigue. Anisotropy is limited to orthotropy along the grid axes (§3.1),
    with homogenized constants: no perimeters, infill pattern or local
    bond quality.
-8. **The failure index is symmetric in tension and compression** (§8.1).
-   For a print, give the tensile strengths; compression is then read
-   conservatively.
+8. **The failure index knows material strength, not stability** (§8.1).
+   A compressive strength $X_k^{\text{c}}$ above $X_k$ lets compressed
+   members carry more, but a thin compressed strut or wall can buckle well
+   below it, and jig has no buckling response. Without
+   `compressive_strength` the index is symmetric, which reads compression
+   conservatively for a print.
 9. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
 10. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
@@ -1442,12 +1523,11 @@ Other tests cover:
   which (12.2) converges, and the size of its fixed-point gap from the true
   optimum of (2.3).
 - **P7. Printed materials beyond step one.** (a) Tension–compression
-  asymmetry: the full Tsai–Wu criterion adds terms linear in
-  $\boldsymbol\sigma$, so it is not homogeneous; constrain the strength
-  ratio (the load factor that brings it to 1) to keep §8.2–§8.3 valid.
+  asymmetry: done. The full Tsai–Wu criterion is constrained through its
+  inverse strength ratio (8.1), which is homogeneous.
   (b) Orientation off the grid axes, and build orientation as a design
-  variable: $\boldsymbol\Pi$ becomes a rotation of $\hat{\mathbf D}$ and
-  $\mathbf Y$, which couples normal stress and shear, so §3.5's mirror
+  variable: $\boldsymbol\Pi$ becomes a rotation of $\hat{\mathbf D}$,
+  $\mathbf Y$ and $\mathbf w$, which couples normal stress and shear, so §3.5's mirror
   plane must be refused unless the rotation keeps it. (c) Overhang and
   minimum-feature constraints tied to the build direction.
 
@@ -1460,10 +1540,10 @@ Other tests cover:
 | $h,\ N_e$ | `grid.h`, `grid.n_elements` | `physics/fem.py` `VoxelGrid` |
 | $E_0,\ \hat{\mathbf D}$ | `ElasticMaterial.elasticity()`; `Discretization.E0`, `.D_hat` | `materials.py`, `physics/discretize.py` |
 | (3.2) $\hat{\mathbf D}$, $\mathbf V$ | `elasticity_matrix(1, nu)`, `VON_MISES_FORM` | `physics/fem.py` |
-| $E_k,\ \nu_{kl},\ G_{kl},\ X_k,\ X_{kl}$ | `OrthotropicMaterial.E`, `.nu`, `.G`, `.strength`, `.shear_strength` | `materials.py` |
+| $E_k,\ \nu_{kl},\ G_{kl},\ X_k,\ X_k^{\text{c}},\ X_{kl}$ | `OrthotropicMaterial.E`, `.nu`, `.G`, `.strength`, `.compressive_strength`, `.shear_strength` | `materials.py` |
 | $\mathbf C,\ \boldsymbol\Pi$ | `OrthotropicMaterial._compliance`, `._to_grid` (`axes`) | `materials.py` |
-| $\mathbf Y$ | `ElasticMaterial.strength_form()` | `materials.py` |
-| $\mathbf M$ | `StressResponse.form(material)`, `Analysis.stress_forms[label]` | `responses.py`, `backends/base.py` |
+| $(\mathbf Y,\ \mathbf w)$ (8.1a–b) | `ElasticMaterial.strength_measure()` | `materials.py` |
+| $(\mathbf M,\ \mathbf m)$, (8.1), (8.4a) | `StressMeasure.M`, `.m`, `.value`, `.gradient`; `StressResponse.measure(material)`, `Analysis.stress_measures[label]` | `physics/fem.py`, `responses.py`, `backends/base.py` |
 | $\mathbf B(\boldsymbol\xi)$ | `strain_matrix(xi, h)` | `physics/fem.py` |
 | $\hat{\mathbf K}^0$ | `ke`, `K_el` | `hex8_stiffness`, `Discretization` |
 | $\hat{\mathbf K}_k,\ \boldsymbol\xi_k$ | `K_sub`, `xi_sub` | `subcell_stiffness` |

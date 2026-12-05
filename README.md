@@ -79,7 +79,7 @@ uv run examples/bracket/bracket.py --quick --backend jax         # same study, J
 uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 3 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 8 min
-uv run pytest                                                    # 159 tests (one opens a window: skipped by default), about 80 s with PARDISO
+uv run pytest                                                    # 181 tests (one opens a window: skipped by default), about 80 s with PARDISO
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -363,8 +363,9 @@ A study's `material` is any `ElasticMaterial`:
 
 * **`Material`**: isotropic (`E`, `nu`, `density`, `yield_strength`). The
   metal cards in `jig.materials` are of this kind.
-* **`OrthotropicMaterial`**: nine elastic constants and six strengths in
-  material axes 1, 2, 3, which lie along grid axes. For a planar FFF print,
+* **`OrthotropicMaterial`**: nine elastic constants and six strengths (plus,
+  optionally, three compressive strengths) in material axes 1, 2, 3, which
+  lie along grid axes. For a planar FFF print,
   1 is the raster direction, 2 is across the rasters and 3 is the build
   direction. `material.oriented(raster="x", build="z")` places them.
   `jig.materials.PLA_FFF_UNIDIRECTIONAL` is a **provisional** PLA card,
@@ -379,29 +380,40 @@ Stress can be constrained two ways, and both work with either material:
   isotropic material the limit is the yield strength over a safety factor.
 * `MaxFailureIndex() <= 1 / safety_factor` constrains stress as a
   fraction of the material's strength in each direction: σ/X_k under
-  uniaxial stress along axis k, τ/X_kl under shear. For an isotropic
-  material it equals von Mises over `yield_strength`. For an orthotropic
-  one it is the measure to use, because a print fails across its layers at
-  a much lower stress than along them. This is the quadratic Tsai–Wu
-  criterion with the Tsai–Hahn interaction term ([theory §8.1](docs/theory.md)).
+  uniaxial tension along axis k, |σ|/Xc_k under compression, τ/X_kl under
+  shear. For an isotropic material it equals von Mises over
+  `yield_strength`. For an orthotropic one it is the measure to use,
+  because a print fails across its layers at a much lower stress than
+  along them. It is the Tsai–Wu criterion with the Tsai–Hahn interaction
+  term, reported as an inverse strength ratio: 0.5 means the load can
+  double before Tsai–Wu predicts failure ([theory §8.1](docs/theory.md)).
   Hill's criterion was rejected: it cannot represent layers weaker than
   half the in-plane strength.
 
 ```python
 PRINT = jig.OrthotropicMaterial(
     "my print", E=(E1, E2, E3), nu=(nu12, nu13, nu23), G=(G12, G13, G23),
-    density=1240.0, strength=(X1, X2, X3), shear_strength=(X12, X13, X23))
+    density=1240.0, strength=(X1, X2, X3), shear_strength=(X12, X13, X23),
+    compressive_strength=(Xc1, Xc2, Xc3))   # optional
 part = jig.Part(..., material=PRINT.oriented(raster="x", build="z"),
                 constraints=[jig.MaxFailureIndex(ignore_near_bcs=voxel) <= 1 / 1.5])
 ```
 
-Strengths are shared by tension and compression, so give the lower
-(usually tension, for a print). The four-point bending beam above, in an
+`strength` is the tensile strength. `compressive_strength`, as magnitudes,
+lets the index tell tension from compression; printed polymers are usually
+stronger in compression. Leave it out and tension and compression share
+`strength`, which reads compression conservatively. jig does not model
+buckling, so a thin compressed member can fail below `compressive_strength`.
+
+The four-point bending beam above, in an
 orthotropic material with every constant distinct, is as accurate as the
 isotropic one. With the rasters along the beam and the surfaces cutting
 voxels, the errors are −1.1% (deflection), −0.9% (surface stress) and −1.3%
-(failure index) at 1.25 mm, and −4.5%, −4.0% and −4.0% at 2.5 mm. Both
-orientations tested are in [theory §13.1](docs/theory.md).
+(failure index) at 1.25 mm, and −4.5%, −4.0% and −4.0% at 2.5 mm. Given
+compressive strengths above the tensile ones, the index reads σ/Xc_x on
+the compressed side of the beam and σ/X_x on the stretched side, within
+2.8% at 1.25 mm. Both orientations tested are in
+[theory §13.1](docs/theory.md).
 
 ### Symmetry
 

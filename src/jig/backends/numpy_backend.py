@@ -31,7 +31,7 @@ from .. import ad
 from ..expr import EvalContext
 from ..ops import NUMPY_OPS
 from ..physics.discretize import Discretization
-from ..physics.fem import _V, LinearElastic
+from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
                          StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
@@ -131,10 +131,10 @@ class NumpyAnalysis(Analysis):
         fem.u = fem.solve_rhs(fem.F)
         sig = np.einsum("ei,sai->esa", fem.u[fem.edof], model.DB)         # (Ne, S, 6)
         self.sig = sig
-        self.vm = self._measure(_V)
+        self.vm = VON_MISES.value(sig)
         # Each stress response's measure at the samples, (Ne, S).
-        self.measures = {label: self.vm if H is _V else self._measure(H)
-                         for label, H in self.stress_forms.items()}
+        self.measures = {label: self.vm if m is VON_MISES else m.value(sig)
+                         for label, m in self.stress_measures.items()}
         out = {}
         for r in self.study.responses():
             out[r.label] = self.backend._impls[type(r)](self, r)
@@ -146,17 +146,14 @@ class NumpyAnalysis(Analysis):
             vm_field = self.vm[:, 0]
         return out, vm_field
 
-    def _measure(self, H):
-        return np.sqrt(np.maximum(np.einsum("esa,ab,esb->es", self.sig, H, self.sig), 1e-30))
-
     def _surface_peaks(self, out, values, vm_field):
         """For an explicit shape, report the surface-recovered peak."""
         d, fem = self.discretization, self.fem
         for r in self.study.responses():
             if isinstance(r, StressResponse):
-                H = self.stress_forms[r.label]
-                field = (vm_field if np.array_equal(H, _V) else
-                         d.surface_stress(self.study.geometry, values, fem.u, self.model.vol, H))
+                m = self.stress_measures[r.label]
+                field = (vm_field if m is VON_MISES else
+                         d.surface_stress(self.study.geometry, values, fem.u, self.model.vol, m))
                 v, g, _ = out[r.label]
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
                 out[r.label] = (v, g, float(np.max(keep * field)))
@@ -242,8 +239,9 @@ def _displacement(an, r):
 @NumpyBackend.implements(MaxVonMises)
 @NumpyBackend.implements(MaxFailureIndex)
 def _max_stress(an, r):
-    """P-norm of relaxed samples of the response's measure sqrt(s^T H s)."""
+    """P-norm of relaxed samples of the response's stress measure."""
     fem, m, P, q = an.fem, an.model, r.P, r.relax
+    measure = an.stress_measures[r.label]
     keep = an.discretization.stress_mask(r.ignore_near_bcs, r.within)[:, None]
     scale = an.stress_scales[r.label]
     vm, ws = an.measures[r.label], m.ws
@@ -254,9 +252,13 @@ def _max_stress(an, r):
     S = scale * smax * A ** (1.0 / P)
     w = scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)         # dS/ds (0 where ignored)
     dws = w * keep * q * ws ** (q - 1.0) * vm
-    coef = w * keep * ws ** q / vm                                 # dS/dvm / vm
-    sigV = an.sig @ an.stress_forms[r.label]                       # (Ne, S, 6): d(vm^2)/2 d sig
-    dSdue = np.einsum("es,esa,sai->ei", coef, sigV, m.DB, optimize=True)
+    if measure.m is None:   # sqrt(s^T M s): d/ds = M s / value
+        coef = w * keep * ws ** q / vm                             # dS/dvm / vm
+        dvm = an.sig @ measure.M                                   # (Ne, S, 6)
+    else:                   # with a linear term (Tsai-Wu): theory (8.4a)
+        coef = w * keep * ws ** q                                  # dS/dvm
+        dvm = measure.gradient(an.sig)
+    dSdue = np.einsum("es,esa,sai->ei", coef, dvm, m.DB, optimize=True)
     dSdu = np.bincount(fem.edof.ravel(), dSdue.ravel(), minlength=fem.ndof)
     lam = fem.adjoint(dSdu)
     return S, {"ws": dws, "scale": -fem.contract(lam, fem.u)}, smax

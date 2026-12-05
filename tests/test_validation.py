@@ -7,6 +7,8 @@ cutting through voxels ("cut"), which is the usual case for a real part.
 The tolerances are the accuracy the README quotes; keep them in step.
 """
 
+import dataclasses
+
 import numpy as np
 import pytest
 
@@ -82,6 +84,11 @@ ORTHO = jig.OrthotropicMaterial(
     strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0))
 
 
+def _uniaxial_index(material, sigma_xx):
+    """The failure index of uniaxial stress along grid x."""
+    return float(material.strength_measure().value(np.array([sigma_xx, 0, 0, 0, 0, 0.0])))
+
+
 @pytest.mark.parametrize("raster,build", [("x", "z"), ("y", "x")], ids=["raster-x", "build-x"])
 @pytest.mark.parametrize("offset", [0.0, 0.45], ids=["aligned", "cut"])
 def test_four_point_bending_of_an_orthotropic_beam(offset, raster, build):
@@ -91,13 +98,41 @@ def test_four_point_bending_of_an_orthotropic_beam(offset, raster, build):
     material = ORTHO.oriented(raster, build)
     study, sigma, w = four_point(1.25, offset, material)
     ev = study.evaluate(gradients=False)
-    index = sigma * np.sqrt(material.strength_form()[0, 0])
+    index = _uniaxial_index(material, sigma)
     dw = ev.responses["mid_deflection"] / w - 1
     ds = ev.peaks["zone_stress"] / sigma - 1
     di = ev.peaks["zone_index"] / index - 1
     assert abs(dw) < 0.05, f"deflection off by {dw:+.1%}"
     assert abs(ds) < 0.05, f"surface stress off by {ds:+.1%}"
     assert abs(di) < 0.05, f"failure index off by {di:+.1%}"
+
+
+# Weaker in tension than in compression along every axis, as printed polymers are.
+ORTHO_TW = jig.OrthotropicMaterial(
+    "test Tsai-Wu", E=ORTHO.E, nu=ORTHO.nu, G=ORTHO.G, density=ORTHO.density,
+    strength=ORTHO.strength, shear_strength=ORTHO.shear_strength,
+    compressive_strength=(55.0, 35.0, 30.0))
+
+
+@pytest.mark.parametrize("raster,build", [("x", "z"), ("y", "x")], ids=["raster-x", "build-x"])
+@pytest.mark.parametrize("offset", [0.0, 0.45], ids=["aligned", "cut"])
+def test_tsai_wu_reads_tension_and_compression_sides_of_a_beam(offset, raster, build):
+    """Between the loads the top fibre is in compression and the bottom in
+    tension, both at sigma: the Tsai-Wu index there is sigma / Xc_x on top
+    and sigma / Xt_x below, within the same 5%."""
+    material = ORTHO_TW.oriented(raster, build)
+    study, sigma, _ = four_point(1.25, offset, material)
+    mid = offset + D / 2
+    half = lambda z0, z1: G.box_between((L / 3 + 1.5 * D, -1, z0), (2 * L / 3 - 1.5 * D, 99, z1))
+    study = dataclasses.replace(study, monitor=[
+        jig.MaxFailureIndex(within=half(mid, 99), name="top"),
+        jig.MaxFailureIndex(within=half(-1, mid), name="bottom")])
+    peaks = study.evaluate(gradients=False).peaks
+    top, bottom = _uniaxial_index(material, -sigma), _uniaxial_index(material, sigma)
+    assert top < bottom   # the reference itself tells the two sides apart
+    dt, db = peaks["top"] / top - 1, peaks["bottom"] / bottom - 1
+    assert abs(dt) < 0.05, f"compression side off by {dt:+.1%}"
+    assert abs(db) < 0.05, f"tension side off by {db:+.1%}"
 
 
 def test_four_point_bending_converges_on_cut_cells():

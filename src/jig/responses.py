@@ -13,11 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
-import numpy as np
-
 from .expr import Node
 from .geometry import Shape
-from .physics.fem import VON_MISES_FORM
+from .physics.fem import VON_MISES, StressMeasure
 
 
 # ---------------------------------------------------------------------------
@@ -117,8 +115,7 @@ class Displacement(Response):
 class StressResponse(Response):
     """Smooth estimate of the peak of a stress measure: the base of
     ``MaxVonMises`` and ``MaxFailureIndex``, which differ only in the
-    measure.  Each measure is a quadratic form, ``sqrt(sigma^T H sigma)``
-    with ``H`` from ``form`` (theory manual §8.1).
+    measure, a ``StressMeasure`` from ``measure`` (theory manual §8.1).
 
     The value is a P-norm of relaxed samples ``w**relax * measure``, where
     ``w`` says how much a sample point is inside the material (so void carries
@@ -151,8 +148,8 @@ class StressResponse(Response):
     ignore_near_bcs: float = 0.0
     within: Shape | None = None   # only count elements whose centre is inside this shape
 
-    def form(self, material) -> np.ndarray:
-        """The 6x6 matrix ``H`` of the measure, in grid axes."""
+    def measure(self, material) -> StressMeasure:
+        """The stress measure for ``material``, in grid axes."""
         raise NotImplementedError
 
 
@@ -168,27 +165,28 @@ class MaxVonMises(StressResponse):
 
     _legacy_fields = ("scale",)   # stored on the response before 0.2; ignored on load
 
-    def form(self, material):
-        return VON_MISES_FORM
+    def measure(self, material):
+        return VON_MISES
 
 
 @dataclass(eq=False)
 class MaxFailureIndex(StressResponse):
-    """Peak failure index of the material (dimensionless): stress as a
-    fraction of the strength the material has in that direction, so 1.0 is
-    at strength and ``<= 1 / safety_factor`` is the usual constraint.
+    """Peak failure index of the material (dimensionless): 1.0 at failure,
+    and the factor by which the stress state could be scaled before it
+    fails, so ``<= 1 / safety_factor`` is a safety factor on the load.
 
     For an isotropic ``Material`` it is von Mises stress over
-    ``yield_strength``.  For an ``OrthotropicMaterial`` it is the
-    strength-scaled von Mises measure of theory manual §8.1, which reads
-    sigma / X_i under uniaxial stress along material axis i and tau / S_ij
-    under shear.  See ``StressResponse`` for the options."""
+    ``yield_strength``.  For an ``OrthotropicMaterial`` it is the Tsai-Wu
+    criterion as an inverse strength ratio (theory manual §8.1), which reads
+    sigma / Xk under uniaxial tension along material axis k, |sigma| / Xck
+    under compression and tau / Xkl under shear.  See ``StressResponse`` for
+    the options."""
 
     unit: ClassVar[str] = ""
     name: str = "max_failure_index"
 
-    def form(self, material):
-        return material.strength_form()
+    def measure(self, material):
+        return material.strength_measure()
 
 
 # ---------------------------------------------------------------------------

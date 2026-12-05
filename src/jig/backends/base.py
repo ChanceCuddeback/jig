@@ -81,10 +81,11 @@ class Analysis(ABC):
     """A Study discretized for one backend.  Create with ``backend.prepare``.
 
     ``stress_scales`` maps each ``StressResponse`` label to the factor that
-    makes its smooth aggregate match the true peak.  ``stress_forms`` maps
-    each to the quadratic form of its measure for the study's material.  It is solver state:
+    makes its smooth aggregate match the true peak.  It is solver state:
     optimizers recalibrate it (``optimize.calibrate_stress``) and backends
-    read it on every run.  The Study itself is never modified."""
+    read it on every run.  The Study itself is never modified.
+    ``stress_measures`` maps each label to its ``StressMeasure`` for the
+    study's material (fixed for the analysis)."""
 
     backend: "AnalysisBackend"
     study: "Study"
@@ -108,7 +109,7 @@ class Analysis(ABC):
         from ..responses import StressResponse
         stress = [r for r in self.study.responses() if isinstance(r, StressResponse)]
         self.stress_scales = {r.label: 1.0 for r in stress}
-        self.stress_forms = {r.label: self.discretization.stress_form(r) for r in stress}
+        self.stress_measures = {r.label: self.discretization.stress_measure(r) for r in stress}
 
     def _values(self, values: dict | None) -> dict:
         vals = self.study.initial_values()

@@ -5,9 +5,8 @@ physics reads:
 
 * ``elasticity()``: the reference modulus ``E0`` (MPa) and the unit
   elasticity matrix ``D_hat`` in grid axes, so that ``D = E0 * D_hat``;
-* ``strength_form()``: the 6x6 matrix ``H`` of the failure index
-  ``sqrt(sigma^T H sigma)``, which is 1 when the material reaches its strength
-  (theory manual §8.1);
+* ``strength_measure()``: the failure index, a ``StressMeasure`` that is 1
+  when the material reaches its strength (theory manual §8.1);
 * ``density``.
 
 Two models are provided: ``Material`` (isotropic) and ``OrthotropicMaterial``
@@ -22,7 +21,7 @@ from typing import ClassVar
 import numpy as np
 
 from .expr import Node
-from .physics.fem import VON_MISES_FORM, elasticity_matrix
+from .physics.fem import VON_MISES_FORM, StressMeasure, elasticity_matrix
 
 AXES = "xyz"
 
@@ -38,8 +37,10 @@ class ElasticMaterial(Node):
         """``(E0, D_hat)``: reference modulus (MPa) and unit elasticity in grid axes."""
         raise NotImplementedError
 
-    def strength_form(self) -> np.ndarray:
-        """``H`` (6x6, MPa^-2, grid axes): the failure index is ``sqrt(s^T H s)``."""
+    def strength_measure(self) -> StressMeasure:
+        """The failure index in grid axes: quadratic form ``Y`` (MPa^-2) and,
+        for different strengths in tension and compression, linear term
+        ``w`` (MPa^-1)."""
         raise NotImplementedError
 
 
@@ -57,8 +58,8 @@ class Material(ElasticMaterial):
     def elasticity(self):
         return self.E, elasticity_matrix(1.0, self.nu)
 
-    def strength_form(self):
-        return VON_MISES_FORM / self.yield_strength ** 2
+    def strength_measure(self):
+        return StressMeasure(VON_MISES_FORM / self.yield_strength ** 2)
 
 
 @dataclass(eq=False)
@@ -72,11 +73,17 @@ class OrthotropicMaterial(ElasticMaterial):
     Constants are in material axes.  ``nu = (nu12, nu13, nu23)`` with
     ``nu_ij`` the contraction along j under uniaxial stress along i
     (eps_j = -nu_ij * sigma_i / E_i); ``G = (G12, G13, G23)``.
-    ``strength = (X1, X2, X3)`` are uniaxial strengths and
-    ``shear_strength = (X12, X13, X23)`` shear strengths, MPa.  Tension and
-    compression share one value: give the lower (theory manual §8.1).
-    The failure index (``MaxFailureIndex``) reads sigma / Xk under uniaxial
-    stress along axis k and tau / Xkl under shear in plane kl.
+    ``strength = (X1, X2, X3)`` are uniaxial tensile strengths,
+    ``compressive_strength`` the compressive ones (positive numbers), and
+    ``shear_strength = (X12, X13, X23)`` shear strengths, MPa.  Without
+    ``compressive_strength`` compression has the tensile strengths.
+
+    The failure index (``MaxFailureIndex``) is the Tsai-Wu criterion as an
+    inverse strength ratio (theory manual §8.1): 1 at failure, and the
+    factor the stress state could be scaled by to fail, so
+    ``<= 1 / safety_factor`` is a safety factor on the load.  It reads
+    sigma / Xk under uniaxial tension along axis k, |sigma| / Xck under
+    compression and tau / Xkl under shear in plane kl.
 
     For a planar FFF print the convention is: 1 = raster (filament)
     direction, 2 = across the rasters in the layer, 3 = build direction.
@@ -87,22 +94,28 @@ class OrthotropicMaterial(ElasticMaterial):
     nu: tuple              # (nu12, nu13, nu23)
     G: tuple               # (G12, G13, G23), MPa
     density: float         # kg/m^3
-    strength: tuple        # (X1, X2, X3), MPa
+    strength: tuple        # (X1, X2, X3), MPa, tensile
     shear_strength: tuple  # (X12, X13, X23), MPa
     axes: str = "xyz"
+    compressive_strength: tuple | None = None   # (Xc1, Xc2, Xc3), MPa; None: as in tension
 
-    _tuple_fields: ClassVar[tuple] = ("E", "nu", "G", "strength", "shear_strength")
+    _tuple_fields: ClassVar[tuple] = ("E", "nu", "G", "strength", "shear_strength",
+                                      "compressive_strength")
 
     def __post_init__(self):
         for f in self._tuple_fields:
+            if getattr(self, f) is None:
+                continue
             v = tuple(float(x) for x in getattr(self, f))
             if len(v) != 3:
                 raise ValueError(f"{self.name}: {f} needs three values, got {len(v)}")
             setattr(self, f, v)
         if sorted(self.axes) != list(AXES):
             raise ValueError(f"{self.name}: axes must be a permutation of 'xyz', not {self.axes!r}")
-        if min(self.E + self.G + self.strength + self.shear_strength) <= 0:
-            raise ValueError(f"{self.name}: moduli and strengths must be positive")
+        if min(self.E + self.G + self.strength + self.shear_strength
+               + (self.compressive_strength or ())) <= 0:
+            raise ValueError(f"{self.name}: moduli and strengths must be positive "
+                             "(compressive strengths too: give their magnitude)")
         if np.linalg.eigvalsh(self._compliance()).min() <= 0:
             raise ValueError(f"{self.name}: these constants give no stable material (the "
                              "compliance matrix is not positive definite); check the Poisson's "
@@ -126,29 +139,40 @@ class OrthotropicMaterial(ElasticMaterial):
         C[1, 2] = C[2, 1] = -n23 / E2
         return C
 
-    def _to_grid(self, M: np.ndarray) -> np.ndarray:
-        """Re-index a Voigt 6x6 matrix from material axes to grid axes.  The
-        axes are a permutation of the grid's, so this is exact and only moves
-        entries (engineering shear keeps its sign)."""
+    def _voigt_order(self) -> list[int]:
+        """Grid Voigt index of each material Voigt index [11, 22, 33, 23, 13, 12]."""
         g = [AXES.index(a) for a in self.axes]        # grid index of material axis k
         shear = {frozenset((1, 2)): 3, frozenset((0, 2)): 4, frozenset((0, 1)): 5}
-        p = g + [shear[frozenset((g[1], g[2]))], shear[frozenset((g[0], g[2]))],
-                 shear[frozenset((g[0], g[1]))]]
-        out = np.zeros((6, 6))
-        out[np.ix_(p, p)] = M
+        return g + [shear[frozenset((g[1], g[2]))], shear[frozenset((g[0], g[2]))],
+                    shear[frozenset((g[0], g[1]))]]
+
+    def _to_grid(self, M: np.ndarray) -> np.ndarray:
+        """Re-index a Voigt 6x6 matrix or 6-vector from material axes to grid
+        axes.  The axes are a permutation of the grid's, so this is exact and
+        only moves entries (engineering shear keeps its sign)."""
+        p = self._voigt_order()
+        out = np.zeros_like(M, dtype=float)
+        out[np.ix_(p, p) if M.ndim == 2 else p] = M
         return out
 
     def elasticity(self):
         E0 = max(self.E)
         return E0, self._to_grid(np.linalg.inv(E0 * self._compliance()))
 
-    def strength_form(self):
-        """Y = T V T in grid axes (theory manual (8.1a))."""
-        X1, X2, X3 = self.strength
+    def strength_measure(self):
+        """Tsai-Wu with the Tsai-Hahn interaction, in grid axes (theory
+        manual (8.1a), (8.1b)): Y = T V T with T_k = 1 / sqrt(Xk Xck) and
+        the shear terms 1 / (sqrt(3) Xkl); w_k = 1 / Xk - 1 / Xck.  Equal
+        strengths in tension and compression give w = 0, and no linear term."""
+        Xt = np.array(self.strength)
+        Xc = Xt if self.compressive_strength is None else np.array(self.compressive_strength)
+        Xq = Xt if self.compressive_strength is None else np.sqrt(Xt * Xc)
         X12, X13, X23 = self.shear_strength
         r3 = np.sqrt(3.0)
-        T = np.diag([1 / X1, 1 / X2, 1 / X3, 1 / (r3 * X23), 1 / (r3 * X13), 1 / (r3 * X12)])
-        return self._to_grid(T @ VON_MISES_FORM @ T)
+        T = np.diag([*(1 / Xq), 1 / (r3 * X23), 1 / (r3 * X13), 1 / (r3 * X12)])
+        w = np.concatenate([1 / Xt - 1 / Xc, np.zeros(3)])
+        return StressMeasure(self._to_grid(T @ VON_MISES_FORM @ T),
+                             self._to_grid(w) if np.any(w) else None)
 
 
 # Typical room-temperature values; check your supplier's data before relying on them.

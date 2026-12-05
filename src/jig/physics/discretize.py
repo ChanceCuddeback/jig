@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .fem import _V, VoxelGrid, hex8_stiffness, stress_at, subcell_stiffness
+from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, stress_at, subcell_stiffness
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..responses import Region
@@ -208,19 +208,18 @@ class Discretization:
         a = self.symmetry_axis
         return np.abs(self.nodes[:, a] - self.grid.origin[a]) < 1e-9
 
-    def stress_form(self, response) -> np.ndarray:
-        """The 6x6 quadratic form of a ``StressResponse``'s measure for this
-        study's material."""
-        return response.form(self.material)
+    def stress_measure(self, response) -> StressMeasure:
+        """A ``StressResponse``'s measure for this study's material."""
+        return response.measure(self.material)
 
     def surface_von_mises(self, shape, values: dict, u: np.ndarray, fill: np.ndarray) -> np.ndarray:
         """``surface_stress`` of von Mises stress."""
-        return self.surface_stress(shape, values, u, fill, _V)
+        return self.surface_stress(shape, values, u, fill, VON_MISES)
 
     def surface_stress(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
-                       form: np.ndarray) -> np.ndarray:
-        """Peak of the stress measure ``sqrt(s^T form s)`` in each element (Ne,)
-        for an explicit shape.
+                       measure: StressMeasure) -> np.ndarray:
+        """Peak of a stress ``measure`` in each element (Ne,) for an explicit
+        shape.
 
         Stress is sampled at the sub-cell centres inside the material.  Samples
         within one sub-cell of the surface are first moved onto the surface
@@ -255,7 +254,7 @@ class Discretization:
             el = idx // Q
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
             sig[idx] = stress_at(ue[el], xi, h, self.D0)
-        vm = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", sig, form, sig), 0.0))
+        vm = measure.value(sig, floor=0.0)
         vm *= (phi <= 0) | near
         return vm.reshape(-1, Q).max(axis=1) * readable
 

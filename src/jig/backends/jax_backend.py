@@ -33,7 +33,7 @@ import numpy as np
 from ..expr import EvalContext
 from ..ops import Ops
 from ..physics.discretize import Discretization
-from ..physics.fem import _V, LinearElastic
+from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
                          StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
@@ -253,11 +253,9 @@ class JaxAnalysis(Analysis):
         u = self._solves[kind](scale)
         DB = self.models[kind][1]
         sig = jnp.einsum("ei,sai->esa", u[self.edof], DB)                # (Ne, S, 6)
-        def measure(H):
-            return jnp.sqrt(jnp.maximum(jnp.einsum("esa,ab,esb->es", sig, jnp.asarray(H), sig),
-                                        1e-30))
-        vm = measure(_V)
-        measures = {label: vm if H is _V else measure(H) for label, H in self.stress_forms.items()}
+        vm = VON_MISES.value(sig, xp=jnp)
+        measures = {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
+                    for label, m in self.stress_measures.items()}
         state = {"rho": vol, "vol": vol, "ws": ws, "u": u, "vm": vm, "measures": measures,
                  "analysis": self}
         vals, peaks = [], []
@@ -301,9 +299,9 @@ class JaxAnalysis(Analysis):
         peaks = np.asarray(peaks).copy()
         for i, r in enumerate(self.responses):
             if isinstance(r, StressResponse):
-                H = self.stress_forms[r.label]
-                field = (vm if np.array_equal(H, _V) else
-                         d.surface_stress(self.study.geometry, vals, u, rho_np, H))
+                m = self.stress_measures[r.label]
+                field = (vm if m is VON_MISES else
+                         d.surface_stress(self.study.geometry, vals, u, rho_np, m))
                 peaks[i] = np.max(d.stress_mask(r.ignore_near_bcs, r.within) * field)
         return self._evaluation(vals, design, out, peaks, rho, vm, J, "params")
 

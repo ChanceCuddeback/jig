@@ -125,6 +125,45 @@ VON_MISES_FORM = _V = np.array([[1, -.5, -.5, 0, 0, 0], [-.5, 1, -.5, 0, 0, 0], 
                [0, 0, 0, 3, 0, 0], [0, 0, 0, 0, 3, 0], [0, 0, 0, 0, 0, 3]], float)
 
 
+@dataclass(frozen=True, eq=False)
+class StressMeasure:
+    """A stress measure with a quadratic form ``M`` (6x6) and an optional
+    linear term ``m`` (6,), on Voigt stress ``s`` (theory manual (8.1b)):
+
+        value = (m.s + sqrt((m.s)**2 + 4 s^T M s)) / 2
+
+    With ``m`` None this is ``sqrt(s^T M s)`` (von Mises for ``M = V``),
+    computed exactly as that, so results without a linear term do not change
+    by a bit.  With ``m`` it is the inverse strength ratio of the criterion
+    ``m.s + s^T M s = 1`` (Tsai-Wu): the factor the stress can be scaled down
+    by to reach it.  Either way the value is >= 0 and homogeneous of degree
+    one in ``s``.  ``floor`` keeps the square root away from zero."""
+
+    M: np.ndarray
+    m: np.ndarray | None = None
+
+    def value(self, sig, floor: float = 1e-30, xp=np):
+        """Measure of stresses ``sig`` (..., 6); ``xp`` is numpy or jax.numpy."""
+        a = xp.einsum("...a,ab,...b->...", sig, xp.asarray(self.M), sig)
+        if self.m is None:
+            return xp.sqrt(xp.maximum(a, floor))
+        b = sig @ xp.asarray(self.m)
+        return 0.5 * (b + xp.sqrt(xp.maximum(b * b + 4.0 * a, 4.0 * floor)))
+
+    def gradient(self, sig, floor: float = 1e-30) -> np.ndarray:
+        """d value / d sig, (..., 6) (NumPy)."""
+        sM = sig @ self.M
+        a = np.einsum("...a,...a->...", sM, sig)
+        if self.m is None:
+            return sM / np.sqrt(np.maximum(a, floor))[..., None]
+        b = sig @ self.m
+        r = np.sqrt(np.maximum(b * b + 4.0 * a, 4.0 * floor))[..., None]
+        return 0.5 * (self.m + (b[..., None] * self.m + 4.0 * sM) / r)
+
+
+VON_MISES = StressMeasure(VON_MISES_FORM)
+
+
 @dataclass
 class VoxelGrid:
     origin: np.ndarray   # (3,) min corner, mm

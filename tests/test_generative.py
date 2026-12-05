@@ -84,12 +84,16 @@ REGIONAL_INDEX = jig.MaxFailureIndex(ignore_near_bcs=2.5, within=G.box_between((
 PRINTED = jig.OrthotropicMaterial(
     "test print", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.30, 0.40), G=(1200.0, 250.0, 600.0),
     density=1250.0, strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0)).oriented("x", "y")
+# The same print, stronger in compression than in tension: the Tsai-Wu index.
+PRINTED_TW = dataclasses.replace(PRINTED, compressive_strength=(55.0, 35.0, 30.0))
 
 
 @pytest.mark.parametrize("label,material", [("compliance", jig.materials.AL6061_T6),
                                             ("stress_mid", jig.materials.AL6061_T6),
-                                            ("compliance", PRINTED), ("index_mid", PRINTED)],
-                         ids=["compliance", "stress_mid", "compliance-printed", "index_mid-printed"])
+                                            ("compliance", PRINTED), ("index_mid", PRINTED),
+                                            ("index_mid", PRINTED_TW)],
+                         ids=["compliance", "stress_mid", "compliance-printed", "index_mid-printed",
+                              "index_mid-tsai-wu"])
 @pytest.mark.parametrize("beta", [1.0, 4.0])
 def test_design_gradient_matches_finite_differences(beta, label, material):
     part = small_part(material=material, monitor=[REGIONAL_STRESS, REGIONAL_INDEX])
@@ -108,7 +112,8 @@ def test_design_gradient_matches_finite_differences(beta, label, material):
 
 
 @needs_jax
-@pytest.mark.parametrize("material", [jig.materials.AL6061_T6, PRINTED], ids=["isotropic", "printed"])
+@pytest.mark.parametrize("material", [jig.materials.AL6061_T6, PRINTED, PRINTED_TW],
+                         ids=["isotropic", "printed", "tsai-wu"])
 def test_run_density_agrees_across_backends(material):
     study = small_part(material=material, monitor=[jig.MaxVonMises(), REGIONAL_STRESS,
                                                    jig.MaxFailureIndex(), REGIONAL_INDEX,
@@ -273,10 +278,13 @@ def test_stress_constrained_generation_holds_on_the_shape():
 def test_failure_index_constrained_generation_of_a_print_holds_on_the_shape():
     """The same mechanism for an orthotropic print and its failure index:
     regional split, calibration and the shape check all take the measure
-    of the response they are given.  Strengths are 3x PRINTED's, so that
-    the solid beam (index ~0.2) has the room the isotropic test has."""
-    strong = dataclasses.replace(PRINTED, strength=tuple(3 * s for s in PRINTED.strength),
-                                 shear_strength=tuple(3 * s for s in PRINTED.shear_strength))
+    of the response they are given.  Strengths are 3x PRINTED_TW's, so that
+    the solid beam (index ~0.2) has the room the isotropic test has; the
+    tension/compression asymmetry exercises the Tsai-Wu linear term."""
+    strong = dataclasses.replace(
+        PRINTED_TW, strength=tuple(3 * s for s in PRINTED_TW.strength),
+        shear_strength=tuple(3 * s for s in PRINTED_TW.shear_strength),
+        compressive_strength=tuple(3 * s for s in PRINTED_TW.compressive_strength))
     part = small_part(material=strong, process=jig.Process(min_feature=5.0))
     part.objective = jig.Minimize(jig.Volume())
     limit = 0.6

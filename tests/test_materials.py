@@ -24,6 +24,9 @@ ORTHO = jig.OrthotropicMaterial(
     "test orthotropic", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.30, 0.40),
     G=(1200.0, 250.0, 600.0), density=1250.0,
     strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0))
+# The same with different compressive strengths (Tsai-Wu): stronger in
+# compression along axes 1 and 3, weaker along axis 2.
+ORTHO_TW = dataclasses.replace(ORTHO, compressive_strength=(60.0, 20.0, 45.0))
 
 AXIS = {"x": 0, "y": 1, "z": 2}
 SHEAR = {frozenset("yz"): 3, frozenset("xz"): 4, frozenset("xy"): 5}   # Voigt index
@@ -88,33 +91,76 @@ def test_isotropic_constants_give_the_isotropic_material():
                                     shear_strength=(Y / np.sqrt(3),) * 3, axes="zxy")
     (Ea, Da), (Eb, Db) = iso.elasticity(), ortho.elasticity()
     np.testing.assert_allclose(Ea * Da, Eb * Db, rtol=1e-12, atol=1e-9)
-    np.testing.assert_allclose(ortho.strength_form(), iso.strength_form(), rtol=1e-12)
-    np.testing.assert_allclose(iso.strength_form(), VON_MISES_FORM / Y ** 2)
+    a, b = ortho.strength_measure(), iso.strength_measure()
+    assert a.m is None and b.m is None
+    np.testing.assert_allclose(a.M, b.M, rtol=1e-12)
+    np.testing.assert_allclose(b.M, VON_MISES_FORM / Y ** 2)
 
 
+def _index(material, s):
+    return float(material.strength_measure().value(np.asarray(s, float)))
+
+
+@pytest.mark.parametrize("material", [ORTHO, ORTHO_TW], ids=["symmetric", "tsai-wu"])
 @pytest.mark.parametrize("axes", ORIENTATIONS)
-def test_failure_index_reads_each_strength(axes):
-    mat = dataclasses.replace(ORTHO, axes=axes)
-    H = mat.strength_form()
-    index = lambda s: np.sqrt(s @ H @ s)
+def test_failure_index_reads_each_strength(axes, material):
+    """sigma / X_k in tension, |sigma| / Xc_k in compression, tau / X_kl in
+    shear, in every orientation (theory manual (8.1b))."""
+    mat = dataclasses.replace(material, axes=axes)
+    Xc = mat.compressive_strength or mat.strength
     for i in range(3):
-        for sign in (1, -1):
+        for sign, X in ((1, mat.strength[i]), (-1, Xc[i])):
             s = np.zeros(6)
             s[AXIS[axes[i]]] = sign * 7.0
-            assert index(s) == pytest.approx(7.0 / mat.strength[i], rel=1e-12)
+            assert _index(mat, s) == pytest.approx(7.0 / X, rel=1e-12), (i, sign)
     for (i, j), S in zip([(0, 1), (0, 2), (1, 2)], mat.shear_strength):
-        s = np.zeros(6)
-        s[SHEAR[frozenset(axes[i] + axes[j])]] = 3.0
-        assert index(s) == pytest.approx(3.0 / S, rel=1e-12)
-    assert np.linalg.eigvalsh(H).min() > -1e-15 * np.abs(H).max()
+        for sign in (1, -1):
+            s = np.zeros(6)
+            s[SHEAR[frozenset(axes[i] + axes[j])]] = sign * 3.0
+            assert _index(mat, s) == pytest.approx(3.0 / S, rel=1e-12)
+    M = mat.strength_measure().M
+    assert np.linalg.eigvalsh(M).min() > -1e-15 * np.abs(M).max()
 
 
-def test_transversely_isotropic_index_is_invariant_in_the_layer_plane():
-    """X1 = X2 and X12 = X1 / sqrt(3): the index does not depend on how a
-    stress state is turned about the build axis (theory manual §8.1)."""
-    mat = dataclasses.replace(ORTHO, strength=(40.0, 40.0, 15.0),
-                              shear_strength=(40.0 / np.sqrt(3), 10.0, 10.0))
-    H = mat.strength_form()
+def test_tsai_wu_index_is_the_inverse_strength_ratio():
+    """For any stress state the index is the factor that brings it to the
+    Tsai-Wu surface w.s + s^T Y s = 1, so it scales with the load."""
+    measure = ORTHO_TW.oriented("y", "x").strength_measure()
+    rng = np.random.default_rng(5)
+    for s in rng.normal(0.0, 20.0, (50, 6)):
+        k = measure.value(s)
+        on = s / k
+        assert measure.m @ on + on @ measure.M @ on == pytest.approx(1.0, rel=1e-12)
+        assert measure.value(2.5 * s) == pytest.approx(2.5 * k, rel=1e-12)
+        assert k > 0
+
+
+def test_tsai_wu_gradient_matches_finite_differences():
+    measure = ORTHO_TW.oriented("z", "y").strength_measure()
+    s = np.random.default_rng(6).normal(0.0, 20.0, (8, 6))
+    g = measure.gradient(s)
+    for a in range(6):
+        e = np.zeros(6)
+        e[a] = 1e-5
+        fd = (measure.value(s + e) - measure.value(s - e)) / 2e-5
+        np.testing.assert_allclose(g[:, a], fd, rtol=1e-7, atol=1e-12)
+
+
+def test_equal_compressive_strengths_are_the_symmetric_index():
+    explicit = dataclasses.replace(ORTHO, compressive_strength=ORTHO.strength).strength_measure()
+    implicit = ORTHO.strength_measure()
+    assert explicit.m is None
+    np.testing.assert_array_equal(explicit.M, implicit.M)
+
+
+@pytest.mark.parametrize("material", [ORTHO, ORTHO_TW], ids=["symmetric", "tsai-wu"])
+def test_transversely_isotropic_index_is_invariant_in_the_layer_plane(material):
+    """X1 = X2, Xc1 = Xc2 and X12 = sqrt(X1 Xc1) / sqrt(3): the index does
+    not depend on how a stress state is turned about the build axis."""
+    Xc = None if material.compressive_strength is None else (60.0, 60.0, 45.0)
+    q = 40.0 if Xc is None else np.sqrt(40.0 * 60.0)
+    mat = dataclasses.replace(material, strength=(40.0, 40.0, 15.0), compressive_strength=Xc,
+                              shear_strength=(q / np.sqrt(3), 10.0, 10.0))
     s = np.array([30.0, -10.0, 5.0, 3.0, 4.0, 7.0])
     T = np.array([[s[0], s[5], s[4]], [s[5], s[1], s[3]], [s[4], s[3], s[2]]])
     for th in (0.3, 1.1, 2.5):
@@ -122,7 +168,7 @@ def test_transversely_isotropic_index_is_invariant_in_the_layer_plane():
         R = np.array([[c, -n, 0], [n, c, 0], [0, 0, 1]])
         Tr = R @ T @ R.T
         sr = np.array([Tr[0, 0], Tr[1, 1], Tr[2, 2], Tr[1, 2], Tr[0, 2], Tr[0, 1]])
-        assert sr @ H @ sr == pytest.approx(s @ H @ s, rel=1e-12)
+        assert _index(mat, sr) == pytest.approx(_index(mat, s), rel=1e-12)
 
 
 def test_oriented_names_the_raster_and_build_axes():
@@ -143,6 +189,10 @@ def test_invalid_orthotropic_constants_are_refused():
         dataclasses.replace(ORTHO, nu=(0.35, 1.8, 0.40))     # nu13**2 > E1/E3
     with pytest.raises(ValueError, match="three values"):
         dataclasses.replace(ORTHO, E=(4000.0, 2500.0))
+    with pytest.raises(ValueError, match="give their magnitude"):
+        dataclasses.replace(ORTHO, compressive_strength=(-60.0, 50.0, 45.0))
+    with pytest.raises(ValueError, match="three values"):
+        dataclasses.replace(ORTHO, compressive_strength=(60.0, 50.0))
 
 
 def test_pla_card_is_a_stable_material_and_says_it_is_provisional():
@@ -151,26 +201,37 @@ def test_pla_card_is_a_stable_material_and_says_it_is_provisional():
     E0, D_hat = pla.elasticity()
     assert np.linalg.eigvalsh(E0 * D_hat).min() > 0
     printed = pla.oriented(raster="x", build="z")
-    H = printed.strength_form()
-    assert np.sqrt(H[0, 0]) * pla.strength[0] == pytest.approx(1.0)   # along the rasters
-    assert np.sqrt(H[2, 2]) * pla.strength[2] == pytest.approx(1.0)   # across the layers
+    assert _index(printed, [pla.strength[0], 0, 0, 0, 0, 0]) == pytest.approx(1.0)  # rasters
+    assert _index(printed, [0, 0, pla.strength[2], 0, 0, 0]) == pytest.approx(1.0)  # layers
 
 
-def test_orthotropic_material_round_trips_through_json():
-    study = dataclasses.replace(build_study(voxel=8.0), material=ORTHO.oriented("z", "x"))
+@pytest.mark.parametrize("material", [ORTHO, ORTHO_TW], ids=["symmetric", "tsai-wu"])
+def test_orthotropic_material_round_trips_through_json(material):
+    study = dataclasses.replace(build_study(voxel=8.0), material=material.oriented("z", "x"))
     clone = jig.from_dict(study.to_dict())
     assert isinstance(clone.material, jig.OrthotropicMaterial)
-    assert clone.material.E == ORTHO.E and clone.material.axes == "zyx"
+    assert clone.material.E == material.E and clone.material.axes == "zyx"
+    assert clone.material.compressive_strength == material.compressive_strength
     assert clone.content_hash() == study.content_hash()
+
+
+def test_a_study_saved_before_compressive_strengths_still_loads():
+    """compressive_strength is optional, so older JSON keeps its meaning."""
+    d = dataclasses.replace(build_study(voxel=8.0), material=ORTHO).to_dict()
+    del d["material"]["compressive_strength"]
+    assert jig.from_dict(d).material.compressive_strength is None
 
 
 # -- through the analysis ------------------------------------------------------------
 
-def _printed_bracket(voxel=8.0):
+def _printed_bracket(voxel=8.0, material=ORTHO):
     """The bracket example as an orthotropic print, with both stress measures."""
     study = build_study(voxel=voxel)
-    return dataclasses.replace(study, material=ORTHO.oriented("x", "z"), monitor=[
+    return dataclasses.replace(study, material=material.oriented("x", "z"), monitor=[
         jig.MaxFailureIndex(ignore_near_bcs=10 / 3), jig.MaxVonMises(name="vm_all")])
+
+
+BOTH = pytest.mark.parametrize("material", [ORTHO, ORTHO_TW], ids=["symmetric", "tsai-wu"])
 
 
 def test_failure_index_of_an_isotropic_material_is_von_mises_over_yield():
@@ -189,9 +250,10 @@ def test_failure_index_of_an_isotropic_material_is_von_mises_over_yield():
                                    atol=1e-12 * np.abs(g).max())
 
 
-def test_shape_gradients_of_the_failure_index_match_finite_differences():
+@BOTH
+def test_shape_gradients_of_the_failure_index_match_finite_differences(material):
     """At a generic design (see test_study for why not a round one)."""
-    study = _printed_bracket()
+    study = _printed_bracket(material=material)
     an = study.analysis()
     vals = {p.name: p.value + 0.0137 * (p.bounds[1] - p.bounds[0]) for p in study.design_params()}
     ev = an.run(vals)
@@ -208,8 +270,9 @@ def test_shape_gradients_of_the_failure_index_match_finite_differences():
 
 
 @needs_jax
-def test_jax_matches_numpy_for_an_orthotropic_material():
-    study = _printed_bracket()
+@BOTH
+def test_jax_matches_numpy_for_an_orthotropic_material(material):
+    study = _printed_bracket(material=material)
     a, b = study.evaluate(backend="numpy"), study.evaluate(backend="jax")
     for k, v in a.responses.items():
         assert b.responses[k] == pytest.approx(v, rel=1e-9), k
@@ -219,13 +282,15 @@ def test_jax_matches_numpy_for_an_orthotropic_material():
         assert b.peaks[k] == pytest.approx(v, rel=1e-9), k
 
 
-def test_orthotropic_half_model_matches_the_full_model():
+@BOTH
+def test_orthotropic_half_model_matches_the_full_model(material):
     """Axes along the grid keep the material mirror-symmetric about y, so a
-    symmetry="y" half-model stays exact for every orientation.  (A voxel
-    that divides the half-width, so both models have the same grid.)"""
+    symmetry="y" half-model stays exact for every orientation; the Tsai-Wu
+    linear term acts on normal stress only, which a mirror leaves alone.  (A
+    voxel that divides the half-width, so both models have the same grid.)"""
     study = _printed_bracket(voxel=10.0)
     for axes in ("yzx", "zxy"):
-        half = dataclasses.replace(study, material=dataclasses.replace(ORTHO, axes=axes))
+        half = dataclasses.replace(study, material=dataclasses.replace(material, axes=axes))
         full = dataclasses.replace(half, domain=dataclasses.replace(study.domain, symmetry=None))
         a, b = half.evaluate(gradients=False), full.evaluate(gradients=False)
         for k in ("mass", "tip_deflection"):
