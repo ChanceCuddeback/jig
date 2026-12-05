@@ -1,6 +1,6 @@
 """Backend interfaces.
 
-formwork separates *what* a design is (the declarative Study) from *how* it is
+jig separates *what* a design is (the declarative Study) from *how* it is
 computed.  Two kinds of backend plug in underneath:
 
 ``AnalysisBackend``
@@ -18,8 +18,8 @@ computed.  Two kinds of backend plug in underneath:
 The optimizer and verification code only see these interfaces, so a study
 runs unchanged on any backend::
 
-    fw.optimize(study, backend="jax")
-    fw.realize(study.geometry, values, study.domain, backend="picogk")
+    jig.optimize(study, backend="jax")
+    jig.realize(study.geometry, values, study.domain, backend="picogk")
 
 A backend is registered with ``@register_analysis`` / ``@register_realization``
 and looked up by name.  ``is_available()`` lets optional dependencies (JAX,
@@ -100,7 +100,7 @@ class Analysis(ABC):
     def run_density(self, rho: np.ndarray, gradients: bool = True) -> Evaluation:
         """Analyse an explicit per-element density field (0 = void, 1 = solid),
         bypassing the geometry.  Gradients are per element, shape (Ne,).
-        This is what topology optimization (``fw.generate``) drives."""
+        This is what topology optimization (``jig.generate``) drives."""
 
     # Shared helpers --------------------------------------------------------
     def _init_stress_scales(self):

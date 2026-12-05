@@ -1,4 +1,4 @@
-# formwork
+# jig
 
 Declarative, differentiable CAD + FEA + optimization for mechanical parts.
 The README explains the user-facing API; `docs/theory.md` is the theory
@@ -33,7 +33,7 @@ uv run examples/bracket.py --quick          # smoke test, <1 min
   design is judged on, never the density model's own numbers.
 * Physics changes: follow the `physics-change` skill. New responses:
   `add-response`. Math or `docs/theory.md`: `theory-manual`. Results and
-  README numbers: `refresh-examples` and `formwork-writing`.
+  README numbers: `refresh-examples` and `jig-writing`.
 * Long runs (examples, convergence studies) go in the background, one job
   per background command, outputs in the session scratchpad — never in the
   repo until they are final.

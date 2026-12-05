@@ -7,29 +7,29 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import formwork as fw
-from formwork import geometry as G
-from formwork.mma import MMA
-from formwork.topology import DesignMap, density_filter, project, regional_boxes
+import jig
+from jig import geometry as G
+from jig.mma import MMA
+from jig.topology import DesignMap, density_filter, project, regional_boxes
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket_generative import build_part  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not fw.JaxBackend.is_available(), reason="jax not installed")
+needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 
 def small_part(symmetry=None, **kw):
     """A 40 x 10 x 10 mm cantilever: one bolt on the wall, a load at the tip."""
-    return fw.Part(
+    return jig.Part(
         name="small",
-        domain=fw.Domain((0, 0, 0), (40, 10, 10), voxel=2.5, symmetry=symmetry),
-        material=fw.materials.AL6061_T6,
-        interfaces=[fw.BoltHole("bolt", at=(0, 5, 5), axis="-x", size="M3", boss=2.0, depth=4.0,
+        domain=jig.Domain((0, 0, 0), (40, 10, 10), voxel=2.5, symmetry=symmetry),
+        material=jig.materials.AL6061_T6,
+        interfaces=[jig.BoltHole("bolt", at=(0, 5, 5), axis="-x", size="M3", boss=2.0, depth=4.0,
                                 head_access=False),  # would bore down the whole beam
-                    fw.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
+                    jig.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
                                force=(0, 0, -100), thickness=2.5)],
-        objective=fw.Minimize(fw.Compliance()),
-        constraints=[fw.Volume() <= 1200.0],
+        objective=jig.Minimize(jig.Compliance()),
+        constraints=[jig.Volume() <= 1200.0],
         **kw)
 
 
@@ -59,7 +59,7 @@ def test_mma_respects_bounds_and_an_active_constraint():
 # -- filter, projection, chain rule ----------------------------------------------
 
 def test_filter_rows_sum_to_one_and_reach_the_radius():
-    g = fw.physics.VoxelGrid.covering((0, 0, 0), (20, 10, 10), 2.0)
+    g = jig.physics.VoxelGrid.covering((0, 0, 0), (20, 10, 10), 2.0)
     H = density_filter(g, 4.5)
     np.testing.assert_allclose(np.asarray(H.sum(1)).ravel(), 1.0)
     row = H[g.n_elements // 2].toarray().ravel()
@@ -76,7 +76,7 @@ def test_projection_derivative(beta):
     assert project(np.array([0.0, 1.0]), beta)[0] == pytest.approx([0.0, 1.0])
 
 
-REGIONAL_STRESS = fw.MaxVonMises(ignore_near_bcs=2.5, within=G.box_between((10, -1, -1), (30, 11, 11)),
+REGIONAL_STRESS = jig.MaxVonMises(ignore_near_bcs=2.5, within=G.box_between((10, -1, -1), (30, 11, 11)),
                                   name="stress_mid")
 
 
@@ -100,7 +100,7 @@ def test_design_gradient_matches_finite_differences(beta, label):
 
 @needs_jax
 def test_run_density_agrees_across_backends():
-    study = small_part(monitor=[fw.MaxVonMises(), REGIONAL_STRESS, fw.Mass()]).to_study()
+    study = small_part(monitor=[jig.MaxVonMises(), REGIONAL_STRESS, jig.Mass()]).to_study()
     rho = np.random.default_rng(0).uniform(0.05, 1.0, study.analysis().discretization.grid.n_elements)
     a = study.analysis("numpy").run_density(rho)
     b = study.analysis("jax").run_density(rho)
@@ -114,7 +114,7 @@ def test_run_density_agrees_across_backends():
 # -- interfaces and boundary conditions ---------------------------------------------
 
 def test_bolt_hole_makes_a_boss_with_a_clear_bore_and_head_access():
-    b = fw.BoltHole("b", at=(0, 20, 12), axis="-x", size="M6", boss=4.0, depth=8.0)
+    b = jig.BoltHole("b", at=(0, 20, 12), axis="-x", size="M6", boss=4.0, depth=8.0)
     solid, void = b.solid(), b.void()
     pts = np.array([[4, 20, 12],          # bore centre: void
                     [4, 20 + 5.0, 12],    # in the boss wall: solid, not void
@@ -137,7 +137,7 @@ def test_symmetry_refuses_a_one_sided_load():
     """A half model mirrors everything: a load on one side only would be
     silently doubled into a symmetric pair."""
     part = small_part(symmetry="y")
-    part.interfaces[1] = fw.LoadPad("tip", at=(37, 8, 10), normal="+z", size=(6, 3),
+    part.interfaces[1] = jig.LoadPad("tip", at=(37, 8, 10), normal="+z", size=(6, 3),
                                     force=(0, 0, -100), thickness=2.5)
     with pytest.raises(ValueError, match="mirror-symmetric"):
         part.to_study().analysis()
@@ -145,7 +145,7 @@ def test_symmetry_refuses_a_one_sided_load():
 
 def test_symmetry_refuses_a_force_across_the_plane():
     part = small_part(symmetry="y")
-    part.interfaces[1] = fw.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
+    part.interfaces[1] = jig.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
                                     force=(0, 50, -100), thickness=2.5)
     with pytest.raises(ValueError, match="loads"):
         part.to_study().analysis()
@@ -153,7 +153,7 @@ def test_symmetry_refuses_a_force_across_the_plane():
 
 def test_symmetry_accepts_a_mirrored_pair_of_loads():
     part = small_part(symmetry="y")
-    part.interfaces[1:] = [fw.LoadPad(f"tip{i}", at=(37, y, 10), normal="+z", size=(6, 3),
+    part.interfaces[1:] = [jig.LoadPad(f"tip{i}", at=(37, y, 10), normal="+z", size=(6, 3),
                                       force=(0, 0, -50), thickness=2.5)
                            for i, y in enumerate((3, 7))]
     d = part.to_study().analysis().discretization
@@ -186,7 +186,7 @@ def test_thin_region_snaps_to_nearest_node_layer():
 
 def test_part_round_trips_through_json():
     part = build_part(voxel=5.0)
-    clone = fw.from_dict(json.loads(part.to_json()))
+    clone = jig.from_dict(json.loads(part.to_json()))
     assert clone.content_hash() == part.content_hash()
 
 
@@ -204,7 +204,7 @@ def test_stress_mask_excludes_near_supports_and_outside_region():
 
 
 def test_regional_boxes_partition_the_elements():
-    g = fw.physics.VoxelGrid.covering((0, 0, 0), (40, 10, 10), 2.5)
+    g = jig.physics.VoxelGrid.covering((0, 0, 0), (40, 10, 10), 2.5)
     c = g.element_centers()
     boxes = regional_boxes(c, g.h, 8)
     inside = np.stack([b.evaluate(c) <= 0 for b in boxes])
@@ -217,7 +217,7 @@ def test_regional_boxes_partition_the_elements():
 
 def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
     part = small_part()
-    res = fw.generate(part, maxiter=120, beta_every=20, verbose=False)
+    res = jig.generate(part, maxiter=120, beta_every=20, verbose=False)
     budget = part.constraints[0].limit
     assert res.final.responses["volume"] <= 1.03 * budget
     assert res.final.responses["compliance"] < 0.5 * res.initial.responses["compliance"]
@@ -228,7 +228,7 @@ def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
     assert np.all(res.rho[res.design_map.solid] == 1.0)
     assert np.all(res.rho[res.design_map.void] == 0.0)
     # the generated shape is a closed mesh and re-analyses close to the density model
-    mesh = fw.realize(res.shape, {}, part.domain, resolution=1.0)
+    mesh = jig.realize(res.shape, {}, part.domain, resolution=1.0)
     e = np.sort(np.concatenate([mesh.faces[:, [0, 1]], mesh.faces[:, [1, 2]], mesh.faces[:, [2, 0]]]), 1)
     assert np.all(np.unique(e, axis=0, return_counts=True)[1] == 2)
     # the shape keeps the optimized amount of material, and is about as stiff
@@ -236,7 +236,7 @@ def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
     assert check.responses["volume"] == pytest.approx(res.final.responses["volume"], rel=0.05)
     assert check.responses["compliance"] < 2.0 * res.final.responses["compliance"]
     # the generated shape saves and reloads exactly
-    loaded = fw.load(res.shape.save(tmp_path / "shape.json"))
+    loaded = jig.load(res.shape.save(tmp_path / "shape.json"))
     assert loaded.content_hash() == res.shape.content_hash()
     pts = np.random.default_rng(5).uniform((-2, -2, -2), (42, 12, 12), (500, 3))
     np.testing.assert_array_equal(loaded.evaluate(pts), res.shape.evaluate(pts))
@@ -244,11 +244,11 @@ def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
 
 def test_stress_constrained_generation_holds_on_the_shape():
     """Mechanism, on a coarse grid (fast): the returned shape passes its own check."""
-    part = small_part(process=fw.Process(min_feature=5.0))
-    part.objective = fw.Minimize(fw.Volume())
+    part = small_part(process=jig.Process(min_feature=5.0))
+    part.objective = jig.Minimize(jig.Volume())
     limit = 60.0
-    part.constraints = [fw.MaxVonMises(ignore_near_bcs=2.5) <= limit]
-    res = fw.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
+    part.constraints = [jig.MaxVonMises(ignore_near_bcs=2.5) <= limit]
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
     assert res.checks and res.checks[res.chosen_round]["feasible"]
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < res.initial.responses["volume"]
@@ -264,12 +264,12 @@ def test_stress_constrained_generation_saves_material_when_resolved():
     correction can be conservative when the density model reads stress far
     below the shape (here about 4x in the first round), so this asserts a
     real saving, not an optimum."""
-    part = small_part(process=fw.Process(min_feature=3.75))
+    part = small_part(process=jig.Process(min_feature=3.75))
     part.domain.voxel = 1.25
-    part.objective = fw.Minimize(fw.Volume())
+    part.objective = jig.Minimize(jig.Volume())
     limit = 60.0
-    part.constraints = [fw.MaxVonMises(ignore_near_bcs=1.25) <= limit]
-    res = fw.generate(part, maxiter=150, beta_every=25, check_voxel=0.833,
+    part.constraints = [jig.MaxVonMises(ignore_near_bcs=1.25) <= limit]
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=0.833,
                       check_rounds=2, verbose=False)
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < 0.85 * res.initial.responses["volume"]
@@ -280,9 +280,9 @@ def test_report_keeps_responses_whose_label_has_brackets():
     generate's own regional stress constraints are hidden from the report."""
     part = small_part()
     pad = part.interfaces[1]
-    part.monitor = [fw.Displacement(pad.region)]
-    part.constraints = [fw.MaxVonMises() <= 500.0, fw.Volume() <= 1200.0]
-    res = fw.generate(part, maxiter=3, verbose=False)
+    part.monitor = [jig.Displacement(pad.region)]
+    part.constraints = [jig.MaxVonMises() <= 500.0, jig.Volume() <= 1200.0]
+    res = jig.generate(part, maxiter=3, verbose=False)
     report = res.report()
     assert "displacement[tip]" in report
     assert "max_von_mises[" not in report
@@ -291,16 +291,16 @@ def test_report_keeps_responses_whose_label_has_brackets():
 
 def test_generate_does_not_change_the_part():
     part = small_part()
-    part.constraints = [fw.MaxVonMises() <= 500.0]
+    part.constraints = [jig.MaxVonMises() <= 500.0]
     before = part.content_hash()
-    fw.generate(part, maxiter=3, verbose=False)
+    jig.generate(part, maxiter=3, verbose=False)
     assert part.content_hash() == before
 
 
 def test_responses_with_the_same_label_are_refused():
     part = small_part()
-    a = fw.MaxVonMises(within=G.box_between((0, 0, 0), (20, 10, 10)))
-    b = fw.MaxVonMises(within=G.box_between((20, 0, 0), (40, 10, 10)))
+    a = jig.MaxVonMises(within=G.box_between((0, 0, 0), (20, 10, 10)))
+    b = jig.MaxVonMises(within=G.box_between((20, 0, 0), (40, 10, 10)))
     part.constraints = [a <= 100.0, b <= 150.0]
     with pytest.raises(ValueError, match="both labelled 'max_von_mises'"):
         part.to_study().analysis()

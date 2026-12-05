@@ -1,15 +1,15 @@
 ---
 name: add-response
-description: Checklist for adding a new physical response (objective or constraint quantity, e.g. reaction force, strain energy in a region, buckling-free proxy) to formwork, so it works on every backend, is differentiated correctly, tested, and documented. Use whenever a new Response subclass, or a new way of computing an existing one, is added.
+description: Checklist for adding a new physical response (objective or constraint quantity, e.g. reaction force, strain energy in a region, buckling-free proxy) to jig, so it works on every backend, is differentiated correctly, tested, and documented. Use whenever a new Response subclass, or a new way of computing an existing one, is added.
 ---
 
 # Add a response
 
 A response is a declaration in `responses.py` plus one implementation per
-backend. Nothing else in formwork changes. Do every step; a response that
+backend. Nothing else in jig changes. Do every step; a response that
 works on one backend or is untested is not done.
 
-## 1. Declare it (`src/formwork/responses.py`)
+## 1. Declare it (`src/jig/responses.py`)
 
 * A `@dataclass(eq=False)` subclass of `Response` with a default `name`
   (results are keyed by label, and labels must be unique per study).
@@ -18,7 +18,7 @@ works on one backend or is untested is not done.
   `Analysis`, so optimizing never mutates the user's study.
 * Removing or renaming a field later: list the old name in `_legacy_fields`
   so saved studies still load.
-* Export it from `src/formwork/__init__.py`.
+* Export it from `src/jig/__init__.py`.
 
 ## 2. NumPy implementation (`backends/numpy_backend.py`)
 

@@ -40,7 +40,7 @@ class TriMesh:
         rec = np.zeros(len(v), dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")])
         rec["n"], rec["v"] = n, v
         with open(path, "wb") as fh:
-            fh.write(b"formwork binary STL".ljust(80, b" "))
+            fh.write(b"jig binary STL".ljust(80, b" "))
             fh.write(struct.pack("<I", len(v)))
             fh.write(rec.tobytes())
         return path

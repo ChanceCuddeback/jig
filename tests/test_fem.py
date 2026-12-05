@@ -1,6 +1,6 @@
 import numpy as np
 
-from formwork.physics.fem import LinearElastic, VoxelGrid, hex8_stiffness
+from jig.physics.fem import LinearElastic, VoxelGrid, hex8_stiffness
 
 
 def _cantilever(h, L=100.0, b=10.0, d=10.0, E=70_000.0, P=100.0):

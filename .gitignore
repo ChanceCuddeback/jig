@@ -3,5 +3,5 @@ __pycache__/
 .pytest_cache/
 .venv/
 out/
-.formwork_tmp.stl
+.jig_tmp.stl
 .vscode

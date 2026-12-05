@@ -1,4 +1,4 @@
-"""formwork: declarative, physics-constrained CAD optimization.
+"""jig: declarative, physics-constrained CAD optimization.
 
     model  = geometry graph of Params (pure data, JSON-serializable)
     study  = model + material + supports + loads + objective + constraints

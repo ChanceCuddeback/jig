@@ -19,25 +19,25 @@ import argparse
 import json
 from pathlib import Path
 
-import formwork as fw
-from formwork import geometry as G
+import jig
+from jig import geometry as G
 
 # --- fixed envelope (mm) -----------------------------------------------------
 L, W, H = 120.0, 40.0, 80.0          # arm reach, bracket width, plate height
 LOAD_N = 3_000.0                      # downward tip load
-MATERIAL = fw.materials.ALSI10MG_AM
+MATERIAL = jig.materials.ALSI10MG_AM
 SAFETY_FACTOR = 1.5
 
 
-def build_study(voxel: float = 10.0 / 3.0) -> fw.Study:
+def build_study(voxel: float = 10.0 / 3.0) -> jig.Study:
     # --- design parameters: value, bounds, meaning ---------------------------
     # Lower bounds stay >= 1.5 voxels so every feature is resolved by the FE grid.
-    t_plate = fw.Param("plate_thickness", 8.0, (6.0, 16.0), description="wall plate thickness")
-    t_arm = fw.Param("arm_thickness", 12.0, (6.0, 20.0), description="arm depth")
-    w_arm = fw.Param("arm_width", 30.0, (12.0, 40.0), description="arm width")
-    r_strut = fw.Param("strut_radius", 7.0, (4.0, 14.0), description="gusset radius")
-    z_strut = fw.Param("strut_wall_height", 25.0, (10.0, 60.0), description="gusset foot height on plate")
-    x_strut = fw.Param("strut_arm_reach", 80.0, (30.0, 112.0), description="gusset head position on arm")
+    t_plate = jig.Param("plate_thickness", 8.0, (6.0, 16.0), description="wall plate thickness")
+    t_arm = jig.Param("arm_thickness", 12.0, (6.0, 20.0), description="arm depth")
+    w_arm = jig.Param("arm_width", 30.0, (12.0, 40.0), description="arm width")
+    r_strut = jig.Param("strut_radius", 7.0, (4.0, 14.0), description="gusset radius")
+    z_strut = jig.Param("strut_wall_height", 25.0, (10.0, 60.0), description="gusset foot height on plate")
+    x_strut = jig.Param("strut_arm_reach", 80.0, (30.0, 112.0), description="gusset head position on arm")
 
     # --- geometry --------------------------------------------------------------
     plate = G.box_between((0, 0, 0), (t_plate, W, H))
@@ -53,28 +53,28 @@ def build_study(voxel: float = 10.0 / 3.0) -> fw.Study:
     # Both pads of a row are declared: the study describes the whole part, and
     # symmetry="y" only lets the solver analyse half of it.
     def bolt_pad(name, z):
-        return fw.Region(name, G.union(
+        return jig.Region(name, G.union(
             G.box_between((-1, W / 2 + 7, z - 5), (0.5, W / 2 + 17, z + 5)),
             G.box_between((-1, W / 2 - 17, z - 5), (0.5, W / 2 - 7, z + 5))))
 
     bolts_low, bolts_high = bolt_pad("bolts_low", 12.0), bolt_pad("bolts_high", 68.0)
-    tip = fw.Region("tip", G.box_between((L - 10, W / 2 - 6, H - 0.5), (L + 1, W / 2 + 6, H + 1)))
+    tip = jig.Region("tip", G.box_between((L - 10, W / 2 - 6, H - 0.5), (L + 1, W / 2 + 6, H + 1)))
 
-    deflection = fw.Displacement(region=tip, direction=(0, 0, -1), name="tip_deflection")
+    deflection = jig.Displacement(region=tip, direction=(0, 0, -1), name="tip_deflection")
 
-    return fw.Study(
+    return jig.Study(
         name="wall_bracket",
         geometry=bracket,
         material=MATERIAL,
-        domain=fw.Domain(lo=(0, 0, 0), hi=(L, W, H), voxel=voxel, symmetry="y"),
-        supports=[fw.Fixed(bolts_low), fw.Fixed(bolts_high)],
-        loads=[fw.Force(tip, (0, 0, -LOAD_N))],
-        objective=fw.Minimize(fw.Mass()),
+        domain=jig.Domain(lo=(0, 0, 0), hi=(L, W, H), voxel=voxel, symmetry="y"),
+        supports=[jig.Fixed(bolts_low), jig.Fixed(bolts_high)],
+        loads=[jig.Force(tip, (0, 0, -LOAD_N))],
+        objective=jig.Minimize(jig.Mass()),
         constraints=[
             # The bolt pads are rigid clamps, whose edges are stress
             # singularities: leave 10/3 mm round supports and loads out (a
             # fixed distance, so the 2 mm check means the same thing).
-            fw.MaxVonMises(ignore_near_bcs=10 / 3) <= MATERIAL.yield_strength / SAFETY_FACTOR,
+            jig.MaxVonMises(ignore_near_bcs=10 / 3) <= MATERIAL.yield_strength / SAFETY_FACTOR,
             deflection <= 0.6,
         ],
     )
@@ -94,25 +94,25 @@ def main():
     study = build_study(voxel=4.0 if args.quick else 2.5)
     (out / "study.json").write_text(study.to_json(indent=2))
 
-    backend = fw.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
-    result = fw.optimize(study, rounds=1 if args.quick else 3,
+    backend = jig.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
+    result = jig.optimize(study, rounds=1 if args.quick else 3,
                          maxiter=15 if args.quick else 40, verbose=True, backend=backend)
     print(result.report())
 
     # Independent check on a finer grid: optimizers exploit discretization error.
-    fine = fw.verify(study, result.values, voxel=2.5 if args.quick else 1.5, backend=backend)
+    fine = jig.verify(study, result.values, voxel=2.5 if args.quick else 1.5, backend=backend)
     print("\nVerification on a finer grid:")
     print(fine.summary())
     (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))
 
     # Realize initial and optimized designs as watertight meshes.
     for tag, vals in [("initial", study.initial_values()), ("optimized", result.values)]:
-        mesh = fw.realize(study.geometry, vals, study.domain, resolution=1.0)
+        mesh = jig.realize(study.geometry, vals, study.domain, resolution=1.0)
         mesh.save_stl(out / f"bracket_{tag}.stl")
         print(f"{tag}: {mesh.volume():,.0f} mm^3 -> {out / f'bracket_{tag}.stl'}")
 
     try:
-        from formwork import viz
+        from jig import viz
         viz.render_comparison(study, result, out / "bracket_comparison.png")
         viz.plot_history(result, out / "bracket_history.png")
         viz.plot_stress(study, result, out / "bracket_stress.png")

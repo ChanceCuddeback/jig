@@ -1,6 +1,6 @@
 ---
 name: theory-manual
-description: Maintain docs/theory.md, formwork's theory manual, and write any mathematics for the project (derivations, sensitivities, new models, notes in docstrings or PRs) in its unified notation. Use when the math in the code changes, when a new model, response or optimizer is added, or when explaining or deriving formwork's math.
+description: Maintain docs/theory.md, jig's theory manual, and write any mathematics for the project (derivations, sensitivities, new models, notes in docstrings or PRs) in its unified notation. Use when the math in the code changes, when a new model, response or optimizer is added, or when explaining or deriving jig's math.
 ---
 
 # The theory manual

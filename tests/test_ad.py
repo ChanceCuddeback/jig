@@ -1,7 +1,7 @@
 import numpy as np
 
-from formwork import ad, geometry as G
-from formwork.expr import EvalContext, Param
+from jig import ad, geometry as G
+from jig.expr import EvalContext, Param
 
 
 def test_dual_arithmetic_matches_finite_differences():

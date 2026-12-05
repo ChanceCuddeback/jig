@@ -1,6 +1,6 @@
 ---
 name: refresh-examples
-description: Re-run formwork's example scripts (examples/bracket.py, examples/bracket_generative.py and its --goal stiffness variant), copy their outputs into examples/results, and bring the README's result sections in line with the new numbers. Use after any change that can move results (physics, backends, optimizers, generate, the examples themselves), or when asked to regenerate, refresh or update the example results.
+description: Re-run jig's example scripts (examples/bracket.py, examples/bracket_generative.py and its --goal stiffness variant), copy their outputs into examples/results, and bring the README's result sections in line with the new numbers. Use after any change that can move results (physics, backends, optimizers, generate, the examples themselves), or when asked to regenerate, refresh or update the example results.
 ---
 
 # Refresh the example results
@@ -38,7 +38,7 @@ with `--quick`.
   `Constraints, on the generated shape` block and the per-round lines. A
   `VIOLATED` or failed check is reported as such, with its cause.
 * **Do a grid-convergence check before explaining a stress number.** Re-run
-  `fw.verify` on the returned design at two or three voxel sizes (e.g. 2.5,
+  `jig.verify` on the returned design at two or three voxel sizes (e.g. 2.5,
   2.0, 1.67 mm). A peak that keeps climbing is a real, under-resolved stress
   concentration (find where: `ev.fields["von_mises"]`); one that settles is
   converged. Say which in the README.
@@ -60,5 +60,5 @@ Change these together, from these runs only:
 * The examples' own docstrings (`Run:` lines with times).
 
 Then run the full test suite (`uv run pytest -q`, ~3 min) and report the new
-numbers next to the old ones. Follow the `formwork-writing` skill for the
+numbers next to the old ones. Follow the `jig-writing` skill for the
 prose.

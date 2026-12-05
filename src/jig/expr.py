@@ -1,6 +1,6 @@
 """Declarative scalar expressions and design parameters.
 
-Everything in a formwork model is a pure data node.  Scalars are ``Expr`` nodes
+Everything in a jig model is a pure data node.  Scalars are ``Expr`` nodes
 (``Param``, ``Const`` or arithmetic on them), so a dimension can be written as
 ``plate_t + 2 * fillet`` and remain both serializable and differentiable.
 
@@ -45,7 +45,7 @@ class Node:
         return json.dumps(self.to_dict(), **kw)
 
     def save(self, path, indent: int | None = None):
-        """Write this node graph as JSON; ``fw.load(path)`` reads it back."""
+        """Write this node graph as JSON; ``jig.load(path)`` reads it back."""
         from pathlib import Path
         path = Path(path)
         path.write_text(self.to_json(indent=indent))

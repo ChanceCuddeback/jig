@@ -1,65 +1,65 @@
-# formwork
+# jig
 
 Declarative, physics-constrained CAD optimization on implicit geometry.
 
-formwork has two ways to define a part.
+jig has two ways to define a part.
 
 **Generative: by requirements.** You state what the part touches and what
 it must do: bolt holes here, a load there, keep clear of this, stay under
-this stress. `fw.generate` finds where material goes (topology optimization),
+this stress. `jig.generate` finds where material goes (topology optimization),
 checks the result on the real shape, and returns an ordinary shape with
 exact, round holes.
 
 ```python
-bolts = [fw.BoltHole(f"bolt_{i}", at=(0, y, z), axis="-x", size="M6")
+bolts = [jig.BoltHole(f"bolt_{i}", at=(0, y, z), axis="-x", size="M6")
          for i, (y, z) in enumerate([(8, 12), (32, 12), (8, 68), (32, 68)])]
-pad = fw.LoadPad("load_pad", at=(114, 20, 80), normal="+z", size=(12, 14),
+pad = jig.LoadPad("load_pad", at=(114, 20, 80), normal="+z", size=(12, 14),
                  force=(0, 0, -3000))
-tip_deflection = fw.Displacement(pad.region, direction=(0, 0, -1), name="tip_deflection")
-part = fw.Part(
-    domain=fw.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
-    material=fw.materials.ALSI10MG_AM,
-    interfaces=[*bolts, pad, fw.KeepOut("cable_run", cable)],
-    objective=fw.Minimize(fw.Mass()),
-    constraints=[fw.MaxVonMises(ignore_near_bcs=10/3) <= 133, tip_deflection <= 0.6],
-    process=fw.Process(min_feature=25/3),
+tip_deflection = jig.Displacement(pad.region, direction=(0, 0, -1), name="tip_deflection")
+part = jig.Part(
+    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
+    material=jig.materials.ALSI10MG_AM,
+    interfaces=[*bolts, pad, jig.KeepOut("cable_run", cable)],
+    objective=jig.Minimize(jig.Mass()),
+    constraints=[jig.MaxVonMises(ignore_near_bcs=10/3) <= 133, tip_deflection <= 0.6],
+    process=jig.Process(min_feature=25/3),
 )
-result = fw.generate(part, check_voxel=2.5)      # or backend="jax"
+result = jig.generate(part, check_voxel=2.5)      # or backend="jax"
 print(result.report())                           # limits as checked on the shape
-fw.realize(result.shape, {}, part.domain).save_stl("bracket.stl")
+jig.realize(result.shape, {}, part.domain).save_stl("bracket.stl")
 ```
 
 **Parametric: by dimensions.** You draw the layout as a graph of shapes whose
-dimensions are named, bounded parameters, and `fw.optimize` sizes them with
+dimensions are named, bounded parameters, and `jig.optimize` sizes them with
 exact gradients. Use it when you want to control the layout, or to refine
 a generated design.
 
 ```python
-t_arm   = fw.Param("arm_thickness", 12.0, bounds=(6, 20))
-r_strut = fw.Param("strut_radius",   7.0, bounds=(4, 14))
+t_arm   = jig.Param("arm_thickness", 12.0, bounds=(6, 20))
+r_strut = jig.Param("strut_radius",   7.0, bounds=(4, 14))
 bracket = G.union(plate, arm, G.Capsule(a=foot, b=head, radius=r_strut), blend=4.0)
 
-study = fw.Study(
-    geometry=bracket, material=fw.materials.ALSI10MG_AM,
-    domain=fw.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
-    supports=[fw.Fixed(bolts_low), fw.Fixed(bolts_high)],
-    loads=[fw.Force(tip, (0, 0, -3000))],
-    objective=fw.Minimize(fw.Mass()),
-    constraints=[fw.MaxVonMises() <= 133, tip_deflection <= 0.6],
+study = jig.Study(
+    geometry=bracket, material=jig.materials.ALSI10MG_AM,
+    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
+    supports=[jig.Fixed(bolts_low), jig.Fixed(bolts_high)],
+    loads=[jig.Force(tip, (0, 0, -3000))],
+    objective=jig.Minimize(jig.Mass()),
+    constraints=[jig.MaxVonMises() <= 133, tip_deflection <= 0.6],
 )
-result = fw.optimize(study, backend="jax")       # or "numpy"
-fw.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
+result = jig.optimize(study, backend="jax")       # or "numpy"
+jig.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
 ```
 
 Either way there are no modelling steps. Parts, studies and shapes
 (generated ones included) are plain data: `node.save("x.json")` and
-`fw.load("x.json")` round-trip them, and `content_hash()` identifies a
+`jig.load("x.json")` round-trip them, and `content_hash()` identifies a
 design for caching and provenance.
 
 ```python
 result.shape.save("bracket_shape.json")          # a generated design, ~0.3 MB
-shape = fw.load("bracket_shape.json")            # later: no re-optimization
-fw.verify(part.to_study(shape), {}, voxel=2.0)   # re-analyse it on a finer grid
+shape = jig.load("bracket_shape.json")            # later: no re-optimization
+jig.verify(part.to_study(shape), {}, voxel=2.0)   # re-analyse it on a finer grid
 ```
 
 ## Install and run
@@ -86,13 +86,13 @@ The Study is pure data; backends compute it. Interfaces live in
 `backends/base.py`, and every backend is picked by name or instance:
 
 ```python
-fw.available_backends()
+jig.available_backends()
 # {'analysis': {'numpy': True, 'jax': True}, 'realization': {'mesh': True, 'picogk': False}}
 
 study.evaluate(values, backend="numpy")                  # responses + gradients
-fw.optimize(study, backend=fw.JaxBackend(solver="cg"))   # options via the instance
-fw.verify(study, result.values, voxel=2.0, backend="numpy")  # cross-check on another backend
-fw.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
+jig.optimize(study, backend=jig.JaxBackend(solver="cg"))   # options via the instance
+jig.verify(study, result.values, voxel=2.0, backend="numpy")  # cross-check on another backend
+jig.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
 ```
 
 | Kind | Name | Gradients | Notes |
@@ -114,11 +114,11 @@ backend supplies its own `Ops`. Arithmetic works on both value types.
 **Adding a response** means one forward function per backend:
 
 ```python
-@fw.JaxBackend.implements(MyResponse)
+@jig.JaxBackend.implements(MyResponse)
 def _(state, r, scale):            # state: vol, u, vm and ws per stress sample, analysis
     return value, None             # JAX derives the gradient
 
-@fw.NumpyBackend.implements(MyResponse)
+@jig.NumpyBackend.implements(MyResponse)
 def _(an, r):                      # an.model: vol (Ne,), scale (Ne, Q), ws (Ne, S)
     return value, {"scale": dvalue_dscale}, None   # here you write the adjoint yourself
 ```
@@ -172,8 +172,8 @@ mathematics.
 The grid is the same in every run, but there are two ways to put material
 on it, chosen by what is being analysed.
 
-**An explicit shape** (`study.evaluate`, `fw.optimize`, `fw.verify`, and the
-shape check in `fw.generate`) uses the **finite cell** model. Each voxel is
+**An explicit shape** (`study.evaluate`, `jig.optimize`, `jig.verify`, and the
+shape check in `jig.generate`) uses the **finite cell** model. Each voxel is
 split into 3 x 3 x 3 sub-cells (`Settings.cells`). A sub-cell's stiffness
 counts in proportion to how much of it is inside the shape, read from the SDF
 at its centre, and nothing is penalized. A voxel the surface cuts therefore
@@ -191,7 +191,7 @@ gradient, staying inside their element, and stress is evaluated there from
 that element's displacement field. The aggregate is then rescaled to match
 that peak.
 
-**A density field** (`Analysis.run_density`, what `fw.generate` optimizes)
+**A density field** (`Analysis.run_density`, what `jig.generate` optimizes)
 uses classic SIMP: one stiffness per element, `emin + (1 - emin) rho^3`,
 with stress at the element centre relaxed by `rho^0.5`. Penalization is right
 here, because it pushes the optimizer toward solid-or-void designs. It is

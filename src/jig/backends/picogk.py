@@ -38,7 +38,7 @@ def _require():
 
 
 class PicoGKPart:
-    """A realized PicoGK voxel body (``.voxels``) with formwork's Realized API."""
+    """A realized PicoGK voxel body (``.voxels``) with jig's Realized API."""
 
     def __init__(self, voxels):
         self.voxels = voxels
@@ -85,7 +85,7 @@ def _to_voxels(picopie, shape, values, domain, prep_resolution):
 
     # fallback: hand PicoGK a fine marching-cubes mesh and let it voxelize
     mesh = realize_mesh(shape, values, domain, resolution=prep_resolution)
-    tmp = Path(".formwork_tmp.stl")
+    tmp = Path(".jig_tmp.stl")
     mesh.save_stl(tmp)
     Mesh = picopie.Mesh
     loader = getattr(Mesh, "load_stl", None) or getattr(Mesh, "from_stl", None)
@@ -98,7 +98,7 @@ def _to_voxels(picopie, shape, values, domain, prep_resolution):
         "Could not find a PicoPie entry point for implicit or mesh voxelization.\n"
         f"  Voxels has: {[a for a in dir(Voxels) if not a.startswith('_')]}\n"
         f"  Mesh has:   {[a for a in dir(Mesh) if not a.startswith('_')]}\n"
-        "Edit formwork/backends/picogk.py:_to_voxels to call the right one.")
+        "Edit jig/backends/picogk.py:_to_voxels to call the right one.")
 
 
 def realize_picogk(shape, values: dict, domain, voxel_size: float = 0.2,

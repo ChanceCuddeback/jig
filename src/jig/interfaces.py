@@ -2,7 +2,7 @@
 
 A ``Part`` lists where the part may exist (``domain``, optional ``envelope``),
 what it touches (``interfaces``), what it is made of and what it must do.
-``fw.generate(part)`` then finds the material layout (topology optimization).
+``jig.generate(part)`` then finds the material layout (topology optimization).
 
 Every interface compiles to three things:
 
@@ -198,7 +198,7 @@ class Process(Node):
 
 @dataclass(eq=False)
 class Part(Node):
-    """A part defined by requirements.  Generate it with ``fw.generate``."""
+    """A part defined by requirements.  Generate it with ``jig.generate``."""
 
     domain: Domain
     material: Material

@@ -1,4 +1,4 @@
-"""Run one formwork example and copy its outputs into examples/results.
+"""Run one jig example and copy its outputs into examples/results.
 
     uv run python .claude/skills/refresh-examples/refresh_example.py bracket    --out-root <scratch dir>
     uv run python .claude/skills/refresh-examples/refresh_example.py generative --out-root <scratch dir>

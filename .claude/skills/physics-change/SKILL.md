@@ -1,11 +1,11 @@
 ---
 name: physics-change
-description: Guardrails for changing formwork's analysis — anything under src/formwork/physics/, the analysis backends, material models, stress measures, sensitivities, filters or projection. Covers validating against closed-form references, gradient checks that don't fool you, grid convergence, and a physics review checklist. Use before and after such a change, and when reviewing one.
+description: Guardrails for changing jig's analysis — anything under src/jig/physics/, the analysis backends, material models, stress measures, sensitivities, filters or projection. Covers validating against closed-form references, gradient checks that don't fool you, grid convergence, and a physics review checklist. Use before and after such a change, and when reviewing one.
 ---
 
 # Changing the physics
 
-Every number formwork reports rests on this layer. A change is done when it
+Every number jig reports rests on this layer. A change is done when it
 is validated, its gradients are checked, and the documented accuracy still
 holds (or the documents say what changed).
 

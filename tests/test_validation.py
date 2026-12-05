@@ -10,11 +10,11 @@ The tolerances are the accuracy the README quotes; keep them in step.
 import numpy as np
 import pytest
 
-import formwork as fw
-from formwork import geometry as G
+import jig
+from jig import geometry as G
 
 E, NU = 70_000.0, 0.3
-MAT = fw.materials.Material("test alloy", E=E, nu=NU, density=2700.0, yield_strength=200.0)
+MAT = jig.materials.Material("test alloy", E=E, nu=NU, density=2700.0, yield_strength=200.0)
 
 # Four-point bending: supports 0 and L, loads at L/3 and 2L/3.  Between the
 # loads the moment is constant, M = (P/2)(L/3), so the surface stress there
@@ -27,24 +27,24 @@ def four_point(h, offset):
     the beam off the grid planes so that its faces cut through voxels."""
     o = offset
     beam = G.box_between((0, o, o), (L, o + B, o + D))
-    dom = fw.Domain((0, 0, 0), (L, B + 2 * o + 1e-6, D + 2 * o + 1e-6), voxel=h)
+    dom = jig.Domain((0, 0, 0), (L, B + 2 * o + 1e-6, D + 2 * o + 1e-6), voxel=h)
     inner = lambda x0, x1, z0, z1: G.box_between((x0, o + 0.2, z0), (x1, o + B - 0.2, z1))
     # Line supports and line loads through the depth of the section.
-    left = fw.Region("left", inner(-0.1, 0.1, o + 0.2, o + D - 0.2))
-    right = fw.Region("right", inner(L - 0.1, L + 0.1, o + 0.2, o + D - 0.2))
+    left = jig.Region("left", inner(-0.1, 0.1, o + 0.2, o + D - 0.2))
+    right = jig.Region("right", inner(L - 0.1, L + 0.1, o + 0.2, o + D - 0.2))
     # x is held only on the neutral axis, so the ends are free to rotate.
-    axis = fw.Region("axis", G.box_between((-0.1, o + 0.2, o + D / 2 - 0.1), (0.1, o + B - 0.2, o + D / 2 + 0.1)))
-    pin = fw.Region("pin", G.Sphere((0.0, o + B / 2, o + D / 2), 0.75 * h))
-    loads = [fw.Force(fw.Region(f"load{i}", inner(x - 0.1, x + 0.1, o + 0.2, o + D - 0.2)),
+    axis = jig.Region("axis", G.box_between((-0.1, o + 0.2, o + D / 2 - 0.1), (0.1, o + B - 0.2, o + D / 2 + 0.1)))
+    pin = jig.Region("pin", G.Sphere((0.0, o + B / 2, o + D / 2), 0.75 * h))
+    loads = [jig.Force(jig.Region(f"load{i}", inner(x - 0.1, x + 0.1, o + 0.2, o + D - 0.2)),
                       (0, 0, -P / 2)) for i, x in enumerate((L / 3, 2 * L / 3))]
-    mid = fw.Region("mid", inner(L / 2 - 0.1, L / 2 + 0.1, o + 0.2, o + D - 0.2))
+    mid = jig.Region("mid", inner(L / 2 - 0.1, L / 2 + 0.1, o + 0.2, o + D - 0.2))
     zone = G.box_between((L / 3 + 1.5 * D, -1, -1), (2 * L / 3 - 1.5 * D, 99, 99))
-    study = fw.Study(
+    study = jig.Study(
         geometry=beam, material=MAT, domain=dom,
-        supports=[fw.Fixed(left, "z"), fw.Fixed(axis, "x"), fw.Fixed(right, "z"), fw.Fixed(pin, "y")],
-        loads=loads, objective=fw.Minimize(fw.Mass()),
-        monitor=[fw.Displacement(mid, (0, 0, -1), name="mid_deflection"),
-                 fw.MaxVonMises(within=zone, name="zone_stress")])
+        supports=[jig.Fixed(left, "z"), jig.Fixed(axis, "x"), jig.Fixed(right, "z"), jig.Fixed(pin, "y")],
+        loads=loads, objective=jig.Minimize(jig.Mass()),
+        monitor=[jig.Displacement(mid, (0, 0, -1), name="mid_deflection"),
+                 jig.MaxVonMises(within=zone, name="zone_stress")])
     I = B * D ** 3 / 12
     a = L / 3
     sigma = (P / 2) * a * (D / 2) / I
@@ -84,15 +84,15 @@ def plate_with_hole(h):
                          G.Cylinder((PL / 2, PW / 2, PT / 2), HOLE_D / 2, 2 * PT, "z"))
     # End faces of the plate only: the grid may overshoot the plate's edge,
     # and a load on void nodes past it would not reach the plate.
-    left = fw.Region("left", G.box_between((-0.1, 0, 0), (0.1, PW, PT)))
-    right = fw.Region("right", G.box_between((PL - 0.1, 0, 0), (PL + 0.1, PW, PT)))
-    corner = fw.Region("corner", G.Sphere((0.0, PW / 2, 0.0), 0.75 * h))
-    study = fw.Study(
+    left = jig.Region("left", G.box_between((-0.1, 0, 0), (0.1, PW, PT)))
+    right = jig.Region("right", G.box_between((PL - 0.1, 0, 0), (PL + 0.1, PW, PT)))
+    corner = jig.Region("corner", G.Sphere((0.0, PW / 2, 0.0), 0.75 * h))
+    study = jig.Study(
         geometry=plate, material=MAT,
-        domain=fw.Domain((0, 0, 0), (PL, PW, PT), voxel=h, symmetry="y"),
-        supports=[fw.Fixed(left, "x"), fw.Fixed(corner, "z")],
-        loads=[fw.Force(right, (PF, 0, 0))], objective=fw.Minimize(fw.Mass()),
-        monitor=[fw.MaxVonMises(name="stress")])
+        domain=jig.Domain((0, 0, 0), (PL, PW, PT), voxel=h, symmetry="y"),
+        supports=[jig.Fixed(left, "x"), jig.Fixed(corner, "z")],
+        loads=[jig.Force(right, (PF, 0, 0))], objective=jig.Minimize(jig.Mass()),
+        monitor=[jig.MaxVonMises(name="stress")])
     kt = 2 + (1 - HOLE_D / PW) ** 3
     return study, kt * PF / ((PW - HOLE_D) * PT)
 
@@ -112,7 +112,7 @@ def test_analysed_volume_follows_the_geometry():
     about 1-2% light (README, "Accuracy and limits")."""
     def err(h, offset):
         study, _, _ = four_point(h, offset)
-        study.monitor.append(fw.Volume())
+        study.monitor.append(jig.Volume())
         return study.evaluate(gradients=False).responses["volume"] / (L * B * D) - 1
     for offset in (0.45, 1.1):
         coarse, fine = err(2.5, offset), err(1.25, offset)

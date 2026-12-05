@@ -1,5 +1,5 @@
 [project]
-name = "formwork"
+name = "jig"
 version = "0.2.0"
 description = "Declarative, physics-constrained CAD optimization on implicit geometry"
 readme = "README.md"

@@ -1,10 +1,10 @@
-# Formwork theory manual: the mathematics of generative design
+# Jig theory manual: the mathematics of generative design
 
-**Version:** describes formwork 0.2.0. **Status:** living document. When the
+**Version:** describes jig 0.2.0. **Status:** living document. When the
 code's mathematics changes, change this document in the same commit.
 
 **Scope.** This manual states, in one notation, every mathematical model that
-`fw.generate` and the analyses it relies on use:
+`jig.generate` and the analyses it relies on use:
 
 - the elasticity problem and its voxel discretization;
 - the two material models: finite cell for explicit shapes, SIMP for density fields;
@@ -98,9 +98,9 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 
 ## 2. Problem statements
 
-Formwork solves two families of design problems on one analysis core.
+Jig solves two families of design problems on one analysis core.
 
-### 2.1 Parametric shape optimization (`fw.optimize`)
+### 2.1 Parametric shape optimization (`jig.optimize`)
 
 Given a CAD shape $\Omega(\boldsymbol\theta)$ defined by its SDF, with box
 bounds $\boldsymbol\theta^{\min} \le \boldsymbol\theta \le \boldsymbol\theta^{\max}$:
@@ -118,7 +118,7 @@ $$
 $n_\theta$ is small ($\lesssim 50$). The stiffness comes from material model A
 (§5).
 
-### 2.2 Requirements-driven generation (`fw.generate`)
+### 2.2 Requirements-driven generation (`jig.generate`)
 
 A `Part` gives:
 
@@ -183,7 +183,7 @@ $$
 
 The geometry enters only through the modulus field $E(\mathbf x)$. In the
 fictitious-domain (immersed) setting this field is $E_0$ in $\Omega$ and
-$E_{\min}$ in $D \setminus \Omega$. Formwork never meshes $\Omega$.
+$E_{\min}$ in $D \setminus \Omega$. Jig never meshes $\Omega$.
 
 **Voigt convention.** Strain and stress are ordered
 $[xx,\ yy,\ zz,\ yz,\ xz,\ xy]$ with *engineering* shear strains
@@ -563,7 +563,7 @@ response needs only $R$ and its partials.
 
 ## 8. Stress: aggregation, relaxation, normalization, recovery
 
-Stress is the hardest response. Formwork follows the established route:
+Stress is the hardest response. Jig follows the established route:
 
 - **Relaxation**, to remove the singular optimum (Cheng & Guo 1997; the
   qp-approach of Bruggi 2008).

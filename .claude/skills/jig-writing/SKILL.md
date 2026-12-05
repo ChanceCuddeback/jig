@@ -1,9 +1,9 @@
 ---
-name: formwork-writing
-description: House style for formwork's prose — README, docs/, example docstrings, run reports, commit messages and summaries of results. Use whenever writing or revising any of them, especially text that quotes numbers from analyses, validations or optimization runs.
+name: jig-writing
+description: House style for jig's prose — README, docs/, example docstrings, run reports, commit messages and summaries of results. Use whenever writing or revising any of them, especially text that quotes numbers from analyses, validations or optimization runs.
 ---
 
-# Writing for formwork
+# Writing for jig
 
 Readers use these numbers to decide whether to trust a part. Write so they
 can check every claim.
