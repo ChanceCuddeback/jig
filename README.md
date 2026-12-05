@@ -80,7 +80,7 @@ uv run examples/bracket/bracket.py                               # 1.5 mm grid, 
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 198 tests (one opens a window: skipped by default), about 3 min
+uv run pytest                                                    # 201 tests (one opens a window: skipped by default), about 3 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -228,6 +228,57 @@ For a part with sharp edges whose dimensions matter, use
 `method="dual-contouring"` and check the STL in your slicer. Run
 `uv run benchmarks/surfaces.py --quick` (about 35 s) for your own
 numbers; the report goes to `reports/benchmarks/`.
+
+### Optimizers for `generate`
+
+`jig.generate(part, optimizer="mma" | "gcmma" | "oc")` chooses how the
+densities are updated ([theory §10](docs/theory.md#10-optimizers)).
+[`benchmarks/optimizers.py`](benchmarks/optimizers.py) compares the three.
+It records every run, so `jig-view` can replay it, and it reads every metric
+back from the recorded events. Each design is judged on its shape check:
+
+| Case (shape check) | `mma` (default) | `gcmma` | `oc` |
+|---|---|---|---|
+| Generative bracket, least mass (2 mm) | 111 g, 300 analyses | **94 g (−15%)**, 1503 analyses | cannot (stress limit) |
+| Generative bracket, stiffness (2 mm) | 846 N·mm, 120 analyses | **772 N·mm (−8.8%)**, 369 analyses | 842 N·mm, 120 analyses |
+| Cantilever, stiffness (1.25 mm) | 100 N·mm, 100 analyses | **99.2 N·mm (−1.3%)**, 256 analyses | 99.9 N·mm, 130 analyses |
+| Cantilever, least mass, stress ≤ 184 MPa (1.25 mm) | **14 g**, 160 analyses | 6 g, **fails** (stress +10%), 409 analyses | cannot |
+| L-bracket, least mass, stress ≤ 120 MPa (1.25 mm) | **fails** (stress +811%) | **fails** (stress +150%) | cannot |
+
+The table gives each optimizer at its default settings, judged on the shape
+check at the grid in brackets. The density model ran on a 5 mm grid for the
+generative bracket (the example's `--quick` settings) and on a 2.5 mm grid
+for the two small parts. The report also runs each small part at half and
+at double the default move limit.
+
+* **GCMMA gives the best designs where it meets the limits, at 2.5–5 times
+  the analyses.** Each step costs extra analyses to keep its approximations
+  conservative. In return it overshoots far less: on the stress cantilever,
+  away from the β steps, the density model's stress overshot its target by
+  at most 5% with GCMMA against 115% with MMA. On the stress cantilever,
+  though, its much lighter design still failed the shape check by 10% after
+  two correction rounds, where MMA's heavier one passed.
+* **MMA is sensitive to its move limit on stress problems.** On the stress
+  cantilever the default move of 0.05 passed. Half that failed by 9%, and
+  double it failed by 160%. On the stiffness cantilever the move limit barely
+  mattered: all nine runs landed between 98.7 and 103 N·mm.
+* **OC matches MMA on stiffness problems and does nothing else.** It refuses
+  stress limits and more than one constraint.
+* **The L-bracket fails for every optimizer, and the case is to blame.** Its
+  keep-out box leaves a sharp re-entrant corner, a true stress singularity,
+  so the finer the check, the higher its stress. It needs a rounded corner
+  before it can rank optimizers.
+* **Spikes at β steps hit every optimizer alike.** When the projection
+  sharpens, the densities move without the optimizer: up to +76% stress on
+  the MMA cantilever run and +109% on the GCMMA one. The report shows these
+  in their own column.
+
+`mma` stays the default: it costs one analysis per step and passed the most
+shape checks. Use `gcmma` when analyses are cheap relative to the value of a
+lighter or stiffer part, and check the shape. `uv run benchmarks/optimizers.py
+--quick` takes about 6 minutes. The full study's 26 runs add up to 48
+minutes. Another job was loading the CPU while they ran, so the times in the
+report are rough; the analysis counts are not affected.
 
 **Adding a backend:** subclass `AnalysisBackend` (implement `prepare`
 returning an `Analysis` whose `run` returns an `Evaluation`) or

@@ -16,6 +16,7 @@ uv run examples/bracket/bracket.py --quick  # smoke test, <1 min
 uv sync --extra jax --extra view --extra pardiso  # + JAX backend, jig-view viewer, PARDISO solver
 uv run jig-view <runs dir> --screenshot x.png   # render a recorded run off screen
 uv run benchmarks/surfaces.py --quick       # compare the meshers; report in reports/benchmarks/
+uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 min (full: ~1 h)
 ```
 
 ## Architecture rules
