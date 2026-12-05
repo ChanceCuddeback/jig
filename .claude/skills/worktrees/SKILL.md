@@ -35,20 +35,32 @@ and branch over the same repository.
    `"head"`, so a new worktree starts from the main checkout's current
    commit. (The default, `"fresh"`, starts from `origin`, and this repo has
    no remote.) Check that this is the branch the work should land on.
+
+   On Windows, `EnterWorktree` with a `name` can create the worktree but then
+   refuse to enter it, because the session's path and git's spell the drive
+   letter differently (`c:\…` vs `C:/…`). Enter it with
+   `path: "C:/…/.claude/worktrees/<topic>"`, spelled as `git worktree list`
+   prints it.
 3. Give the worktree its own environment before running anything:
 
    ```bash
-   uv sync --extra jax
+   uv sync --extra jax --extra view
    ```
 
    `.venv/` is per worktree and gitignored, so a new worktree has none. A bare
-   `uv run` would create one *without* JAX, and the JAX tests would then be
-   skipped rather than run. uv's cache makes this quick.
+   `uv run` would create one *without* the extras, and the JAX and viewer
+   tests would then be skipped rather than run. uv's cache makes this quick.
+   The `VIRTUAL_ENV ... does not match` warning means uv is correctly using
+   the worktree's `.venv` and ignoring the main checkout's.
 
 ## While working
 
 * Stay inside the worktree. Do not edit files in the main checkout or in
   another worktree.
+* Inside a worktree, Claude Code refuses shell commands it cannot verify
+  stay in the worktree: chained commands, heredoc scripts that write files,
+  and anything that looks like git with extra steps. Use the Edit and Write
+  tools for file changes, and plain single commands for git.
 * Long runs (examples, convergence studies) still write to the session
   scratchpad, never into the repo, until they are final (`refresh-examples`).
 * Commit only when the user asks.

@@ -3,6 +3,7 @@ __pycache__/
 .pytest_cache/
 .venv/
 out/
+runs/
 .jig_tmp.stl
 .vscode
 .claude/worktrees/

@@ -11,6 +11,8 @@ steps, only a description of the part and what it must do.
 Run:  uv run examples/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 6 minutes)
       uv run examples/bracket.py --quick           (coarse grid, under a minute)
       uv run examples/bracket.py --backend jax     (same study on the JAX backend)
+      uv run examples/bracket.py --record runs     (also record the run; watch it with
+                                                    `uv run jig-view runs`)
 """
 
 from __future__ import annotations
@@ -85,6 +87,7 @@ def main():
     ap.add_argument("--quick", action="store_true", help="coarse grid, few iterations")
     ap.add_argument("--out", default="out/bracket")
     ap.add_argument("--backend", default="numpy", help="analysis backend: numpy | jax | jax-cg")
+    ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -96,7 +99,8 @@ def main():
 
     backend = jig.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
     result = jig.optimize(study, rounds=1 if args.quick else 3,
-                         maxiter=15 if args.quick else 40, verbose=True, backend=backend)
+                         maxiter=15 if args.quick else 40, verbose=True, backend=backend,
+                         on_event=jig.Recorder(args.record) if args.record else None)
     print(result.report())
 
     # Independent check on a finer grid: optimizers exploit discretization error.

@@ -71,13 +71,14 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pytest, matplotlib)
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
+uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (PyVista)
 
 uv run examples/bracket.py --quick                   # 4 mm grid, under a minute
 uv run examples/bracket.py --quick --backend jax     # same study, JAX backend
 uv run examples/bracket.py                           # 2.5 mm grid, then a check at 1.5 mm, about 6 min
 uv run examples/bracket_generative.py --quick        # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative.py                # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                        # 66 tests, about 3 min
+uv run pytest                                        # 76 tests, about 4 min
 ```
 
 ## Backends
@@ -166,6 +167,43 @@ A listener that raises `jig.CancelRun` stops the run cleanly.
 socket or queue. [docs/icd.md](docs/icd.md) specifies the events, grids,
 encodings and the run directory, and is the contract for viewers and
 services built on them.
+
+### The viewer
+
+`jig-view` draws a recorded run in 3D while it runs, or replays it after.
+It needs the `view` extra (PyVista).
+
+```bash
+uv run examples/bracket_generative.py --quick --record runs   # one terminal
+uv run jig-view runs                                           # another: the newest run in runs/
+uv run jig-view runs --next                    # wait for the next run to start instead
+uv run jig-view runs/<run id> --delay 0.05     # replay a finished run slowly
+uv run jig-view runs --screenshot view.png     # no window: save the final view
+```
+
+![jig-view on the quick generative run](docs/images/jig-view-generative.png)
+
+For `generate`, the window has three panels:
+
+* **Left:** the density model's current design at the analysis grid (here 5
+  mm). It is the ρ = 0.5 surface, coloured by von Mises stress up to the
+  stress limit, with red above it.
+* **Middle:** the latest shape check, the generated shape re-analysed on
+  the finer check grid (here 2 mm). When the run ends it shows the check of
+  the round `generate` returned. This panel, not the left one, is what the
+  part is judged on.
+* **Right:** each constraint over the iterations as value / limit, and the
+  objective as value / initial value. Dots mark the shape checks. The gap
+  between a dot and its line is the gap between the density model and the
+  shape that check-and-correct closes ([theory §12](docs/theory.md)).
+
+For `optimize` there is no check panel. The left panel shows the shape on
+the analysis grid, coloured by surface-recovered stress.
+
+The viewer reads only the run directory, so it can watch a run in another
+process or one copied from another machine. `jig.view.RunView` is the same
+view as a class: feed it events and call `draw()`. Off screen
+(`RunView(off_screen=True)`), that renders frames of a run to images.
 
 ## How it works
 

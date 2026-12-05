@@ -22,6 +22,7 @@ Run:  uv run examples/bracket_generative.py                    (about 11 minutes
       uv run examples/bracket_generative.py --quick            (5 mm grid, about 2 minutes)
       uv run examples/bracket_generative.py --goal stiffness
       uv run examples/bracket_generative.py --backend jax
+      uv run examples/bracket_generative.py --record runs    (watch: uv run jig-view runs)
 """
 
 from __future__ import annotations
@@ -79,6 +80,7 @@ def main():
     ap.add_argument("--backend", default="numpy", help="numpy | jax")
     ap.add_argument("--goal", default="mass", help="mass (stress + deflection limits) | stiffness")
     ap.add_argument("--out", default="out/bracket_generative")
+    ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -91,7 +93,8 @@ def main():
     # finer grid, and re-aim the model until the shape meets the limits.
     result = jig.generate(part, backend=args.backend,
                          maxiter=120 if args.quick else 200, beta_every=20 if args.quick else 40,
-                         check_voxel=2.0)   # resolves the members: 2.5 mm reads ~30% high here
+                         check_voxel=2.0,   # resolves the members: 2.5 mm reads ~30% high here
+                         on_event=jig.Recorder(args.record) if args.record else None)
     print(result.report())
     shape_path = result.shape.save(out / "shape.json")
     print(f"shape: {shape_path.stat().st_size / 1e6:.1f} MB -> {shape_path}")

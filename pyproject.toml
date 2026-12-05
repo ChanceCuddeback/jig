@@ -7,12 +7,18 @@ license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 dependencies = ["numpy>=1.24", "scipy>=1.10", "scikit-image>=0.21"]
 
+[project.scripts]
+jig-view = "jig.view:main"   # needs the view extra
+
 [project.optional-dependencies]
 # Analysis backends beyond the built-in NumPy one.
 jax = ["jax>=0.4.30"]
 # Realization backend on LEAP 71's PicoGK kernel.
 picogk = ["picopie>=0.7"]
 viz = ["matplotlib>=3.7"]
+view = [
+    "pyvista>=0.49.3",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "matplotlib>=3.7"]

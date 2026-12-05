@@ -385,3 +385,12 @@ The intended path to a browser client, consistent with §1's scope:
   `rho` itself.
 * **Grids are declared once** so that a client can allocate its volume
   texture or contouring buffers at `grid` and stream only values afterwards.
+
+A desktop consumer already exists: `jig-view` ([`src/jig/view.py`](../src/jig/view.py),
+the `view` extra) follows a run directory with `RunReader.follow` and draws
+it with PyVista. It applies §5 as a browser client would: it reflects
+mirrored grids (§5.2), contours `rho` at 0.5, and colours the surface only
+with stress from elements at or above a solid threshold (§5.3). It uses
+only what this document specifies, through `RunReader` and the §5 helpers
+in `events.py`, so it doubles as a check that the schema is enough to draw
+a run.
