@@ -22,6 +22,7 @@ import queue
 import sys
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -29,10 +30,16 @@ import numpy as np
 from .events import as_volume
 from .recorder import MANIFEST, RunReader, list_runs
 
-try:
-    import pyvista as pv
-except ImportError as e:  # pragma: no cover
-    raise ImportError("the viewer needs PyVista: uv sync --extra view") from e
+
+def _pyvista():
+    """PyVista, imported on first use.  It takes seconds to load, and the
+    viewer must note when it was launched before that (``find_run``)."""
+    try:
+        import pyvista
+    except ImportError as e:  # pragma: no cover
+        raise ImportError("the viewer needs PyVista: uv sync --extra view") from e
+    return pyvista
+
 
 AXES = {"x": 0, "y": 1, "z": 2}
 # Okabe-Ito: distinguishable with the common colour-vision deficiencies.
@@ -77,7 +84,7 @@ def surface(grid: dict, rho, von_mises=None, level: float = 0.5, solid: float = 
     the surface."""
     h = float(grid["h"])
     r, origin = whole_volume(grid, rho)
-    img = pv.ImageData(dimensions=np.array(r.shape) + 3, spacing=(h, h, h),
+    img = _pyvista().ImageData(dimensions=np.array(r.shape) + 3, spacing=(h, h, h),
                        origin=tuple(origin - h))
     img.point_data["rho"] = _to_nodes(r, np.mean).ravel(order="F")
     if von_mises is not None:
@@ -89,7 +96,7 @@ def surface(grid: dict, rho, von_mises=None, level: float = 0.5, solid: float = 
 def domain_outline(grid: dict):
     r, origin = whole_volume(grid, np.zeros(int(np.prod(grid["shape"]))))
     hi = origin + grid["h"] * np.array(r.shape)
-    return pv.Box(bounds=(origin[0], hi[0], origin[1], hi[1], origin[2], hi[2])).outline()
+    return _pyvista().Box(bounds=(origin[0], hi[0], origin[1], hi[1], origin[2], hi[2])).outline()
 
 
 # ---------------------------------------------------------------------------
@@ -198,6 +205,7 @@ class RunView:
     # -- drawing -----------------------------------------------------------------
     def _build(self):
         generate = self.kind == "generate"
+        pv = _pyvista()
         p = pv.Plotter(shape=(1, 3) if generate else (1, 2), off_screen=self.off_screen,
                        window_size=self.window_size, border=False)
         p.set_background("white")
@@ -347,19 +355,32 @@ def _fmt(v) -> str:
 # Following a run
 # ---------------------------------------------------------------------------
 
-def find_run(path, next_run: bool = False, poll: float = 0.25, timeout: float | None = None) -> Path:
+def find_run(path, next_run: bool = False, poll: float = 0.25, timeout: float | None = None,
+             since: datetime | None = None) -> Path:
     """The run directory to show.  ``path`` is a run directory, or a
     directory of runs: then its newest run, or with ``next_run`` the first
-    one that starts after this call.  Waits for one if there is none yet."""
+    run whose ``started_at`` is at or after ``since`` (default: now).  Waits
+    for one if there is none yet.
+
+    ``next_run`` goes by start time, not by which folders already exist: a
+    run launched together with the viewer can create its folder before the
+    viewer first looks, and must still count as the next run."""
     path = Path(path)
     if (path / MANIFEST).exists() and not next_run:
         return path
-    seen = {r["run"] for r in list_runs(path)} if next_run else set()
+    since = since or datetime.now(timezone.utc)
+
+    def wanted(r):
+        if not next_run:
+            return True
+        started = r.get("started_at")
+        return started is not None and datetime.fromisoformat(started) >= since
+
     t0, said = time.monotonic(), False
     while True:
-        runs = [r for r in list_runs(path) if r["run"] not in seen]
+        runs = [r for r in list_runs(path) if wanted(r)]
         if runs:
-            return Path(runs[-1]["path"])
+            return Path((runs[0] if next_run else runs[-1])["path"])
         if not said:
             print(f"waiting for a run in {path} ...", flush=True)
             said = True
@@ -368,13 +389,39 @@ def find_run(path, next_run: bool = False, poll: float = 0.25, timeout: float | 
         time.sleep(poll)
 
 
+def add_ticker(plotter, callback, interval_ms: int = 100) -> None:
+    """Call ``callback(step)`` every ``interval_ms`` while ``plotter`` is shown.
+
+    The interactor is initialized first.  On Windows a VTK timer attaches to
+    the window's handle, and one created before the window exists silently
+    never fires: the window then stays on its first frame."""
+    plotter.iren.initialize()
+    plotter.add_timer_event(max_steps=2 ** 31 - 1, duration=interval_ms, callback=callback)
+
+
+def show_live(view: RunView, events: queue.Queue, title: str = "jig", interval_ms: int = 100,
+              on_tick=None) -> None:
+    """Show ``view`` in a window, feeding it what arrives in ``events``,
+    until the window is closed.  ``on_tick(step)`` runs after each update
+    check (tests use it to close the window)."""
+    def tick(step):
+        if view.drain(events):
+            view.draw()
+        if on_tick is not None:
+            on_tick(step)
+
+    add_ticker(view.plotter, tick, interval_ms)
+    view.plotter.show(title=title)
+
+
 def watch(path, next_run: bool = False, delay: float = 0.0, poll: float = 0.25,
-          screenshot=None, timeout: float | None = None) -> RunView:
+          screenshot=None, timeout: float | None = None,
+          since: datetime | None = None) -> RunView:
     """Show a run, following it until it finishes.
 
     With ``screenshot`` nothing is shown on screen: the run is read to its
     end and the final view saved to that file (PNG)."""
-    run = find_run(path, next_run, poll, timeout)
+    run = find_run(path, next_run, poll, timeout, since)
     reader = RunReader(run)
 
     if screenshot is not None:
@@ -405,22 +452,19 @@ def watch(path, next_run: bool = False, delay: float = 0.0, poll: float = 0.25,
         view.feed(ev)
         view.draw()
 
-    def tick(_step):
-        if view.drain(events):
-            view.draw()
-
-    view.plotter.add_timer_event(max_steps=2 ** 31 - 1, duration=100, callback=tick)
-    view.plotter.show(title=f"jig: {view.start['name']} ({run.name})")
+    show_live(view, events, title=f"jig: {view.start['name']} ({run.name})")
     return view
 
 
 def main(argv=None) -> int:
+    launched = datetime.now(timezone.utc)     # before PyVista loads: --next counts from here
     ap = argparse.ArgumentParser(prog="jig-view", description=(
         "Watch a run recorded by jig.Recorder: a run directory, or a directory of runs "
         "(shows the newest)."))
     ap.add_argument("path", help="run directory, or a directory of runs")
     ap.add_argument("--next", action="store_true",
-                    help="wait for the next run to start in PATH instead of showing the newest")
+                    help="show the first run to start in PATH after jig-view was launched, "
+                         "instead of the newest one (start them in either order)")
     ap.add_argument("--delay", type=float, default=0.0, metavar="S",
                     help="seconds between evaluations, to replay a finished run slowly")
     ap.add_argument("--poll", type=float, default=0.25, metavar="S",
@@ -430,7 +474,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         watch(args.path, next_run=args.next, delay=args.delay, poll=args.poll,
-              screenshot=args.screenshot)
+              screenshot=args.screenshot, since=launched)
     except (FileNotFoundError, TimeoutError, ValueError) as e:
         print(f"jig-view: {e}", file=sys.stderr)
         return 1

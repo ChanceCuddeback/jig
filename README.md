@@ -78,7 +78,7 @@ uv run examples/bracket/bracket.py --quick --backend jax         # same study, J
 uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 6 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                                    # 76 tests, about 4 min
+uv run pytest                                                    # 80 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -184,10 +184,14 @@ It needs the `view` extra (PyVista).
 ```bash
 uv run examples/bracket_generative/bracket_generative.py --quick --record runs   # one terminal
 uv run jig-view runs                                           # another: the newest run in runs/
-uv run jig-view runs --next                    # wait for the next run to start instead
+uv run jig-view runs --next                    # the first run to start after this: launch in any order
 uv run jig-view runs/<run id> --delay 0.05     # replay a finished run slowly
 uv run jig-view runs --screenshot view.png     # no window: save the final view
 ```
+
+The test suite draws the viewer off screen. `JIG_TEST_WINDOWS=1 uv run pytest
+tests/test_view.py` also opens a real window for a few seconds and checks
+that it updates as events arrive.
 
 ![jig-view on the quick generative run](docs/images/jig-view-generative.png)
 

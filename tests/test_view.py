@@ -1,8 +1,14 @@
-"""The PyVista viewer (jig-view), drawn off screen."""
+"""The PyVista viewer (jig-view), drawn off screen.
 
+The live-window test opens a real window; it runs only with
+JIG_TEST_WINDOWS=1."""
+
+import os
 import queue
+import subprocess
 import sys
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
@@ -134,6 +140,93 @@ def test_find_run_picks_the_newest_or_waits_for_the_next(recorded, tmp_path):
                  on_event=jig.Recorder(tmp_path), run_id="late")
     t.join()
     assert found["path"].name == "late"
+
+
+def test_next_counts_a_run_that_started_before_the_viewer_first_looked(tmp_path):
+    """The race that hid runs: viewer and run launched together, the run's
+    folder appears while the viewer is still loading.  --next goes by start
+    time, so the run still counts."""
+    jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=1, verbose=False,
+                 on_event=jig.Recorder(tmp_path), run_id="before")
+    launched = datetime.now(timezone.utc)
+    jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=1, verbose=False,
+                 on_event=jig.Recorder(tmp_path), run_id="together")
+    jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=1, verbose=False,
+                 on_event=jig.Recorder(tmp_path), run_id="after")
+    # Both runs' folders exist before find_run first looks.
+    assert V.find_run(tmp_path, next_run=True, since=launched, timeout=1).name == "together"
+
+
+def test_importing_the_viewer_does_not_load_pyvista():
+    code = "import sys, jig.view; print('pyvista' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"
+
+
+class _Recorder:
+    """Stands in for a plotter and its interactor; logs the calls made on them."""
+
+    def __init__(self, log, name):
+        self._log, self._name = log, name
+
+    def __getattr__(self, attr):
+        if attr == "iren":
+            return _Recorder(self._log, "iren")
+        return lambda *a, **k: self._log.append(f"{self._name}.{attr}")
+
+
+def test_the_timer_is_added_after_the_interactor_is_initialized():
+    log = []
+    V.add_ticker(_Recorder(log, "plotter"), lambda step: None)
+    assert log == ["iren.initialize", "plotter.add_timer_event"]
+
+
+@pytest.mark.skipif(not os.environ.get("JIG_TEST_WINDOWS"),
+                    reason="opens a window; set JIG_TEST_WINDOWS=1 to run")
+def test_live_window_updates_as_events_arrive(recorded):
+    """A real window, in a subprocess: if the timer never fires, show() never
+    returns, and the timeout turns that hang into a failure."""
+    _, runs = recorded
+    try:
+        out = subprocess.run([sys.executable, "-c", LIVE_SCRIPT, str(runs["generate"])],
+                             capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        pytest.fail("the live window never updated: its timer did not fire")
+    assert out.returncode == 0, out.stderr
+    ticks, drawn, evals, total, std = map(float, out.stdout.split()[-5:])
+    assert ticks >= 20 and drawn >= 1
+    assert evals == total                  # every evaluation reached the view
+    assert std > 10                        # and the window shows something
+
+
+LIVE_SCRIPT = """
+import queue, sys
+import jig
+from jig import view as V
+evs = jig.RunReader(sys.argv[1]).events()
+view = V.RunView(window_size=(900, 360))
+for ev in evs[:3]:                          # run.started, grid, round.started: builds the window
+    view.feed(ev)
+view.draw()
+q = queue.Queue()
+for ev in evs[3:]:
+    q.put(ev)
+state = {"ticks": 0, "drawn": 0}
+n_drawn = [0]
+draw = view.draw
+def counting_draw():
+    n_drawn[0] += 1
+    draw()
+view.draw = counting_draw
+def on_tick(step):
+    state["ticks"] += 1
+    if state["ticks"] == 20:
+        img = view.plotter.screenshot(return_img=True)
+        total = sum(e.type == "evaluation" for e in evs)
+        print(state["ticks"], n_drawn[0], len(view.x), total, float(img.std()))
+        view.plotter.close()
+V.show_live(view, q, interval_ms=50, on_tick=on_tick)
+"""
 
 
 def test_cli_saves_a_screenshot(recorded, tmp_path):
