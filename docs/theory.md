@@ -319,7 +319,13 @@ longest axis by a one-node plane, order both halves recursively, then the
 plane), which on 3D grids leaves 26–39% less fill than minimum degree.
 Pivoting is unnecessary for an SPD matrix, and partial pivoting on the
 $E_{\min}$-scale diagonals of void regions blew up fill-in by up to 25×.
-Both solvers are exact to round-off; they differ only in time. Every
+Both solvers are exact to round-off; they differ only in time. Both are
+also deterministic: the solution is bitwise the same on every run and on any
+number of threads (PARDISO with a serial METIS and MKL's conditional
+numerical reproducibility, `iparm(34)`). Gradient-based optimization is not
+stable to round-off: over hundreds of iterations, last-bit differences in
+$\mathbf u$ grow into a different design, so a solver whose rounding depends
+on thread scheduling would make runs unrepeatable. Every
 adjoint solve reuses the factors. The JAX backend offers the same direct path (host
 callback), or Jacobi-preconditioned CG.
 

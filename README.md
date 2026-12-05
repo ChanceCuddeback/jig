@@ -415,7 +415,12 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
   Linux) that is a multithreaded Cholesky; otherwise SciPy's SuperLU, without
   pivoting, on a nested-dissection ordering of the grid. Both agree with the
   previous solver to round-off: within 3e-12 (responses) and 5e-11
-  (gradients), relative, on the 2.5 mm bracket.
+  (gradients), relative, on the 2.5 mm bracket. Both are also bitwise
+  repeatable, on any number of threads (PARDISO runs in MKL's reproducible
+  mode). That matters more than it sounds: over hundreds of iterations an
+  optimizer turns last-bit differences into a different design, and with
+  PARDISO's default settings the generative example returned shapes 5%
+  apart in peak stress depending on how busy the machine was.
   Factorization time on a 16-thread CPU:
 
   | Grid (bracket) | Unknowns | PARDISO | SuperLU, nested dissection | SuperLU, minimum degree (before) |

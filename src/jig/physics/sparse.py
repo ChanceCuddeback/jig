@@ -19,6 +19,9 @@ that depends only on the pattern is done once:
 ``default_sparse_solver()`` picks PARDISO when it is installed, otherwise
 SuperLU; ``JIG_SPARSE_SOLVER=pardiso|superlu`` overrides the choice.  Both
 solve to round-off (relative residual ~1e-12); they differ only in speed.
+Both are deterministic: the same matrix gives bitwise the same solution on
+every run, however many threads MKL uses.  Optimization amplifies last-bit
+differences into different designs, so this is what makes a run repeatable.
 """
 
 from __future__ import annotations
@@ -32,6 +35,8 @@ import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
 SOLVERS = ("pardiso", "superlu")
+# PARDISO's results are bitwise independent of the thread count up to this.
+PARDISO_CNR_THREADS = 32
 
 
 @functools.cache
@@ -193,13 +198,21 @@ class PardisoFactor:
 
         self.pattern = FreeBlockPattern(edof, free, ndof, upper=True)
         s = pypardiso.PyPardisoSolver(mtype=2)
+        # Reproducible: by default the result's last bits depend on how many
+        # threads MKL uses, which drops when the machine is busy, and over
+        # hundreds of optimizer iterations those bits grow into a different
+        # design.  Serial METIS plus a fixed iparm(34) (conditional numerical
+        # reproducibility) make the solution bitwise the same on any number
+        # of threads, for about the same factor time and up to twice the
+        # (small) solve time.
         for i, v in {1: 1,     # use the values below, defaults elsewhere
-                     2: 3,     # parallel METIS nested-dissection ordering
+                     2: 2,     # METIS nested-dissection ordering, serial (deterministic)
                      10: 8,    # pivot perturbation 1e-8 (default for SPD)
                      11: 0,    # no scaling (symmetric matrix)
                      12: 0,    # CSR, not transposed
                      13: 0,    # no weighted matching (symmetric matrix)
                      18: -1,   # report nonzeros in the factor
+                     34: PARDISO_CNR_THREADS,  # reproducible on 1 to this many threads
                      }.items():
             s.set_iparm(i, v)
         self._s = s
