@@ -14,7 +14,7 @@ For the same load case with nothing drawn, see the
 ```bash
 uv run examples/bracket/bracket.py --quick                # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax  # same study, JAX backend
-uv run examples/bracket/bracket.py                        # 2.5 mm grid, then a check at 1.5 mm, about 6 min
+uv run examples/bracket/bracket.py                        # 2.5 mm grid, then a check at 1.5 mm, about 3 min
 ```
 
 Outputs go to `out/` next to the script (`--out` to change it). They are not
@@ -32,8 +32,8 @@ committed; run the example to get them.
 ## Result
 
 AlSi10Mg, 3 kN tip load. Stress limit 133 MPa (yield 200 / 1.5), tip
-deflection ≤ 0.6 mm. Optimized on a 2.5 mm grid (29 evaluations, about 6
-minutes), then checked at 1.5 mm.
+deflection ≤ 0.6 mm. Optimized on a 2.5 mm grid (29 evaluations, about 2.5
+minutes with PARDISO), then checked at 1.5 mm.
 
 | | Initial | Optimized (2.5 mm grid) | Check (1.5 mm grid) |
 |---|---|---|---|

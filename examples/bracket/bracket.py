@@ -11,7 +11,7 @@ steps, only a description of the part and what it must do.
 Outputs go to examples/bracket/out/ (or --out): study.json, result.json,
 STLs of the initial and optimized designs, and plots.
 
-Run:  uv run examples/bracket/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 6 minutes)
+Run:  uv run examples/bracket/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 3 minutes)
       uv run examples/bracket/bracket.py --quick           (coarse grid, under a minute)
       uv run examples/bracket/bracket.py --backend jax     (same study on the JAX backend)
       uv run examples/bracket/bracket.py --record runs     (also record the run; watch it with

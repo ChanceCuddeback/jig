@@ -76,10 +76,10 @@ uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax         # same study, JAX backend
-uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 6 min
+uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 3 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
-uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                                    # 107 tests (one opens a window: skipped by default), about 4 min
+uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 8 min
+uv run pytest                                                    # 109 tests (one opens a window: skipped by default), about 80 s with PARDISO
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -377,11 +377,13 @@ deflection ≤ 0.6 mm, least mass.
 | | [Generative](examples/bracket_generative/), checked at 2 mm | [Parametric](examples/bracket/), checked at 1.5 mm |
 |---|---|---|
 | Mass | **74 g** | 119 g |
-| Peak surface von Mises | 128 MPa (≤ 133) | 179 MPa (fails) |
+| Peak surface von Mises | 126 MPa (≤ 133) | 179 MPa (fails) |
 | Tip deflection | 0.31 mm (≤ 0.6) | 0.38 mm |
 
 The parametric design fails its check because its 4 mm blend is a stress
-concentration a 2.5 mm optimization grid cannot see. The generative example's
+concentration a 2.5 mm optimization grid cannot see. The generative design
+passes on its 2 mm check grid, but its peak, next to the clamped bolt faces,
+climbs on finer grids (140 MPa at 1.25 mm). The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 

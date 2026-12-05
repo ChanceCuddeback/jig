@@ -18,9 +18,9 @@ reloads without re-running the optimization:
     jig.realize(shape, {}, part.domain, resolution=0.5).save_stl("fine.stl")
     jig.verify(part.to_study(shape), {}, voxel=2.0)
 
-Run:  uv run examples/bracket_generative/bracket_generative.py                  (about 11 minutes)
+Run:  uv run examples/bracket_generative/bracket_generative.py                  (about 8 minutes)
       uv run examples/bracket_generative/bracket_generative.py --quick          (5 mm grid, about 2 minutes)
-      uv run examples/bracket_generative/bracket_generative.py --goal stiffness (about 5 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --goal stiffness (about 3 minutes)
       uv run examples/bracket_generative/bracket_generative.py --backend jax
       uv run examples/bracket_generative/bracket_generative.py --record runs    (watch: uv run jig-view runs)
 """
