@@ -5,3 +5,4 @@ __pycache__/
 out/
 .jig_tmp.stl
 .vscode
+.claude/worktrees/

@@ -1,0 +1,89 @@
+---
+name: worktrees
+description: Make every change to jig in its own git worktree so parallel Claude sessions, subagents and the user's own edits never clash in the main checkout. Use before editing any tracked file, when starting a task that will change code, docs, tests or results, when several sessions or agents work on the repo at once, and when finishing, merging or cleaning up work done in a worktree.
+---
+
+# Work in a worktree
+
+Several sessions often work on this repo at once. In the main checkout they
+overwrite each other's files, stage each other's changes and switch
+branches under each other (it has happened: a package rename landed in the
+middle of another session's change, and seven files had to be split by hand
+to commit the two separately). A worktree gives each task its own directory
+and branch over the same repository.
+
+## When
+
+* **Any change to tracked files** starts in a worktree: code, tests, docs,
+  skills, `examples/results/`.
+* Read-only work (questions, reviews, running tests on the current code)
+  can stay in the main checkout.
+* The user can override this ("just edit it here"). Do what they say.
+
+## Start
+
+1. Look before you start: `git worktree list` (other work in progress) and
+   `git status` plus `git branch --show-current` in the main checkout. If the
+   main checkout has changes you did not make, leave them alone and say so.
+2. Make the worktree:
+   * a new session: `claude -w <topic>`;
+   * from inside a session: the `EnterWorktree` tool;
+   * subagents that edit files: `isolation: worktree`.
+
+   Worktrees live in `.claude/worktrees/<topic>/` on branch
+   `worktree-<topic>`. `.claude/settings.json` sets `worktree.baseRef` to
+   `"head"`, so a new worktree starts from the main checkout's current
+   commit. (The default, `"fresh"`, starts from `origin`, and this repo has
+   no remote.) Check that this is the branch the work should land on.
+3. Give the worktree its own environment before running anything:
+
+   ```bash
+   uv sync --extra jax
+   ```
+
+   `.venv/` is per worktree and gitignored, so a new worktree has none. A bare
+   `uv run` would create one *without* JAX, and the JAX tests would then be
+   skipped rather than run. uv's cache makes this quick.
+
+## While working
+
+* Stay inside the worktree. Do not edit files in the main checkout or in
+  another worktree.
+* Long runs (examples, convergence studies) still write to the session
+  scratchpad, never into the repo, until they are final (`refresh-examples`).
+* Commit only when the user asks.
+
+## Finish
+
+When the user asks to merge:
+
+1. In the worktree, bring the branch up to date with its target and run the
+   full suite there:
+
+   ```bash
+   git rebase <target>
+   uv run pytest -q
+   ```
+
+2. Fast-forward the target. Git will not update a branch that is checked out
+   in another worktree from here, so merge in the main checkout, and only if
+   its `git status` is clean. If it is not, stop and ask the user:
+
+   ```bash
+   git -C <main checkout> merge --ff-only worktree-<topic>
+   ```
+
+3. Clean up: `git worktree remove .claude/worktrees/<topic>` and
+   `git branch -d worktree-<topic>`. Ending a `claude -w` session offers the
+   same, but it keeps a worktree that still holds changes.
+
+Report what was merged, onto which branch, and the test result. Never say
+work is on `main` without checking `git branch --show-current`.
+
+## Reference
+
+Claude Code docs: [worktrees](https://code.claude.com/docs/en/worktrees.md)
+(the `-w` flag, cleanup, `worktree.baseRef`, `.worktreeinclude`),
+[subagents](https://code.claude.com/docs/en/sub-agents.md) (`isolation`).
+This repo needs no `.worktreeinclude`, because it has no gitignored secrets
+or config to copy.

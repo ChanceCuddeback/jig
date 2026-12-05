@@ -33,6 +33,8 @@ uv run examples/bracket.py --quick          # smoke test, <1 min
 
 ## Working rules
 
+* Make changes to tracked files in a git worktree, not the main checkout:
+  follow the `worktrees` skill. Several sessions share this repo.
 * The **shape check** (`verify`, `generate(check_voxel=...)`) is what a
   design is judged on, never the density model's own numbers.
 * Physics changes: follow the `physics-change` skill. New responses:
