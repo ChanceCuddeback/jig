@@ -79,7 +79,15 @@ uv run examples/bracket/bracket.py                               # 2.5 mm grid, 
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 11 min
 uv run pytest                                                    # 76 tests, about 4 min
+uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
+
+`scripts/test_report.py` runs the suite and writes `reports/tests/<time>_<commit>/`
+(gitignored): a `report.md` with failures, skipped tests and why, the slowest
+tests, time per file and what changed since the previous report, plus
+`results.json` and `junit.xml`. `--profile` adds cProfile hotspots and a
+`profile.pstats`. Arguments after `--` go to pytest. It exits with pytest's
+code.
 
 ## Backends
 

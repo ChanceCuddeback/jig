@@ -74,8 +74,13 @@ When the user asks to merge:
 
    ```bash
    git rebase <target>
-   uv run pytest -q
+   uv run scripts/test_report.py
    ```
+
+   It runs the full suite and writes a report to `reports/tests/` in the
+   main checkout. Read its top lines: skipped tests (missing extras) and
+   "Newly failing" or "Slower" entries since the previous report need a
+   word in your summary to the user.
 
 2. Fast-forward the target. Git will not update a branch that is checked out
    in another worktree from here, so merge in the main checkout, and only if
