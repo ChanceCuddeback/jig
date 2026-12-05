@@ -94,6 +94,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\lambda$ | Adjoint vector |
 | $\tau$ | Iso-level at which a density field is cut into a shape |
 | $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
+| $\lambda_{\text{oc}},\ \zeta$ | Optimality-criteria multiplier and damping exponent (§10.3) |
 
 ---
 
@@ -910,6 +911,41 @@ run in `rounds`: $c$ is recalibrated with $\gamma = 1$ between rounds, so
 that within a round the constraint function is fixed and smooth, as SLSQP's
 line search assumes.
 
+### 10.3 Optimality criteria (generation, `optimizer="oc"`)
+
+This is the classic fixed-point update for least compliance under one
+material budget (Bendsøe & Sigmund 2003, §1.2), in the variables
+$\mathbf z$ of §9.4. With the problem normalized as in §10.1 ($f_0$ the
+compliance and $f_1 = g/\hat g - 1$ the volume or mass limit), each step is
+
+$$
+z_j^{\text{new}} = \operatorname{clamp}\!\Big(\max(z_j, 10^{-3})\,
+\Big(\frac{\max(-\partial_j f_0,\ 0)}{\lambda_{\text{oc}}\,\max(\partial_j f_1,\ 10^{-12})}\Big)^{\zeta},\
+\ \max(0, z_j - m),\ \ \min(1, z_j + m)\Big),
+\tag{10.3}
+$$
+
+with damping $\zeta = 1/2$ (`damping`) and the move limit $m$ of §9.5
+($m_0 = 0.2$). The multiplier $\lambda_{\text{oc}}$ is found by bisection
+in $\log\lambda_{\text{oc}}$ so that the **linearized** constraint holds:
+
+$$
+f_1(\mathbf z) + \nabla f_1\cdot(\mathbf z^{\text{new}} - \mathbf z) \le 0 .
+\tag{10.4}
+$$
+
+**Assumptions.** The update is the stationarity condition of the
+Lagrangian, rearranged as a fixed point. It is valid when $\partial_j f_0
+\le 0$ (adding material stiffens) and $\partial_j f_1 > 0$ (adding material
+costs). That holds for compliance against volume or mass, and `supports`
+refuses every other problem. Filtering and projection can make a few
+$\partial_j f_0$ slightly positive. Those variables are moved down to their
+lower bound, which is approximate. With projection, $f_1$ is nonlinear in
+$\mathbf z$, so (10.4) is met only to first order. In practice the true
+volume ends a few per cent under the limit; on the small cantilever of
+`tests/test_generative.py` it was −1.9% after 80 iterations. The floor of
+$10^{-3}$ lets a variable that reached 0 grow again.
+
 ---
 
 ## 11. From density to shape
@@ -1138,9 +1174,10 @@ Other tests cover:
   through filter and projection (model B, several $\beta$) match central
   finite differences. The JAX backend matches the NumPy values and
   gradients.
-- **Optimizers:** the refactor that made the optimizer pluggable left
-  MMA's results bit-identical, and a test optimizer exercises every hook of
-  the protocol (`tests/test_optimizers.py`).
+- **Optimizers:** OC lowers compliance while keeping the volume limit,
+  and refuses problems it cannot solve (§10.3). The refactor that made the
+  optimizer pluggable left MMA's results bit-identical
+  (`tests/test_optimizers.py`).
 - **Generation building blocks:** MMA on Svanberg's test problem, filter
   rows summing to 1, the projection derivative, and regional boxes
   partitioning the elements.
@@ -1238,6 +1275,7 @@ Other tests cover:
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
 | $m = m_0\min(1, 4/\beta)$, asymptote reset | `MMAOptimizer.phase` | `optimizers.py` |
 | $f_0$, $f_i$ and gradients in $\mathbf z$; probe | `problem_values`, `trial` | `topology.py` `_generate` |
+| $\lambda_{\text{oc}},\ \zeta$ (10.3) | `lam`, `OCOptimizer.damping` | `optimizers.py` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 

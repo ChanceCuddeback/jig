@@ -79,7 +79,7 @@ uv run examples/bracket/bracket.py --quick --backend jax         # same study, J
 uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 3 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 8 min
-uv run pytest                                                    # 116 tests (one opens a window: skipped by default), about 80 s with PARDISO
+uv run pytest                                                    # 120 tests (one opens a window: skipped by default), about 80 s with PARDISO
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -291,7 +291,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. |
-| Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer="mma")` (MMA, Svanberg, the default and so far the only one) or an `Optimizer` instance. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
+| Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.MMAOptimizer(move=0.1)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
 
 ## Theory

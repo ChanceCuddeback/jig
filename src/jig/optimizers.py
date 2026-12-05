@@ -203,3 +203,62 @@ class MMAOptimizer(Optimizer):
     def options(self) -> dict[str, Any]:
         return {"move": self.move, "asyinit": self.asyinit, "asyincr": self.asyincr,
                 "asydecr": self.asydecr}
+
+
+@register_optimizer
+@dataclass(repr=False)
+class OCOptimizer(Optimizer):
+    """Optimality criteria (Bendsøe & Sigmund 2003, §1.2): the classic update
+    for least compliance under one volume or mass limit.
+
+    Each step scales every variable by ``(-df0 / (lam * dg))**damping`` within the
+    move limit, with the multiplier ``lam`` found by bisection so that the
+    linearized constraint is met.  One analysis per step and no history.  It
+    assumes the objective falls as material is added and the constraint
+    rises, which holds for compliance against volume or mass and for nothing
+    else here, so ``supports`` refuses other problems.  ``move`` shrinks with
+    beta as MMA's does."""
+
+    name: ClassVar[str] = "oc"
+    move: float = 0.2
+    damping: float = 0.5
+    _move_now: float | None = field(default=None, init=False, repr=False)
+
+    def supports(self, problem: Problem) -> str | None:
+        if problem.maximize or problem.objective_kind != "Compliance":
+            return "optimality criteria minimize compliance only"
+        if (problem.m != 1 or problem.constraints[0].kind not in ("Volume", "Mass")
+                or problem.constraints[0].sense != "<="):
+            return "optimality criteria need exactly one constraint: a volume or mass limit (<=)"
+        return None
+
+    def setup(self, problem: Problem) -> None:
+        super().setup(problem)
+        self._move_now = self.move
+
+    def step(self, z, f0, df0, g, dg, probe=None):
+        z = np.asarray(z, float)
+        lo = np.maximum(self.problem.lo, z - self._move_now)
+        hi = np.minimum(self.problem.hi, z + self._move_now)
+        # Where the sensitivities have the wrong sign (filter and projection
+        # can make a few slightly positive), the variable just moves down.
+        ratio = np.maximum(-np.asarray(df0, float), 0.0) / np.maximum(dg[0], 1e-12)
+        base = np.maximum(z, 1e-3)          # so a variable at 0 can grow again
+        l1, l2 = 1e-12, 1e12
+        while l2 / l1 > 1 + 1e-9:           # bisection in log(lam): it spans decades
+            lam = np.sqrt(l1 * l2)
+            if g[0] + dg[0] @ (np.clip(base * (ratio / lam) ** self.damping, lo, hi) - z) > 0:
+                l1 = lam
+            else:
+                l2 = lam
+        return np.clip(base * (ratio / l2) ** self.damping, lo, hi)   # the feasible side
+
+    def phase(self, change: Phase) -> None:
+        if change.reason == "beta":
+            self._move_now = self.move * min(1.0, 4.0 / change.beta)
+
+    def info(self) -> dict[str, Any]:
+        return {"move": self._move_now}
+
+    def options(self) -> dict[str, Any]:
+        return {"move": self.move, "damping": self.damping}

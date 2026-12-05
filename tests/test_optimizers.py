@@ -140,6 +140,33 @@ def test_an_optimizer_can_refuse_a_problem(monkeypatch):
         jig.generate(p, optimizer="spy", **RUN)
 
 
+# -- Optimality criteria -----------------------------------------------------------
+
+def test_oc_lowers_compliance_and_keeps_the_volume_limit():
+    seen = []
+    res = jig.generate(small_part(), optimizer="oc", maxiter=30, beta_every=8, verbose=False,
+                       on_event=seen.append)
+    assert res.final.responses["volume"] <= 1200.0 * 1.005
+    assert res.final.responses["compliance"] < 0.5 * res.history[0]["compliance"]
+    assert all(e.data["optimizer"]["probes"] == 0 for e in seen if e.type == "evaluation")
+
+
+@pytest.mark.parametrize("make, reason", [
+    (stress_part, "compliance only"),
+    (lambda: _with(small_part(), constraints=[]), "exactly one constraint"),
+    (lambda: _with(small_part(), constraints=[jig.Volume() >= 100.0]), "exactly one constraint"),
+])
+def test_oc_refuses_problems_it_cannot_solve(make, reason):
+    with pytest.raises(ValueError, match=reason):
+        jig.generate(make(), optimizer="oc", **RUN)
+
+
+def _with(part, **kw):
+    for k, v in kw.items():
+        setattr(part, k, v)
+    return part
+
+
 def test_problem_describes_the_constraints():
     p = O.Problem(n=3, lo=0.0, hi=1.0, objective="mass", objective_kind="Mass", maximize=False,
                   constraints=(O.ConstraintInfo("s[0]", "MaxVonMises", "<=", 0),
