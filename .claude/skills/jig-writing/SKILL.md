@@ -43,8 +43,9 @@ can check every claim.
 
 The same fact often lives in several places. Change them together:
 
-* README result sections ↔ `examples/results/*` ↔ the examples' `Run:`
-  docstrings (times, grids).
+* Example READMEs (`examples/<name>/README.md`) ↔ the README "Examples"
+  summary table ↔ the examples' `Run:` docstrings (times, grids) ↔ the
+  run logs they were taken from.
 * README validation table ↔ `docs/theory.md` §13.1 ↔ tolerances in
   `tests/test_validation.py`.
 * Test count in "Install and run" ↔ `uv run pytest` output.

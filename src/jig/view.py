@@ -3,7 +3,7 @@
 ``jig-view`` follows a run directory written by ``jig.Recorder`` while the
 run is still going, or replays one that has finished::
 
-    uv run examples/bracket_generative.py --record runs     # one terminal
+    uv run examples/bracket_generative/bracket_generative.py --record runs     # one terminal
     uv run jig-view runs                                     # another
 
 The window shows the current design as a surface coloured by von Mises

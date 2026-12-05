@@ -13,7 +13,6 @@ pv = pytest.importorskip("pyvista", reason="the viewer needs the view extra")
 import jig  # noqa: E402
 from jig import view as V  # noqa: E402
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bracket import build_study  # noqa: E402
 from test_events import stress_part  # noqa: E402

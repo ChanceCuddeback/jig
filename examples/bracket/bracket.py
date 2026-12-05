@@ -8,11 +8,14 @@ mass, subject to a stress limit and a tip-deflection limit.
 Everything below the imports is a *declaration*: there are no modelling
 steps, only a description of the part and what it must do.
 
-Run:  uv run examples/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 6 minutes)
-      uv run examples/bracket.py --quick           (coarse grid, under a minute)
-      uv run examples/bracket.py --backend jax     (same study on the JAX backend)
-      uv run examples/bracket.py --record runs     (also record the run; watch it with
-                                                    `uv run jig-view runs`)
+Outputs go to examples/bracket/out/ (or --out): study.json, result.json,
+STLs of the initial and optimized designs, and plots.
+
+Run:  uv run examples/bracket/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 6 minutes)
+      uv run examples/bracket/bracket.py --quick           (coarse grid, under a minute)
+      uv run examples/bracket/bracket.py --backend jax     (same study on the JAX backend)
+      uv run examples/bracket/bracket.py --record runs     (also record the run; watch it with
+                                                            `uv run jig-view runs`)
 """
 
 from __future__ import annotations
@@ -85,7 +88,7 @@ def build_study(voxel: float = 10.0 / 3.0) -> jig.Study:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="coarse grid, few iterations")
-    ap.add_argument("--out", default="out/bracket")
+    ap.add_argument("--out", default=Path(__file__).parent / "out")
     ap.add_argument("--backend", default="numpy", help="analysis backend: numpy | jax | jax-cg")
     ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()

@@ -73,12 +73,12 @@ uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (PyVista)
 
-uv run examples/bracket.py --quick                   # 4 mm grid, under a minute
-uv run examples/bracket.py --quick --backend jax     # same study, JAX backend
-uv run examples/bracket.py                           # 2.5 mm grid, then a check at 1.5 mm, about 6 min
-uv run examples/bracket_generative.py --quick        # generative, 5 mm grid, about 2 min
-uv run examples/bracket_generative.py                # generative, 3.3 mm grid, checked at 2 mm, about 11 min
-uv run pytest                                        # 76 tests, about 4 min
+uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
+uv run examples/bracket/bracket.py --quick --backend jax         # same study, JAX backend
+uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 6 min
+uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
+uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 11 min
+uv run pytest                                                    # 76 tests, about 4 min
 ```
 
 ## Backends
@@ -174,7 +174,7 @@ services built on them.
 It needs the `view` extra (PyVista).
 
 ```bash
-uv run examples/bracket_generative.py --quick --record runs   # one terminal
+uv run examples/bracket_generative/bracket_generative.py --quick --record runs   # one terminal
 uv run jig-view runs                                           # another: the newest run in runs/
 uv run jig-view runs --next                    # wait for the next run to start instead
 uv run jig-view runs/<run id> --delay 0.05     # replay a finished run slowly
@@ -303,108 +303,23 @@ into a symmetric pair. To model a symmetric pair of bolts, declare both, as
 the examples do. Mean displacements average over the full region (the
 mirror image counts).
 
-## Generative bracket result (examples/bracket_generative.py)
+## Examples
 
-Same load case and limits as the parametric bracket below (AlSi10Mg, 3 kN at
-the arm tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa = yield / 1.5,
-tip deflection ≤ 0.6 mm, least mass), but nothing is drawn: four
-`BoltHole`s, a `LoadPad` and a cable-run `KeepOut`. 3.3 mm density grid,
-380 MMA iterations with the shape checked at 2 mm, 10 minutes on the numpy
-backend.
+Each example in [`examples/`](examples/) has its own folder and README with
+the full results. Both use the same load case: AlSi10Mg, 3 kN at the arm
+tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa (yield / 1.5) and tip
+deflection ≤ 0.6 mm, least mass.
 
-| | Generated shape, checked at 2 mm | Parametric optimum, checked at 1.5 mm |
+| | [Generative](examples/bracket_generative/), checked at 2 mm | [Parametric](examples/bracket/), checked at 1.5 mm |
 |---|---|---|
 | Mass | **74 g** | 119 g |
 | Peak surface von Mises | 128 MPa (≤ 133) | 179 MPa (fails) |
 | Tip deflection | 0.31 mm (≤ 0.6) | 0.38 mm |
 
-![generated bracket](examples/results/bracket_generative.png)
-
-It found a truss on its own: a top chord from the upper bolts to the pad, a
-long diagonal from the lower bolts that passes under the cable run, and
-bracing between them. It is 38% lighter than the sized parametric design and,
-unlike it, meets the stress limit on its check grid. The check is converged:
-the same shape reads 73.2 g, 125 MPa and 0.32 mm at 1.67 mm. At 2.5 mm it
-reads 149 MPa, because its thinnest members are under four voxels thick
-there (see "Validation"), which is why the example checks at 2 mm. The holes
-in the exported STL are the exact cylinders, not voxels.
-
-### How stress is constrained
-
-* **Aggregate.** Peak stress is a p-norm (P = 8) of relaxed element stress
-  `rho^0.5 * von_mises`, rescaled every iteration so it tracks the true
-  peak. One aggregate over the whole part is too blunt, so `generate`
-  splits each stress limit into 8 regional ones (boxes holding equal
-  numbers of elements) and keeps the original as a monitored response.
-* **Singularities.** Bolt faces are rigid clamps, whose edges have
-  unbounded stress at any mesh size. `MaxVonMises(ignore_near_bcs=mm)`
-  leaves elements that close to a support or load out of the response;
-  `within=shape` restricts it to a region.
-* **Check and correct.** The density model is not the part. With
-  `check_voxel`, `generate` builds the shape, re-analyses it on that grid,
-  and re-aims the model's targets by the ratio of shape to model
-  (tightening when the shape fails, loosening a little when it has more
-  than 10% slack), then refines. It returns the lightest round that passed,
-  marked `OK*` in the report if it is within `check_tol` (2%) of a limit.
-  The density model reads stress well below the shape (its element-centre
-  stress has no surface recovery yet; roadmap item 2), so it takes three
-  corrections here:
-
-  | Round | Model target | Shape stress | Shape deflection |
-  |---|---|---|---|
-  | 0 | 133 | 173 MPa (fails) | 0.44 mm |
-  | 1 | 100 | 161 MPa (fails) | 0.41 mm |
-  | 2 | 83 | 152 MPa (fails) | 0.36 mm |
-  | 3 (returned) | 74 | 128 MPa | 0.31 mm |
-
-  ![history](examples/results/bracket_generative_history.png)
-
-Caveats:
-
-* **Resolve the members.** The model reads stress faithfully only when
-  members are at least about 3 voxels thick; set
-  `Process(min_feature=...)` to 2.5 to 3 voxels. Thinner members read 3 to 9
-  times low on the shape, and the corrections then oscillate.
-* **The result is conservative, not optimal.** The correction works on
-  ratios, so it lands below the limit (128 of 133 MPa here), and here
-  deflection ends well inside its limit (0.31 of 0.6 mm) because stress
-  governs. More `check_rounds` narrow the gap at about two minutes per round.
-* The check is a finite-cell analysis with surface recovery (see "Analysis
-  model"), not a sign-off: confirm with a body-fitted solver.
-
-`--goal stiffness` (least compliance for at most 100 g; stress monitored,
-not constrained) is kept for comparison in
-`examples/results/bracket_generative_stiffness*` (5 minutes). Checked at
-2 mm it reaches 0.25 mm at 100 g, stiffer than the stress-limited part, but
-peaks at 167 MPa, over the limit: a stiffness optimum is not a strength
-optimum.
-
-## Bracket result (examples/bracket.py)
-
-AlSi10Mg, 3 kN tip load. Stress limit 133 MPa (yield 200 / 1.5), tip
-deflection ≤ 0.6 mm. Optimized on a 2.5 mm grid (29 evaluations, about 6
-minutes), then checked at 1.5 mm.
-
-| | Initial | Optimized (2.5 mm grid) | Check (1.5 mm grid) |
-|---|---|---|---|
-| Mass | 206 g | 118 g | 119 g |
-| Peak surface von Mises | 234 MPa (fails) | 132 MPa | **179 MPa (fails)** |
-| Tip deflection | 0.63 mm | 0.36 mm | 0.38 mm |
-
-The optimizer turned the bracket into a triangular truss: the strut head
-moved to the arm tip and the foot to the bottom of the plate, and the plate
-and arm thinned to their bounds or to the stress limit. Deflection and mass
-agree between grids to 1-4%.
-
-**Stress does not, and that is the geometry, not noise.** The peak sits in
-the 4 mm blend where the arm meets the plate. A fillet that small is a real
-stress concentration, and its peak climbs as the grid resolves it: 132 MPa
-at 2.5 mm, 167 at 2.0, 179 at 1.5. A 2.5 mm grid cannot see a 4 mm radius.
-The design is sized against a concentration it under-reads, so it fails the
-check. The fix is in the model, not the solver: a larger blend radius (or
-one that is a design parameter), or optimizing on the grid you check on.
-Before v0.2 this example appeared to pass at 3.3 mm and read 150 MPa at 2 mm;
-the old element-centre stress under-read both.
+The parametric design fails its check because its 4 mm blend is a stress
+concentration a 2.5 mm optimization grid cannot see. The generative example's
+README also explains how `generate` constrains stress: regional p-norm
+aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 
 ## Accuracy and limits (v0.2)
 
@@ -441,8 +356,8 @@ the old element-centre stress under-read both.
 
 ## Roadmap
 
-1. **Generative: finer grids.** Stress-constrained generation works (see
-   above) but needs members at least ~3 voxels thick for the density model
+1. **Generative: finer grids.** Stress-constrained generation works (see the
+   [generative example](examples/bracket_generative/)) but needs members at least ~3 voxels thick for the density model
    to read stress faithfully. Finer grids need item 3.
 2. **Stress fidelity:** surface stress recovery for shapes is done (v0.2).
    Next: the same for the density model, so the generative model reads

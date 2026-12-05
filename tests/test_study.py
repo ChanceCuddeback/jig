@@ -1,15 +1,12 @@
 """End-to-end checks on the bracket study: gradients, serialization, optimization."""
 
 import json
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 import jig
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket import build_study  # noqa: E402
 
 

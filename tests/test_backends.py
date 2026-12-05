@@ -1,7 +1,5 @@
 """Backend interface: registry, and agreement between analysis backends."""
 
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -9,7 +7,6 @@ import pytest
 import jig
 from jig.backends import Realized
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket import build_study  # noqa: E402
 
 needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")

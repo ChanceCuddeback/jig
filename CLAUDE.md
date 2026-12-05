@@ -10,7 +10,7 @@ manual for all the math.
 uv sync                      # install (Python 3.13 via uv)
 uv run pytest -q             # full suite, ~4 min
 uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
-uv run examples/bracket.py --quick          # smoke test, <1 min
+uv run examples/bracket/bracket.py --quick  # smoke test, <1 min
 uv sync --extra jax --extra view            # + JAX backend and the jig-view viewer
 uv run jig-view <runs dir> --screenshot x.png   # render a recorded run off screen
 ```

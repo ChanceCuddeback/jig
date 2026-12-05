@@ -1,28 +1,28 @@
 """The wall bracket again, but defined only by what it must do.
 
-examples/bracket.py draws a plate, an arm and a strut and lets the optimizer
+examples/bracket/bracket.py draws a plate, an arm and a strut and lets the optimizer
 size them.  Here nothing is drawn.  The part is four M6 bolt holes on the
 wall, a pad that carries 3 kN at the far end, and a cable run that must stay
 clear.  ``jig.generate`` decides where material goes.
 
-The default goal matches examples/bracket.py: least mass with peak stress
+The default goal matches examples/bracket/bracket.py: least mass with peak stress
 under yield / 1.5 and tip deflection under 0.6 mm, checked on the generated
 shape itself (not just the coarse density model).  ``--goal stiffness``
 instead makes it as stiff as possible for at most 100 g.
 
-Outputs (in --out): part.json (the requirements), shape.json (the generated
+Outputs go to examples/bracket_generative/out/<goal>/ (or --out): part.json (the requirements), shape.json (the generated
 design), result.json (responses and history), an STL and plots.  The shape
 reloads without re-running the optimization:
 
-    shape = jig.load("out/bracket_generative/shape.json")
+    shape = jig.load("examples/bracket_generative/out/mass/shape.json")
     jig.realize(shape, {}, part.domain, resolution=0.5).save_stl("fine.stl")
     jig.verify(part.to_study(shape), {}, voxel=2.0)
 
-Run:  uv run examples/bracket_generative.py                    (about 11 minutes)
-      uv run examples/bracket_generative.py --quick            (5 mm grid, about 2 minutes)
-      uv run examples/bracket_generative.py --goal stiffness
-      uv run examples/bracket_generative.py --backend jax
-      uv run examples/bracket_generative.py --record runs    (watch: uv run jig-view runs)
+Run:  uv run examples/bracket_generative/bracket_generative.py                  (about 11 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --quick          (5 mm grid, about 2 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --goal stiffness (about 5 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --backend jax
+      uv run examples/bracket_generative/bracket_generative.py --record runs    (watch: uv run jig-view runs)
 """
 
 from __future__ import annotations
@@ -79,10 +79,10 @@ def main():
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--backend", default="numpy", help="numpy | jax")
     ap.add_argument("--goal", default="mass", help="mass (stress + deflection limits) | stiffness")
-    ap.add_argument("--out", default="out/bracket_generative")
+    ap.add_argument("--out", default=None, help="output directory (default: out/<goal> next to this script)")
     ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()
-    out = Path(args.out)
+    out = Path(args.out) if args.out else Path(__file__).parent / "out" / args.goal
     out.mkdir(parents=True, exist_ok=True)
 
     voxel = 5.0 if args.quick else 10.0 / 3.0

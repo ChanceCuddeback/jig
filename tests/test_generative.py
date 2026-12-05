@@ -1,8 +1,6 @@
 """Generative design: interfaces, MMA, filter/projection chain, end to end."""
 
 import json
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,7 +10,6 @@ from jig import geometry as G
 from jig.mma import MMA
 from jig.topology import DesignMap, density_filter, project, regional_boxes
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
 from bracket_generative import build_part  # noqa: E402
 
 needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")

@@ -15,7 +15,7 @@ and branch over the same repository.
 ## When
 
 * **Any change to tracked files** starts in a worktree: code, tests, docs,
-  skills, `examples/results/`.
+  skills, example READMEs.
 * Read-only work (questions, reviews, running tests on the current code)
   can stay in the main checkout.
 * The user can override this ("just edit it here"). Do what they say.
