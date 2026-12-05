@@ -75,7 +75,7 @@ def _violation(c, responses) -> float:
 
 
 def verify(study: Study, values: dict, voxel: float,
-           backend: "str | AnalysisBackend" = "numpy") -> Evaluation:
+           backend: "str | AnalysisBackend" = "auto") -> Evaluation:
     """Re-analyse a design on a different (normally finer) grid, reporting the
     true peak stress.  The study itself is not modified.  Verifying on a
     different backend from the one that optimized is a cheap cross-check."""
@@ -98,13 +98,15 @@ def calibrate_stress(an: "Analysis", ev: Evaluation) -> None:
 
 
 def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-4,
-             verbose: bool = True, backend: "str | AnalysisBackend" = "numpy",
+             verbose: bool = True, backend: "str | AnalysisBackend" = "auto",
              on_event=None, run_id: str | None = None) -> OptResult:
     """Minimize the study's objective subject to its constraints.
 
-    ``backend`` picks the analysis backend by name (``"numpy"``, ``"jax"``) or
-    instance (``JaxBackend(solver="cg")``).  Results do not depend on it
-    beyond solver tolerance.
+    ``backend`` picks the analysis backend by name (``"numpy"``, ``"jax"``,
+    ``"jax-cg"``) or instance (``JaxBackend(solver="cg")``).  The default,
+    ``"auto"``, is ``jax-cg`` when JAX is installed and ``numpy`` otherwise
+    (``$JIG_BACKEND`` overrides it).  Results do not depend on it beyond
+    solver tolerance.
 
     ``on_event`` is a listener or a list of listeners (``jig.events``,
     ``docs/icd.md``): each is called with every event of the run, such as one

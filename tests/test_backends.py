@@ -33,6 +33,35 @@ def test_unknown_backend_is_a_clear_error(study):
         study.analysis("nope")
 
 
+@pytest.mark.parametrize("pardiso, jax, expected", [
+    (True, True, "numpy"), (True, False, "numpy"), (False, True, "jax-cg"), (False, False, "numpy")])
+def test_auto_prefers_pardiso_then_jax_cg_then_numpy(monkeypatch, pardiso, jax, expected):
+    from jig.physics import sparse
+    if expected == "jax-cg" and not jig.JaxBackend.is_available():
+        pytest.skip("jax not installed")
+    monkeypatch.delenv("JIG_BACKEND", raising=False)
+    monkeypatch.setattr(sparse, "pardiso_available", lambda: pardiso)
+    monkeypatch.setattr(jig.JaxBackend, "is_available", classmethod(lambda cls: jax))
+    assert jig.default_analysis_backend() == expected
+    be = jig.get_analysis_backend()
+    if expected == "jax-cg":
+        assert isinstance(be, jig.JaxBackend) and be.solver == "cg"
+    else:
+        assert isinstance(be, jig.NumpyBackend)
+
+
+def test_jig_backend_env_overrides_auto(monkeypatch):
+    monkeypatch.setenv("JIG_BACKEND", "numpy")
+    assert isinstance(jig.get_analysis_backend(), jig.NumpyBackend)
+    assert isinstance(jig.get_analysis_backend(None), jig.NumpyBackend)
+
+
+@needs_jax
+def test_jax_cg_preset_takes_extra_options():
+    be = jig.get_analysis_backend("jax-cg", tol=1e-8)
+    assert isinstance(be, jig.JaxBackend) and be.solver == "cg" and be.tol == 1e-8
+
+
 def test_backend_accepts_name_options_or_instance():
     assert isinstance(jig.get_analysis_backend("numpy"), jig.NumpyBackend)
     be = jig.NumpyBackend()

@@ -11,9 +11,10 @@ steps, only a description of the part and what it must do.
 Outputs go to examples/bracket/out/ (or --out): study.json, result.json,
 STLs of the initial and optimized designs, and plots.
 
-Run:  uv run examples/bracket/bracket.py                   (2.5 mm grid, then a 1.5 mm check: about 3 minutes)
+Run:  uv run examples/bracket/bracket.py                   (1.5 mm grid, then a 1 mm check: about 28 minutes
+                                                            with PARDISO)
       uv run examples/bracket/bracket.py --quick           (coarse grid, under a minute)
-      uv run examples/bracket/bracket.py --backend jax     (same study on the JAX backend)
+      uv run examples/bracket/bracket.py --backend jax-cg  (same study on the JAX CG backend)
       uv run examples/bracket/bracket.py --record runs     (also record the run; watch it with
                                                             `uv run jig-view runs`)
 """
@@ -89,25 +90,29 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="coarse grid, few iterations")
     ap.add_argument("--out", default=Path(__file__).parent / "out")
-    ap.add_argument("--backend", default="numpy", help="analysis backend: numpy | jax | jax-cg")
+    ap.add_argument("--backend", default="auto",
+                    help="analysis backend: auto (numpy + PARDISO, else jax-cg, else numpy) | numpy | jax | jax-cg")
     ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
-    # 2.5 mm puts 2.5 voxels through the thinnest member the bounds allow
-    # (6 mm): about the least the analysis can read (README, "Analysis model").
-    study = build_study(voxel=4.0 if args.quick else 2.5)
+    # 1.5 mm puts 4 voxels through the thinnest member the bounds allow (6 mm)
+    # and 2.7 across the 4 mm blend, where the peak stress sits: the
+    # resolution at which the validation cases read within a few percent
+    # (README, "Analysis model").  The check at 1.0 mm puts 6 voxels through
+    # that member and 4 across the blend.
+    study = build_study(voxel=4.0 if args.quick else 1.5)
     (out / "study.json").write_text(study.to_json(indent=2))
 
-    backend = jig.JaxBackend(solver="cg") if args.backend == "jax-cg" else args.backend
+    backend = args.backend
     result = jig.optimize(study, rounds=1 if args.quick else 3,
                          maxiter=15 if args.quick else 40, verbose=True, backend=backend,
                          on_event=jig.Recorder(args.record) if args.record else None)
     print(result.report())
 
     # Independent check on a finer grid: optimizers exploit discretization error.
-    fine = jig.verify(study, result.values, voxel=2.5 if args.quick else 1.5, backend=backend)
+    fine = jig.verify(study, result.values, voxel=2.5 if args.quick else 1.0, backend=backend)
     print("\nVerification on a finer grid:")
     print(fine.summary())
     (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))

@@ -28,6 +28,7 @@ PicoPie) stay optional.
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -186,13 +187,43 @@ def register_realization(cls: type[RealizationBackend]) -> type[RealizationBacke
     return cls
 
 
+# Named presets of a registered backend: name -> (backend, constructor options).
+_ANALYSIS_PRESETS: dict[str, tuple[str, dict]] = {"jax-cg": ("jax", {"solver": "cg"})}
+
+
+def default_analysis_backend() -> str:
+    """The backend ``"auto"`` stands for: ``$JIG_BACKEND`` if set; otherwise
+    ``"numpy"`` when PARDISO is installed (the ``pardiso`` extra); otherwise
+    ``"jax-cg"`` when JAX is installed; otherwise ``"numpy"`` (SuperLU).
+
+    The direct solve with PARDISO is the fastest on every grid measured on
+    the example bracket (``benchmarks/profile_backends.py``).  Without it,
+    matrix-free CG reaches grids that SuperLU's factor does not fit in
+    memory."""
+    env = os.environ.get("JIG_BACKEND")
+    if env:
+        return env
+    from ..physics.sparse import pardiso_available
+    if pardiso_available():
+        return "numpy"
+    jax_cls = _ANALYSIS.get("jax")
+    return "jax-cg" if jax_cls is not None and jax_cls.is_available() else "numpy"
+
+
 def _resolve(spec, registry, kind, **options):
     if isinstance(spec, (AnalysisBackend, RealizationBackend)):
         if options:
             raise TypeError("pass options to the backend constructor, not alongside an instance")
         return spec
+    if registry is _ANALYSIS:
+        if spec is None or spec == "auto":
+            spec = default_analysis_backend()
+        if spec in _ANALYSIS_PRESETS:
+            spec, preset = _ANALYSIS_PRESETS[spec]
+            options = {**preset, **options}
     if spec not in registry:
-        raise KeyError(f"unknown {kind} backend {spec!r}; known: {sorted(registry)}")
+        known = sorted(registry) + (sorted(_ANALYSIS_PRESETS) + ["auto"] if registry is _ANALYSIS else [])
+        raise KeyError(f"unknown {kind} backend {spec!r}; known: {known}")
     cls = registry[spec]
     if not cls.is_available():
         raise ImportError(f"{kind} backend {spec!r} is not installed "
@@ -200,8 +231,9 @@ def _resolve(spec, registry, kind, **options):
     return cls(**options)
 
 
-def get_analysis_backend(spec: "str | AnalysisBackend" = "numpy", **options) -> AnalysisBackend:
-    """Backend instance from a name (``"numpy"``, ``"jax"``) or an instance."""
+def get_analysis_backend(spec: "str | AnalysisBackend | None" = "auto", **options) -> AnalysisBackend:
+    """Backend instance from a name (``"numpy"``, ``"jax"``, ``"jax-cg"``,
+    ``"auto"``: see ``default_analysis_backend``) or an instance."""
     return _resolve(spec, _ANALYSIS, "analysis", **options)
 
 

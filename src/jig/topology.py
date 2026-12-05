@@ -209,7 +209,7 @@ class GenerationResult:
         r = self.rho[self.design_map.free]
         return float(np.mean(4 * r * (1 - r)))
 
-    def check(self, voxel: float | None = None, backend="numpy") -> Evaluation:
+    def check(self, voxel: float | None = None, backend="auto") -> Evaluation:
         """Re-analyse the generated *shape* (not the density field) as an
         ordinary study.  This is the number to trust: it sees the smoothed
         surface and the exact holes."""
@@ -307,7 +307,7 @@ def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
     return out
 
 
-def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: int = 200,
+def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int = 200,
              beta_max: float = 16.0, beta_every: int = 40, move: float | None = None,
              tol: float = 0.01, init: float | None = None, check_voxel: float | None = None,
              check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,

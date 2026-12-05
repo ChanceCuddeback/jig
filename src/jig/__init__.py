@@ -2,7 +2,8 @@
 
     model  = geometry graph of Params (pure data, JSON-serializable)
     study  = model + material + supports + loads + objective + constraints
-    optimize(study, backend="numpy" | "jax")   -> exact gradients, constrained optimum
+    optimize(study, backend="auto" | "numpy" | "jax" | "jax-cg")
+                                               -> exact gradients, constrained optimum
     realize(..., backend="mesh" | "picogk")    -> watertight mesh or PicoGK voxels
 
     part = interfaces + material + objective + constraints (no geometry)
@@ -15,7 +16,8 @@
 
 from . import events, geometry, materials
 from .backends import (AnalysisBackend, Evaluation, JaxBackend, NumpyBackend, RealizationBackend,
-                       available_backends, get_analysis_backend, get_realization_backend, realize)
+                       available_backends, default_analysis_backend, get_analysis_backend,
+                       get_realization_backend, realize)
 from .events import CancelRun, ConsoleListener, Event
 from .expr import Const, EvalContext, Param, from_dict, load
 from .interfaces import BoltHole, Interface, KeepIn, KeepOut, LoadPad, Part, Process
@@ -40,8 +42,8 @@ __all__ = [
     "StressResponse",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
-    "available_backends", "get_analysis_backend", "get_realization_backend",
-    "Part", "Interface", "BoltHole", "LoadPad", "KeepOut", "KeepIn", "Process",
+    "available_backends", "default_analysis_backend", "get_analysis_backend",
+    "get_realization_backend", "Part", "Interface", "BoltHole", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",

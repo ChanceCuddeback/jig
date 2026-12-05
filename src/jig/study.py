@@ -94,11 +94,12 @@ class Study(Node):
         return uniq
 
     # -- evaluation --------------------------------------------------------------
-    def analysis(self, backend="numpy", **options) -> "Analysis":
-        """Discretize for an analysis backend (name or instance)."""
+    def analysis(self, backend="auto", **options) -> "Analysis":
+        """Discretize for an analysis backend (name or instance; ``"auto"``
+        is ``jax-cg`` when JAX is installed, see ``default_analysis_backend``)."""
         from .backends import get_analysis_backend
         return get_analysis_backend(backend, **options).prepare(self)
 
     def evaluate(self, values: dict | None = None, gradients: bool = True,
-                 backend="numpy", **options) -> "Evaluation":
+                 backend="auto", **options) -> "Evaluation":
         return self.analysis(backend, **options).run(values, gradients)

@@ -17,14 +17,14 @@ pad = jig.LoadPad("load_pad", at=(114, 20, 80), normal="+z", size=(12, 14),
                  force=(0, 0, -3000))
 tip_deflection = jig.Displacement(pad.region, direction=(0, 0, -1), name="tip_deflection")
 part = jig.Part(
-    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
+    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=2.5, symmetry="y"),
     material=jig.materials.ALSI10MG_AM,
     interfaces=[*bolts, pad, jig.KeepOut("cable_run", cable)],
     objective=jig.Minimize(jig.Mass()),
     constraints=[jig.MaxVonMises(ignore_near_bcs=10/3) <= 133, tip_deflection <= 0.6],
-    process=jig.Process(min_feature=25/3),
+    process=jig.Process(min_feature=6.25),
 )
-result = jig.generate(part, check_voxel=2.5)      # or backend="jax"
+result = jig.generate(part, check_voxel=1.0)     # backend "auto": numpy + PARDISO if installed, else jax-cg
 print(result.report())                           # limits as checked on the shape
 jig.realize(result.shape, {}, part.domain).save_stl("bracket.stl")
 ```
@@ -41,13 +41,13 @@ bracket = G.union(plate, arm, G.Capsule(a=foot, b=head, radius=r_strut), blend=4
 
 study = jig.Study(
     geometry=bracket, material=jig.materials.ALSI10MG_AM,
-    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=10/3, symmetry="y"),
+    domain=jig.Domain(lo=(0, 0, 0), hi=(120, 40, 80), voxel=1.5, symmetry="y"),
     supports=[jig.Fixed(bolts_low), jig.Fixed(bolts_high)],
     loads=[jig.Force(tip, (0, 0, -3000))],
     objective=jig.Minimize(jig.Mass()),
     constraints=[jig.MaxVonMises() <= 133, tip_deflection <= 0.6],
 )
-result = jig.optimize(study, backend="jax")       # or "numpy"
+result = jig.optimize(study)                      # backend "auto": numpy + PARDISO if installed, else jax-cg
 jig.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
 ```
 
@@ -57,9 +57,9 @@ Either way there are no modelling steps. Parts, studies and shapes
 design for caching and provenance.
 
 ```python
-result.shape.save("bracket_shape.json")          # a generated design, ~0.3 MB
+result.shape.save("bracket_shape.json")          # a generated design, ~0.6 MB
 shape = jig.load("bracket_shape.json")            # later: no re-optimization
-jig.verify(part.to_study(shape), {}, voxel=2.0)   # re-analyse it on a finer grid
+jig.verify(part.to_study(shape), {}, voxel=1.0)   # re-analyse it on a finer grid
 ```
 
 ## Install and run
@@ -75,11 +75,12 @@ uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (Py
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
-uv run examples/bracket/bracket.py --quick --backend jax         # same study, JAX backend
-uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 3 min
-uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
-uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 8 min
-uv run pytest                                                    # 181 tests (one opens a window: skipped by default), about 80 s with PARDISO
+uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
+uv run examples/bracket/bracket.py                               # 1.5 mm grid, then a check at 1 mm, about 28 min (PARDISO)
+uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
+uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
+uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
+uv run pytest                                                    # 198 tests (one opens a window: skipped by default), about 3 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -99,16 +100,26 @@ The Study is pure data; backends compute it. Interfaces live in
 jig.available_backends()
 # {'analysis': {'numpy': True, 'jax': True}, 'realization': {'mesh': True, 'picogk': False}}
 
+study.evaluate(values)                                   # default "auto": numpy + PARDISO, else jax-cg, else numpy + SuperLU
 study.evaluate(values, backend="numpy")                  # responses + gradients
-jig.optimize(study, backend=jig.JaxBackend(solver="cg"))   # options via the instance
+jig.optimize(study, backend=jig.JaxBackend(solver="cg", tol=1e-8))   # options via the instance
 jig.verify(study, result.values, voxel=2.0, backend="numpy")  # cross-check on another backend
 jig.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
 ```
 
+`backend="auto"` is the default everywhere (`evaluate`, `analysis`,
+`optimize`, `verify`, `generate`). It picks `numpy` when PARDISO is installed
+(`uv sync --extra pardiso`, x86-64 only), the fastest on every grid
+measured; otherwise `jax-cg` when JAX is installed, which reaches grids
+SuperLU's factor does not fit in memory; otherwise `numpy` with SuperLU.
+`JIG_BACKEND=numpy` (or any backend name) in the environment overrides it. The test suite sets `JIG_BACKEND=numpy`
+(`tests/conftest.py`).
+
 | Kind | Name | Gradients | Notes |
 |---|---|---|---|
 | Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. Sparse direct solve on CPU: PARDISO with the `pardiso` extra, otherwise SuperLU (see "Accuracy and limits"). |
-| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"` (the NumPy backend's sparse solver via `pure_callback`, CPU, exact) or `solver="cg"` (matrix-free Jacobi CG, pure JAX, GPU-capable). Enables float64. JIT compiles once per study (~1 s). |
+| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"`: the NumPy backend's sparse solver via `pure_callback`, CPU, exact. Enables float64. JIT compiles once per study (~1 s). |
+| Analysis | `jax-cg` | as `jax` | `JaxBackend(solver="cg")`: matrix-free Jacobi CG, pure JAX, GPU-capable. The default when JAX is installed and PARDISO is not. |
 | Realization | `mesh` | n/a | Sampled SDF to STL: marching cubes (default) or `method=` another mesher (below). |
 | Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
 
@@ -116,6 +127,36 @@ The two analysis backends agree to about 1e-10 in values and gradients on
 the bracket (`tests/test_backends.py`). Optimizer paths can still split once
 several variables sit on bounds, because SLSQP amplifies roundoff, but
 they reach the same optimum.
+
+### Speed
+
+`benchmarks/profile_backends.py` times every backend on the example
+bracket. One analysis, in seconds: `numpy` with PARDISO against `jax-cg`
+(16-core Intel CPU, one run per grid):
+
+| Grid | Elements | Gradients (`optimize`) numpy / jax-cg | No gradients (`verify`) numpy / jax-cg | Density (`generate`) numpy / jax-cg |
+|---|---|---|---|---|
+| 4 mm | 3,000 | 0.75 / 3.1 | 0.62 / 1.5 | 0.14 / 3.2 |
+| 2.5 mm | 12,288 | 3.1 / 19.6 | 2.1 / 11.8 | 0.77 / 21.7 |
+| 2 mm | 24,000 | 15.5 / 50.7 | 11.2 / 32.7 | 3.8 / 51.8 |
+| 1.5 mm | 60,480 | 27.6 / 148 | 21.6 / 75 | 8.0 / 138 |
+| 1.25 mm | 98,304 | 36.3 / 255 | 28.2 / 93 | 23.1 / 251 |
+| 1 mm | 192,000 | 112 / 777 | 76 / 373 | 59 / 588 |
+
+The two agree to 1e-10 (largest relative difference of any response or
+peak, every grid). Other jobs shared the machine during this run and slowed
+`jax-cg` more than PARDISO: on an idle machine `jax-cg` took 8.2, 55 and
+245 s with gradients at 2.5, 1.5 and 1 mm, still 2-3 times PARDISO's
+loaded times. PARDISO fits the 1 mm grid in memory; SciPy's SuperLU with
+the old minimum-degree ordering ran out of memory (32 GB) at 1.25 mm.
+Without the `pardiso` extra, `jax-cg` is the default because matrix-free CG
+does not factorize, so memory is no limit.
+
+```bash
+uv run benchmarks/profile_backends.py                          # all backends, 8 to 2.5 mm
+uv run benchmarks/profile_backends.py --backends numpy jax-cg --voxels 2 1.5 --repeats 1
+uv run benchmarks/profile_backends.py --profile jax-cg --mode density   # cProfile hotspots
+```
 
 **How one geometry graph serves both:** shape nodes never call NumPy or JAX.
 They call `ctx.ops.sqrt`, `ctx.ops.smin` and so on (`ops.py`), and each
@@ -227,6 +268,30 @@ A listener that raises `jig.CancelRun` stops the run cleanly.
 socket or queue. [docs/icd.md](docs/icd.md) specifies the events, grids,
 encodings and the run directory, and is the contract for viewers and
 services built on them.
+
+### Running a part
+
+`jig-run` runs a part or study from a file, records it and, with `--view`,
+opens the viewer on it as it goes. The target is a `part.json` (run with
+`generate`), a `study.json` (run with `optimize`), or a Python file that
+defines `build_part()` or `build_study()`, like the examples.
+
+```bash
+uv run jig-run examples/bracket/bracket.py --voxel 4 --view         # optimize the parametric bracket, watch it
+uv run jig-run my_part.json --check-voxel 1 --out out/my_part       # generate, then check the shape at 1 mm
+uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxiter 100
+```
+
+| Option | Meaning |
+|---|---|
+| `--voxel MM` | Analysis grid. A script's builder gets it as `voxel=`; a JSON target's domain is replaced (the file is not changed). Default: the target's own. |
+| `--check-voxel MM` | Re-analyse the result on this grid: `generate`'s shape check, or `verify` for a study. |
+| `--backend` | `auto` (default), `numpy`, `jax`, `jax-cg`. |
+| `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
+| `--out DIR` | Default `out/<name>`. Gets `part.json` or `study.json`, the design (`shape.json` or `values.json`), `result.json`, an STL, and the recorded run in `runs/`. |
+| `--view` | Open `jig-view` on the run in its own window (needs the `view` extra). |
+
+A recorded run replays later with `uv run jig-view <out>/runs`.
 
 ### The viewer
 
@@ -434,16 +499,19 @@ the full results. Both use the same load case: AlSi10Mg, 3 kN at the arm
 tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa (yield / 1.5) and tip
 deflection ≤ 0.6 mm, least mass.
 
-| | [Generative](examples/bracket_generative/), checked at 2 mm | [Parametric](examples/bracket/), checked at 1.5 mm |
+| | [Generative](examples/bracket_generative/), checked at 1 mm | [Parametric](examples/bracket/), checked at 1 mm |
 |---|---|---|
-| Mass | **74 g** | 119 g |
-| Peak surface von Mises | 126 MPa (≤ 133) | 179 MPa (fails) |
-| Tip deflection | 0.31 mm (≤ 0.6) | 0.38 mm |
+| Mass | **75 g** | 137 g |
+| Peak surface von Mises | 124 MPa (≤ 133) | 140 MPa (fails) |
+| Tip deflection | 0.284 mm (≤ 0.6) | 0.283 mm |
 
-The parametric design fails its check because its 4 mm blend is a stress
-concentration a 2.5 mm optimization grid cannot see. The generative design
-passes on its 2 mm check grid, but its peak, next to the clamped bolt faces,
-climbs on finer grids (140 MPa at 1.25 mm). The generative example's
+Neither peak stress is converged. The generated shape's peak sits on a sharp
+edge at its bolt bosses and climbs as the grid refines, 102 MPa at 2 mm to
+134 MPa at 0.8 mm. Each example's README has the grid study.
+
+The parametric design fails its check at its 4 mm blend, a concave fillet
+whose peak this model does not converge on: the optimized design reads
+123-140 MPa on check grids from 2 mm to 0.8 mm (its README has the table). The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 
@@ -513,9 +581,12 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
    stress closer to its shape; and bolt springs or distributed coupling
    instead of clamped faces (today `ignore_near_bcs` steps around their
    singularity).
-3. **Speed:** a multigrid preconditioner for the JAX `cg` solver (Jacobi
-   CG slows sharply as grids grow), then GPU runs of the JAX backend.
-   Generation at 1 mm needs this.
+3. **Speed:** a multigrid preconditioner for the JAX `cg` solver. Jacobi
+   CG needs more iterations as grids grow: from 2.5 mm to 1 mm the bracket
+   has 16 times the elements and a gradient-free run takes 27 times as long
+   (3.6 s to 99 s on an idle machine). Today PARDISO's direct solve is 3 to
+   10 times faster ("Speed" above); CG needs a preconditioner, then GPU
+   runs, to compete, and to reach grids a direct factor cannot fit.
 4. **Manufacturability constraints:** overhang angle for LPBF (Langelaar's
    AM filter), trapped-powder volume, build envelope. Minimum feature size
    already comes from the density filter radius.
