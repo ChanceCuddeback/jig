@@ -1,0 +1,154 @@
+"""The optimizer protocol of jig.generate (jig.optimizers): hooks, registry, and MMA through it."""
+
+import numpy as np
+import pytest
+
+import jig
+from jig import optimizers as O
+from test_generative import small_part
+
+
+def stress_part():
+    p = small_part()
+    p.objective = jig.Minimize(jig.Mass())
+    p.constraints = [jig.MaxVonMises(name="s") <= 60.0, jig.Compliance() <= 200.0]
+    return p
+
+
+RUN = dict(maxiter=7, beta_every=2, verbose=False)
+
+
+def same_run(a, b):
+    return a.history == b.history and np.array_equal(a.rho, b.rho) and a.message == b.message
+
+
+def test_mma_by_name_by_instance_and_by_move_shorthand_agree():
+    by_name = jig.generate(small_part(), move=0.1, **RUN)
+    by_instance = jig.generate(small_part(), optimizer=jig.MMAOptimizer(move=0.1), **RUN)
+    assert same_run(by_name, by_instance)
+    default = jig.generate(small_part(), **RUN)
+    assert same_run(default, jig.generate(small_part(), optimizer="mma", **RUN))
+    assert not same_run(default, by_name)            # move does reach MMA
+
+
+def test_the_instance_you_pass_is_not_changed():
+    mine = jig.MMAOptimizer()
+    jig.generate(stress_part(), optimizer=mine, **RUN)
+    assert mine.move is None and mine._mma is None   # the run resolved a copy (move 0.05)
+
+
+def test_bad_optimizer_specs_are_refused():
+    with pytest.raises(TypeError, match="give move to the optimizer instance"):
+        jig.generate(small_part(), optimizer=jig.MMAOptimizer(), move=0.1, **RUN)
+    with pytest.raises(KeyError, match="unknown optimizer"):
+        jig.generate(small_part(), optimizer="nope", **RUN)
+    with pytest.raises(TypeError):
+        jig.get_optimizer(jig.MMAOptimizer(), move=0.1)
+    assert "mma" in jig.available_optimizers()
+
+
+class Spy(O.Optimizer):
+    """Projected gradient descent with a backtracking line search on a penalty,
+    using every hook: what a GCMMA or line-search optimizer would need."""
+
+    name = "spy"
+
+    def __init__(self, step_size=0.05):
+        self.step_size = step_size
+        self.calls = []
+
+    def supports(self, problem):
+        return None if problem.m >= 1 else "needs a constraint"
+
+    def setup(self, problem):
+        super().setup(problem)
+        self.calls.append(("setup", problem.n, problem.m))
+
+    def step(self, z, f0, df0, g, dg, probe=None):
+        # The problem is frozen inside a step: probing the current design
+        # reproduces what generate handed over.
+        pf0, pg = probe(z)
+        assert pf0 == pytest.approx(f0, rel=1e-10) and np.allclose(pg, g, rtol=1e-10, atol=1e-12)
+        merit = lambda f, gg: f + 10 * np.maximum(gg, 0).sum()  # noqa: E731
+        d = -(df0 + 10 * (dg[g > 0].sum(0) if np.any(g > 0) else 0))
+        t, probes = self.step_size / max(np.abs(d).max(), 1e-12), 1
+        while True:
+            trial = np.clip(z + t * d, self.problem.lo, self.problem.hi)
+            probes += 1
+            if merit(*probe(trial)) <= merit(f0, g) or probes >= 4:
+                break
+            t /= 2
+        self.calls.append(("step", probes))
+        return trial
+
+    def phase(self, change):
+        self.calls.append(("phase", change.reason, change.beta, change.round))
+
+    def info(self):
+        return {"step_size": self.step_size}
+
+    def options(self):
+        return {"step_size": self.step_size}
+
+
+def test_a_new_optimizer_plugs_in_through_the_hooks(monkeypatch):
+    monkeypatch.setitem(O._OPTIMIZERS, "spy", Spy)
+    seen = []
+    res = jig.generate(stress_part(), optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
+                       check_rounds=1, refine_iters=2, verbose=False, on_event=seen.append)
+    start = seen[0].data
+    assert start["settings"]["optimizer"] == {"name": "spy", "step_size": 0.05}
+    assert start["settings"]["move"] is None
+    evals = [e for e in seen if e.type == "evaluation"]
+    assert len(evals) == len(res.history) == 5 + 2 * (len(res.checks) - 1)
+    assert all(e.data["optimizer"]["step_size"] == 0.05 for e in evals)
+    # every probe the optimizer made is counted on its step's event
+    assert all(e.data["optimizer"]["probes"] >= 2 for e in evals)
+
+
+def test_hooks_are_called_in_order_with_the_problem(monkeypatch):
+    made = []
+
+    class Recording(Spy):
+        def __init__(self, **kw):
+            super().__init__(**kw)
+            made.append(self)
+
+    monkeypatch.setitem(O._OPTIMIZERS, "spy", Recording)
+    part = stress_part()
+    part.constraints[0] = jig.MaxVonMises(name="s") <= 20.0    # fails a check: forces a round
+    res = jig.generate(part, optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
+                       check_rounds=1, refine_iters=2, verbose=False)
+    calls = made[0].calls
+    assert calls[0][0] == "setup" and calls[0][1] == res.design_map.n
+    assert calls[0][2] == 8 + 1                       # 8 regional stress rows + compliance
+    phases = [c[1:] for c in calls if c[0] == "phase"]
+    betas = [p for p in phases if p[0] == "beta"]
+    # doubling every 2 iterations from beta 1, refinement rounds included, up to beta_max
+    assert [b[1] for b in betas] == [2.0, 4.0, 8.0, 16.0][:len(betas)] and len(betas) >= 2
+    rounds = [p for p in phases if p[0] == "round"]
+    assert len(rounds) == len(res.checks) - 1 >= 1    # one per check that re-aimed targets
+    assert [r[2] for r in rounds] == list(range(1, len(rounds) + 1))
+    assert sum(1 for c in calls if c[0] == "step") == len(res.history)
+
+
+def test_an_optimizer_can_refuse_a_problem(monkeypatch):
+    monkeypatch.setitem(O._OPTIMIZERS, "spy", Spy)
+    p = small_part()
+    p.constraints = []
+    with pytest.raises(ValueError, match="cannot solve this problem: needs a constraint"):
+        jig.generate(p, optimizer="spy", **RUN)
+
+
+def test_problem_describes_the_constraints():
+    p = O.Problem(n=3, lo=0.0, hi=1.0, objective="mass", objective_kind="Mass", maximize=False,
+                  constraints=(O.ConstraintInfo("s[0]", "MaxVonMises", "<=", 0),
+                               O.ConstraintInfo("volume", "Volume", "<=", 1)))
+    assert p.m == 2 and p.has_stress_limit
+    mma = jig.get_optimizer("mma")
+    mma.setup(p)
+    assert mma.move == 0.05 and mma.info() == {"move": 0.05}
+    mma.phase(O.Phase("beta", 16.0, 0))
+    assert mma.info() == {"move": pytest.approx(0.0125)}
+    mma.phase(O.Phase("round", 16.0, 1))              # a round keeps the move, resets history
+    assert mma.info() == {"move": pytest.approx(0.0125)} and mma._mma._hist == []

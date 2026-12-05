@@ -823,6 +823,28 @@ $\mathcal G = \frac{1}{n}\sum_{e\in\mathcal F} 4\bar\rho_e(1-\bar\rho_e) \in [0,
 
 ## 10. Optimizers
 
+In generation the driver and the optimizer split the work. `generate` owns
+the problem: the map $\mathbf z \mapsto \bar{\boldsymbol\rho}$ (§9.4), the
+analyses, the stress normalization $c$ (§8.3), the continuation in $\beta$
+(§9.5) and the targets $\hat g_i$ (§12). Each iteration it hands the
+optimizer the normalized problem of §10.1: $f_0$, $f_i$ and their
+gradients in $\mathbf z$ at the current design. The optimizer returns the
+next design. This is the protocol in `optimizers.py`.
+
+Between iterations the problem can change under the optimizer in two ways:
+$\beta$ doubles, or a shape check re-aims $\hat g_i$. Either way, the
+history the optimizer has built up (MMA's asymptotes, a quasi-Newton
+matrix) no longer describes the problem. `generate` signals both changes,
+and the optimizer decides what to discard (`Optimizer.phase`).
+
+An optimizer that needs more than one analysis per iteration (GCMMA's
+conservative inner loop, a line search) evaluates trial designs through a
+probe $\mathbf z \mapsto (f_0, \mathbf f)$, which runs without gradients and
+with $\beta$, $\hat g_i$ and $c$ frozen. Within an iteration the problem is
+therefore fixed, which line searches and inner loops assume. Between
+iterations $c$ is still recalibrated, and every probe is counted as an
+analysis.
+
 ### 10.1 MMA (generation)
 
 This is the Method of Moving Asymptotes (Svanberg 1987), in the 2007
@@ -1116,6 +1138,9 @@ Other tests cover:
   through filter and projection (model B, several $\beta$) match central
   finite differences. The JAX backend matches the NumPy values and
   gradients.
+- **Optimizers:** the refactor that made the optimizer pluggable left
+  MMA's results bit-identical, and a test optimizer exercises every hook of
+  the protocol (`tests/test_optimizers.py`).
 - **Generation building blocks:** MMA on Svanberg's test problem, filter
   rows summing to 1, the projection derivative, and regional boxes
   partitioning the elements.
@@ -1211,6 +1236,8 @@ Other tests cover:
 | $\tau,\ \phi_{\text{gen}}$ | `level`, `_shape_at_level` | `density_to_shape` |
 | $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
+| $m = m_0\min(1, 4/\beta)$, asymptote reset | `MMAOptimizer.phase` | `optimizers.py` |
+| $f_0$, $f_i$ and gradients in $\mathbf z$; probe | `problem_values`, `trial` | `topology.py` `_generate` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 

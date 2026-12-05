@@ -35,8 +35,8 @@ from . import geometry as G
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
-from .mma import MMA
 from .optimize import verify
+from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
 from .responses import Constraint, Mass, Maximize, Minimize, MaxVonMises, Volume
@@ -312,7 +312,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
              tol: float = 0.01, init: float | None = None, check_voxel: float | None = None,
              check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,
              stress_regions: int = 8, verbose: bool = True, on_event=None,
-             run_id: str | None = None) -> GenerationResult:
+             run_id: str | None = None,
+             optimizer: "str | Optimizer" = "mma") -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
@@ -347,19 +348,32 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "numpy", maxiter: in
     shape check with the shape's stress field, and so on.  ``verbose`` adds a
     ``ConsoleListener``; ``run_id`` names the run.  A listener that raises
     ``jig.CancelRun`` stops the run.
+
+    **The optimizer** updates the design variables each iteration:
+    ``"mma"`` (default), any name in ``jig.available_optimizers()``, or an
+    instance such as ``jig.MMAOptimizer(move=0.1)``, which is copied, never
+    changed.  ``jig.optimizers`` defines the protocol.  ``move`` is
+    shorthand for the MMA option of that name.
     """
+    if isinstance(optimizer, Optimizer):
+        if move is not None:
+            raise TypeError("give move to the optimizer instance, e.g. MMAOptimizer(move=0.1)")
+        opt = get_optimizer(optimizer)
+    else:
+        opt = get_optimizer(optimizer, **({} if move is None else {"move": move}))
     emit = Emitter(listeners_from(on_event, verbose), run_id)
-    settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, move=move, tol=tol,
+    settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, tol=tol,
                     init=init, check_voxel=check_voxel, check_rounds=check_rounds,
                     refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions)
     try:
-        return _generate(part, backend, emit, **settings)
+        return _generate(part, backend, emit, opt, **settings)
     except BaseException as e:
         emit.fail(e)
         raise
 
 
-def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, move, tol, init,
+def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max, beta_every,
+              tol, init,
               check_voxel, check_rounds, refine_iters, check_tol, stress_regions) -> GenerationResult:
     t0 = time.time()
     study = part.to_study()
@@ -391,21 +405,28 @@ def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, mo
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
     stress = [r for r in study.responses() if isinstance(r, MaxVonMises)]
-    has_stress_limit = any(isinstance(c.response, MaxVonMises) for c in part.constraints)
-    if move is None:
-        move = 0.05 if has_stress_limit else 0.2
+    problem = Problem(
+        n=dm.n, lo=0.0, hi=1.0, objective=obj,
+        objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
+        constraints=tuple(ConstraintInfo(r.label, type(r).__name__, sense, i)
+                          for i, r, sense in internal))
+    reason = opt.supports(problem)
+    if reason:
+        raise ValueError(f"optimizer {opt.name!r} cannot solve this problem: {reason}")
+    opt.setup(problem)
     targets = [c.limit for c in part.constraints]   # what the density model aims at
     z = np.full(dm.n, _initial_fraction(part, an, dm) if init is None else init)
-    opt = MMA(dm.n, max(len(internal), 1), 0.0, 1.0, move=move)
     history: list[dict] = []
-    state = {"initial": None, "f_ref": None, "beta": 1.0, "round": 0}
+    state = {"initial": None, "f_ref": None, "beta": 1.0, "round": 0, "probes": 0}
 
     emit.start("generate", {
         "name": part.name, "backend": an.backend.name,
         "settings": {"maxiter": maxiter, "beta_max": beta_max, "beta_every": beta_every,
-                     "move": move, "tol": tol, "init": init, "check_voxel": check_voxel,
-                     "check_rounds": check_rounds, "refine_iters": refine_iters,
-                     "check_tol": check_tol, "stress_regions": stress_regions},
+                     "move": opt.options().get("move"), "tol": tol, "init": init,
+                     "check_voxel": check_voxel, "check_rounds": check_rounds,
+                     "refine_iters": refine_iters, "check_tol": check_tol,
+                     "stress_regions": stress_regions,
+                     "optimizer": {"name": opt.name, **opt.options()}},
         "definition": part.to_dict(),
         "objective": {"label": obj, "sense": "max" if sign < 0 else "min",
                       "unit": type(study.objective.response).unit},
@@ -434,6 +455,28 @@ def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, mo
             scales[lab] = new
         return ev
 
+    def problem_values(ev, chain=None):
+        """The optimizer's f0 and g (and, with ``chain``, their gradients in z)."""
+        f0 = sign * ev.responses[obj] / state["f_ref"]
+        df0 = None if chain is None else chain(sign * ev.gradients[obj] / state["f_ref"])
+        g, dg = [], []
+        for i, r, sense in internal:
+            lab, lim, sg = r.label, targets[i], (1.0 if sense == "<=" else -1.0)
+            g.append(sg * (ev.responses[lab] / lim - 1.0))
+            if chain is not None:
+                dg.append(chain(sg * ev.gradients[lab] / lim))
+        g = np.array(g, dtype=float)
+        dg = np.vstack(dg) if dg else np.zeros((0, dm.n))
+        return f0, df0, g, dg
+
+    def trial(z_trial):
+        """``probe`` for the optimizer: one analysis without gradients, with
+        beta, targets and stress scales frozen (no recalibration)."""
+        state["probes"] += 1
+        rho_t, _ = dm(np.asarray(z_trial, float), state["beta"])
+        f0, _, g, _ = problem_values(an.run_density(rho_t, gradients=False))
+        return f0, g
+
     def iterate(z, n_iters, beta_every_):
         since_beta, change = 0, 1.0
         for _ in range(n_iters):
@@ -442,18 +485,10 @@ def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, mo
             ev = evaluate(rho)
             if state["initial"] is None:
                 state["initial"], state["f_ref"] = ev, abs(ev.responses[obj]) or 1.0
-            f0 = sign * ev.responses[obj] / state["f_ref"]
-            df0 = chain(sign * ev.gradients[obj] / state["f_ref"])
-            if internal:
-                g, dg = [], []
-                for i, r, sense in internal:
-                    lab, lim, sg = r.label, targets[i], (1.0 if sense == "<=" else -1.0)
-                    g.append(sg * (ev.responses[lab] / lim - 1.0))
-                    dg.append(chain(sg * ev.gradients[lab] / lim))
-            else:  # MMA needs at least one constraint: an inactive dummy
-                g, dg = [-1.0], [np.zeros(dm.n)]
+            f0, df0, g, dg = problem_values(ev, chain)
 
-            z_new = opt.step(z, f0, df0, np.array(g), np.vstack(dg))
+            probes_before = state["probes"]
+            z_new = opt.step(z, f0, df0, g, dg, trial)
             change = float(np.abs(z_new - z).max())
             z = z_new
             r = rho[dm.free]
@@ -462,15 +497,15 @@ def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, mo
                             "grey": grey, **ev.responses})
             emit.emit("evaluation", {"index": len(history) - 1, "round": state["round"],
                                      "grid": grid, "beta": beta, "change": change, "grey": grey,
-                                     "responses": ev.responses},
+                                     "responses": ev.responses,
+                                     "optimizer": {**opt.info(),
+                                                   "probes": state["probes"] - probes_before}},
                       fields_of(ev) if emit.active else None)
 
             since_beta += 1
             if beta < beta_max and (since_beta >= beta_every_ or change < tol):
                 state["beta"], since_beta = min(2 * beta, beta_max), 0
-                # A steep projection turns small z steps into large rho jumps.
-                opt.move = move * min(1.0, 4.0 / state["beta"])
-                opt.reset()
+                opt.phase(Phase("beta", state["beta"], state["round"]))
             elif beta >= beta_max and change < tol:
                 return z, True, f"converged (max change {change:.4f} < {tol})"
         return z, False, f"stopped after {n_iters} iterations (max change {change:.3f})"
@@ -528,7 +563,7 @@ def _generate(part, backend, emit: Emitter, *, maxiter, beta_max, beta_every, mo
             emit.emit("round.started", {"round": rnd + 1, "targets": targets_by_label(),
                                         "retargeted": [part.constraints[i].response.label
                                                        for i in moved]})
-            opt.reset()
+            opt.phase(Phase("round", state["beta"], state["round"]))
             z, converged, message = iterate(z, refine_iters, beta_every)
             rho, final, shape, level = finish(z)
 

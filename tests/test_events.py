@@ -90,6 +90,12 @@ def test_generate_stream_follows_the_icd(generated):
     res, seen = generated
     grids = check_stream(seen, res.history)
     assert seen[0].data["design"]["internal"] == res.internal
+    settings = seen[0].data["settings"]                  # 1.1: the optimizer and its options
+    assert settings["optimizer"]["name"] == "mma" and settings["optimizer"]["move"] == 0.05
+    assert settings["move"] == 0.05                      # resolved: a stress limit is present
+    for e in (e for e in seen if e.type == "evaluation"):   # MMA's move limit at this beta
+        assert e.data["optimizer"] == {"move": pytest.approx(0.05 * min(1.0, 4.0 / e.data["beta"])),
+                                       "probes": 0}
     state = next(e for e in seen if e.type == "grid").arrays["state"]
     assert state.dtype == np.uint8 and set(np.unique(state)) <= {0, 1, 2}
     assert np.count_nonzero(state == 0) == res.design_map.n

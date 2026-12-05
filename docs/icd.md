@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.0**
+**Schema:** `jig.events` version **1.1**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -21,7 +21,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.0: surface meshes, an HTTP or websocket API, and
+Out of scope for 1.1: surface meshes, an HTTP or websocket API, and
 authentication. §11 describes how those are meant to sit on top of this
 interface.
 
@@ -92,13 +92,13 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.0"` |
+| `version` | string | Schema version, `"1.1"` |
 | `kind` | string | `"optimize"` or `"generate"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
 | `name` | string | The study's or part's `name` |
 | `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
-| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved |
+| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. |
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |
 | `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
@@ -141,7 +141,9 @@ aggregates are recalibrated. In `generate`, round 0 is the main run and round
 One analysis of a design the optimizer asked for. Evaluations correspond
 one-to-one with the result's `history`: event `index` *i* is `history[i]`.
 In `optimize` these are function evaluations, line-search steps included.
-In `generate` each is one MMA iteration.
+In `generate` each is one optimizer step (one MMA iteration by default);
+analyses the optimizer makes inside a step are counted in `optimizer.probes`,
+not emitted.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -153,6 +155,7 @@ In `generate` each is one MMA iteration.
 | `beta` | number, *opt.* | `generate`: projection sharpness β |
 | `change` | number, *opt.* | `generate`: largest change of a design variable in this step |
 | `grey` | number, *opt.* | `generate`: mean 4ρ(1 − ρ) over design voxels; 0 is crisp |
+| `optimizer` | object, *opt.* | `generate` (1.1): the optimizer's state after this step (`Optimizer.info()`; MMA: `{move}`) plus `probes`, the extra analyses it made within the step (0 for MMA) |
 
 Arrays: the fields `rho` and `von_mises` (§5.3).
 
@@ -184,7 +187,7 @@ A message for people, with no fixed meaning to programs.
 | `text` | string | The message |
 | `level` | string, *opt.* | `"info"` or `"warning"` |
 
-Schema 1.0 drivers do not emit notes yet; consumers MUST accept them.
+Schema 1.1 drivers do not emit notes yet; consumers MUST accept them.
 
 ### 4.8 `run.finished`
 
@@ -364,6 +367,11 @@ The schema version is `MAJOR.MINOR`.
 When the schema changes, update this document, `SCHEMA_VERSION` in
 `events.py`, and `tests/test_events.py` in the same commit.
 
+| Version | Change |
+|---|---|
+| 1.0 | First release. |
+| 1.1 | `generate`'s optimizer is pluggable: `run.started` `settings.optimizer`, and the optional `evaluation` field `optimizer` (§4.5). |
+
 ## 11. Building on this interface (informative)
 
 The intended path to a browser client, consistent with §1's scope:
@@ -378,7 +386,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Surface meshes are not in schema 1.0. For a server-side mesh, the
+  WebGL. Surface meshes are not in schema 1.1. For a server-side mesh, the
   planned addition is a `mesh` event (vertices `<f4`, faces `<u4`, optional
   per-vertex stress) as a minor version, extracted from `rho` at 0.5 for
   evaluations and from the shape's SDF for checks. A client can also contour

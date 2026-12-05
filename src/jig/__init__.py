@@ -7,6 +7,7 @@
 
     part = interfaces + material + objective + constraints (no geometry)
     generate(part)   -> topology-optimized shape that meets the requirements
+    generate(part, optimizer="mma" | Optimizer)  -> optimizers.py: the protocol
 
     optimize/generate(..., on_event=listener)  -> run events (docs/icd.md):
         Recorder(root) writes them to a run directory, RunReader reads it back
@@ -18,7 +19,10 @@ from .backends import (AnalysisBackend, Evaluation, JaxBackend, NumpyBackend, Re
 from .events import CancelRun, ConsoleListener, Event
 from .expr import Const, EvalContext, Param, from_dict, load
 from .interfaces import BoltHole, Interface, KeepIn, KeepOut, LoadPad, Part, Process
+from . import optimizers
 from .optimize import OptResult, optimize, verify
+from .optimizers import (MMAOptimizer, Optimizer, available_optimizers, get_optimizer,
+                         register_optimizer)
 from .recorder import Recorder, RunReader, list_runs
 from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass, Maximize,
                         MaxVonMises, Minimize, Region, Volume)
@@ -36,5 +40,7 @@ __all__ = [
     "available_backends", "get_analysis_backend", "get_realization_backend",
     "Part", "Interface", "BoltHole", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult",
+    "optimizers", "Optimizer", "MMAOptimizer", "available_optimizers", "get_optimizer",
+    "register_optimizer",
     "events", "Event", "CancelRun", "ConsoleListener", "Recorder", "RunReader", "list_runs",
 ]
