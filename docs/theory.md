@@ -70,9 +70,17 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $n_{\text{dof}} = 3N_n$ | Number of displacement DOFs |
 | $\mathbf u,\ \mathbf f$ | Global displacement and load vectors |
 | $\mathbf K$ | Global stiffness matrix (free-free block after constraints) |
-| $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Isotropic elasticity matrix (Voigt), $E_0$ Young's modulus, $\nu$ Poisson's ratio |
+| $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Elasticity matrix (Voigt, grid axes), $E_0$ reference modulus, $\hat{\mathbf D}$ unit elasticity |
+| $\nu$ | Poisson's ratio of an isotropic material |
+| $E_k,\ \nu_{kl},\ G_{kl}$ | Orthotropic moduli and Poisson's ratios in material axes $k, l \in \{1,2,3\}$ (§3.1) |
+| $\mathbf C$ | Compliance matrix in material axes |
+| $\boldsymbol\Pi$ | Re-indexing of a Voigt matrix from material to grid axes (§3.1) |
 | $\mathbf B(\boldsymbol\xi)$ | Strain–displacement matrix at natural point $\boldsymbol\xi \in [-1,1]^3$ |
 | $\mathbf V$ | Von Mises quadratic form, $\sigma_{\text{vm}}^2 = \boldsymbol\sigma^{\mathsf T}\mathbf V\boldsymbol\sigma$ |
+| $X_k,\ X_{kl}$ | Strengths: uniaxial along material axis $k$, shear in plane $kl$ |
+| $\mathbf T$ | Diagonal strength scaling of the failure index (§8.1) |
+| $\mathbf Y,\ \sigma^{\text{fi}}$ | Failure-index form and failure index, $\sigma^{\text{fi}} = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf Y\boldsymbol\sigma}$ |
+| $\mathbf M,\ \sigma^{\text{m}}$ | Form and value of a response's stress measure: $\mathbf M = \mathbf V$ or $\mathbf Y$ |
 | $\phi(\mathbf x;\boldsymbol\theta)$ | Signed distance function (SDF), negative inside $\Omega$ |
 | $\boldsymbol\theta \in \mathbb R^{n_\theta}$ | CAD design parameters (parametric studies) |
 | $n_c$ | Finite-cell sub-cells per voxel edge; $Q = n_c^3$ sub-cells per element |
@@ -171,7 +179,8 @@ generative tool:
 
 ### 3.1 Continuous problem
 
-Small-strain, isotropic linear elasticity, static, one load case. Find
+Small-strain linear elasticity, static, one load case. The material is
+isotropic or orthotropic with its axes along the grid axes (below). Find
 $\mathbf u \in \mathcal U = \{\mathbf v \in H^1(D)^3 : \mathbf v = 0 \text{ on } \Gamma_D\}$
 such that
 
@@ -214,6 +223,53 @@ $$
 
 $\mathbf D_0 = E_0\hat{\mathbf D}$ and
 $\sigma_{\text{vm}}(\boldsymbol\sigma) = \sqrt{\boldsymbol\sigma^{\mathsf T}\mathbf V\boldsymbol\sigma}$.
+For an isotropic material (`Material`) $E_0$ is Young's modulus and
+$\hat{\mathbf D}$ is the matrix in (3.2).
+
+**Orthotropic material** (`OrthotropicMaterial`). Material axes $1, 2, 3$
+carry the moduli $E_k$, shear moduli $G_{kl}$ and Poisson's ratios
+$\nu_{kl}$, with $\nu_{kl}$ the contraction along $l$ under uniaxial stress
+along $k$ ($\varepsilon_l = -\nu_{kl}\sigma_k/E_k$). In material Voigt order
+$[11, 22, 33, 23, 13, 12]$ the compliance is
+
+$$
+\mathbf C = \begin{bmatrix}
+\frac1{E_1} & -\frac{\nu_{12}}{E_1} & -\frac{\nu_{13}}{E_1} & & & \\
+-\frac{\nu_{12}}{E_1} & \frac1{E_2} & -\frac{\nu_{23}}{E_2} & & & \\
+-\frac{\nu_{13}}{E_1} & -\frac{\nu_{23}}{E_2} & \frac1{E_3} & & & \\
+& & & \frac1{G_{23}} & & \\
+& & & & \frac1{G_{13}} & \\
+& & & & & \frac1{G_{12}}
+\end{bmatrix},
+\qquad
+E_0 = \max_k E_k,
+\qquad
+\hat{\mathbf D} = \boldsymbol\Pi\big[(E_0\mathbf C)^{-1}\big] .
+\tag{3.2a}
+$$
+
+Nine constants; the reciprocal ratios follow from the symmetry of
+$\mathbf C$ ($\nu_{lk}/E_l = \nu_{kl}/E_k$). The material is refused unless
+$\mathbf C$ is positive definite, which needs among others
+$\nu_{kl}^2 < E_k/E_l$. Transverse isotropy about axis 3 is the special case
+$E_1 = E_2$, $\nu_{13} = \nu_{23}$, $G_{13} = G_{23}$,
+$G_{12} = E_1/(2(1+\nu_{12}))$, and isotropy the case of equal constants with
+$G = E/(2(1+\nu))$, which reproduces (3.2) exactly.
+
+The axes lie along grid axes: `axes` names the grid axis of material
+axes 1, 2, 3, any of the six permutations of $xyz$. $\boldsymbol\Pi$ moves
+each entry of a Voigt matrix from its material index to its grid index:
+normal component $k$ to the grid axis of $k$, shear $kl$ to the shear of
+the grid plane holding axes $k$ and $l$. A permutation of the axes moves
+entries without changing their sign, so $\boldsymbol\Pi$ is exact, and
+$\hat{\mathbf D}$ has no coupling between normal stress and shear in grid
+axes. For a planar FFF print the convention is axis 1 along the rasters,
+2 across them in the layer, 3 the build direction
+(`OrthotropicMaterial.oriented(raster, build)`).
+
+Nothing after (3.2a) depends on the material model: §3.3 onward sees only
+$E_0$ and $\hat{\mathbf K}_k$, built from $\hat{\mathbf D}$
+(`ElasticMaterial.elasticity`).
 
 ### 3.2 Voxel grid and the trilinear hexahedron
 
@@ -291,7 +347,11 @@ tolerance falls back to the nearest node layer within $h/2$. With symmetry
 With `Domain(symmetry="y")`, only the half $y \ge y_0$ (the domain's
 mid-plane) is discretized. A model qualifies only if it is symmetric: the
 loads and the supports, taken as wholes, must equal their mirror images.
-This is verified, not assumed; a non-symmetric model is refused. The reduced
+This is verified, not assumed; a non-symmetric model is refused. The
+material is always symmetric about the plane: it is isotropic, or
+orthotropic with axes along the grid axes (§3.1), whose $\hat{\mathbf D}$
+and $\mathbf Y$ have no normal–shear coupling. A material rotated off the
+grid axes would break this and would have to be refused (§13.3, P7). The reduced
 problem then holds:
 
 - **Plane condition:** $u_y = 0$ on the plane $y = y_0$.
@@ -603,17 +663,71 @@ element centre. In both cases the sample stress is the solid-material stress:
 $$
 \boldsymbol\sigma_{ek} = \mathbf D_0\mathbf B(\boldsymbol\xi_k)\,\mathbf u_e,
 \qquad
-\sigma^{\text{vm}}_{ek} = \sqrt{\boldsymbol\sigma_{ek}^{\mathsf T}\mathbf V\boldsymbol\sigma_{ek}} .
+\sigma^{\text{m}}_{ek} = \sqrt{\boldsymbol\sigma_{ek}^{\mathsf T}\mathbf M\boldsymbol\sigma_{ek}} .
 \tag{8.1}
 $$
 
 This is the "microscopic" stress of the stress-based topology optimization
 literature: the stress the solid material would carry under that strain.
+Each stress response (`StressResponse`) has its own measure, a quadratic
+form $\mathbf M$ (`StressResponse.form`):
+
+- `MaxVonMises`: $\mathbf M = \mathbf V$, so $\sigma^{\text{m}} = \sigma^{\text{vm}}$ (MPa), for any material.
+- `MaxFailureIndex`: $\mathbf M = \mathbf Y$ of the material
+  (`ElasticMaterial.strength_form`), so $\sigma^{\text{m}} = \sigma^{\text{fi}}$,
+  dimensionless, 1 at strength.
+
+**Failure index.** For an isotropic material with yield strength
+$\sigma_y$ (`yield_strength`), $\mathbf Y = \mathbf V/\sigma_y^2$, so
+$\sigma^{\text{fi}} = \sigma^{\text{vm}}/\sigma_y$. For an orthotropic one,
+in material axes,
+
+$$
+\mathbf Y = \boldsymbol\Pi\big[\mathbf T\mathbf V\mathbf T\big],
+\qquad
+\mathbf T = \operatorname{diag}\Big(\frac1{X_1},\ \frac1{X_2},\ \frac1{X_3},\
+\frac1{\sqrt3\,X_{23}},\ \frac1{\sqrt3\,X_{13}},\ \frac1{\sqrt3\,X_{12}}\Big),
+\tag{8.1a}
+$$
+
+the von Mises measure of the stress scaled component by component by the
+strengths. Its properties:
+
+- **It reads each strength.** Uniaxial stress along axis $k$ gives
+  $|\sigma|/X_k$; shear in plane $kl$ gives $|\tau|/X_{kl}$.
+- **It reduces to von Mises.** With $X_k = \sigma_y$ and
+  $X_{kl} = \sigma_y/\sqrt3$, $\mathbf Y = \mathbf V/\sigma_y^2$ exactly.
+- **It is positive semi-definite for any strengths**, because $\mathbf V$
+  is. Its null direction is $\boldsymbol\sigma \propto (X_1, X_2, X_3, 0, 0, 0)$
+  in material axes: triaxial tension in proportion to the strengths reads
+  zero, as hydrostatic stress does under von Mises.
+- **Transverse isotropy is kept.** With $X_1 = X_2$ and
+  $X_{12} = X_1/\sqrt3$, $\sigma^{\text{fi}}$ does not change when a stress
+  state turns about axis 3.
+- **It is homogeneous of degree one** in $\boldsymbol\sigma$, like
+  $\sigma^{\text{vm}}$, so §8.2–§8.7 apply to it unchanged.
+
+It is the quadratic part of the Tsai–Wu criterion (Tsai & Wu 1971) with
+equal strengths in tension and compression and the interaction terms
+$F_{kl} = -\tfrac12\sqrt{F_{kk}F_{ll}}$ that Tsai & Hahn (1980) recommend.
+
+*Why not Hill's criterion.* Hill (1948) with an isotropic layer plane
+fixes the in-plane shear strength from $X_1$ and $X_3$, and its form is
+positive semi-definite only if $X_3 \ge X_1/2$. A printed polymer is often
+weaker than that across its layers. Then Hill reads zero or an imaginary
+index for in-plane states such as $(\sigma, -\sigma, 0)$, so it would never
+see them fail. (8.1a) has no such bound.
+
+*Assumptions.* Tension and compression share one strength, so
+use the lower; for a print that is usually tension. There is no
+interaction with the sign of the stress, and no damage, creep or
+temperature. Strength is a material constant, not a function of the
+local layer quality.
 
 ### 8.2 Relaxation and mask
 
 $$
-\sigma_{ek}^{\text{r}} = \kappa_e\,\omega_{ek}^{\,q}\,\sigma^{\text{vm}}_{ek},
+\sigma_{ek}^{\text{r}} = \kappa_e\,\omega_{ek}^{\,q}\,\sigma^{\text{m}}_{ek},
 \qquad q = \tfrac12 .
 \tag{8.2}
 $$
@@ -659,13 +773,16 @@ Write $A = \sum (\sigma^{\text{r}})^P$. Then
 $\partial S / \partial\sigma^{\text{r}}_{ek} = c\,A^{1/P-1}(\sigma^{\text{r}}_{ek})^{P-1} =: \psi_{ek}$, and
 
 $$
-\frac{\partial S}{\partial\omega_{ek}} = \psi_{ek}\,\kappa_e\,q\,\omega_{ek}^{\,q-1}\sigma^{\text{vm}}_{ek},
+\frac{\partial S}{\partial\omega_{ek}} = \psi_{ek}\,\kappa_e\,q\,\omega_{ek}^{\,q-1}\sigma^{\text{m}}_{ek},
 \qquad
-\frac{\partial S}{\partial\mathbf u_e} = \sum_k \psi_{ek}\,\kappa_e\,\omega_{ek}^{\,q}\ \frac{\mathbf B_k^{\mathsf T}\mathbf D_0\mathbf V\boldsymbol\sigma_{ek}}{\sigma^{\text{vm}}_{ek}} .
+\frac{\partial S}{\partial\mathbf u_e} = \sum_k \psi_{ek}\,\kappa_e\,\omega_{ek}^{\,q}\ \frac{\mathbf B_k^{\mathsf T}\mathbf D_0\mathbf M\boldsymbol\sigma_{ek}}{\sigma^{\text{m}}_{ek}} .
 \tag{8.4}
 $$
 
-The stiffness partials then follow from the adjoint (7.4).
+The stiffness partials then follow from the adjoint (7.4). (8.4) holds for
+either measure, because $\partial\sigma^{\text{m}}/\partial\boldsymbol\sigma
+= \mathbf M\boldsymbol\sigma/\sigma^{\text{m}}$ for any symmetric
+$\mathbf M$; it is exact, apart from $c$ (§8.3).
 
 ### 8.5 Singularities and what $\delta_{\text{bc}}$ means
 
@@ -716,7 +833,7 @@ shape it is computed in three steps.
    of an element that reaches such a node is meaningless.
 3. **Peak.**
    $$
-   \sigma^\star = \max_e\ \kappa_e\,[e\ \text{readable}]\ \max_k \sigma^{\text{vm}}(\mathbf x'_{ek}) .
+   \sigma^\star = \max_e\ \kappa_e\,[e\ \text{readable}]\ \max_k \sigma^{\text{m}}(\mathbf x'_{ek}) .
    \tag{8.5}
    $$
 
@@ -1212,15 +1329,41 @@ Errors are value / reference − 1. "Cut" means surfaces fall inside voxels.
 | Plate with hole, Kt (Heywood, $d/W = 0.25$) | $h=2.5$ | n/a | +3.7% |
 | | $h=1.25$ | n/a | +5.5% |
 
+The same four-point beam in an orthotropic material with every constant
+distinct ($E = 4000, 2500, 1500$; $G_{12}, G_{13}, G_{23} = 1200, 250, 600$
+MPa). The reference uses $E_x$ and $G_{xz}$ in grid axes. "Raster x" puts
+axis 1 along the beam ($E_x/G_{xz} = 16$, shear about 10% of the
+deflection); "build x" puts axis 3 along it ($E_x/G_{xz} = 2.5$). The last
+column is the failure index against $\sigma_{xx}/X_x$.
+
+| Case | Grid | Deflection | Peak surface stress | Peak $\sigma^{\text{fi}}$ |
+|---|---|---|---|---|
+| Raster x, aligned | $h=2.5$ | +0.5% | +1.4% | −1.7% |
+| | $h=1.25$ | +1.1% | +1.5% | −0.1% |
+| Raster x, cut | $h=2.5$ | −4.5% | −4.0% | −4.0% |
+| | $h=1.25$ | −1.1% | −0.9% | −1.3% |
+| Build x, aligned | $h=2.5$ | −1.6% | −4.2% | −0.9% |
+| | $h=1.25$ | +0.6% | −1.1% | +0.8% |
+| Build x, cut | $h=2.5$ | −6.7% | −5.9% | −6.4% |
+| | $h=1.25$ | −1.7% | −1.9% | −1.6% |
+
 Other tests cover:
+
+- **Orthotropic constitutive law, exactly:** for all six axis permutations,
+  a uniform stress state on a $2^3$-element patch returns strains
+  $\sigma/E_k$, $-\nu_{kl}\sigma/E_k$ and $\tau/G_{kl}$ to round-off, and
+  $\sigma^{\text{fi}}$ returns $\sigma/X_k$ and $\tau/X_{kl}$. Isotropic
+  constants reproduce `Material` exactly, and `MaxFailureIndex` of an
+  isotropic material equals `MaxVonMises`$/\sigma_y$ in value, peak and
+  gradient.
 
 - **Volume:** within 0.6% at coarse and 0.1% at fine resolution for
   interior faces; −2.5% to 0 for a face on the domain boundary.
 - **Gradients:** every response's $\mathrm dR/\mathrm d\boldsymbol\theta$
   (model A) and the design gradient $\mathrm dR/\mathrm d\boldsymbol\rho$
   through filter and projection (model B, several $\beta$) match central
-  finite differences. The JAX backend matches the NumPy values and
-  gradients.
+  finite differences, for isotropic and orthotropic materials. The JAX
+  backend matches the NumPy values and gradients for both.
 - **Optimizers:** GCMMA reaches the same optimum as MMA on Svanberg's
   test problem, and its weights $\varrho_i$ grow until a curved objective
   is approximated conservatively (§10.4). OC lowers compliance while keeping
@@ -1230,7 +1373,11 @@ Other tests cover:
 - **Generation building blocks:** MMA on Svanberg's test problem, filter
   rows summing to 1, the projection derivative, and regional boxes
   partitioning the elements.
-- **Symmetry:** refusal of asymmetric models, mirror-weighted means.
+- **Symmetry:** refusal of asymmetric models, mirror-weighted means; for
+  an orthotropic material in two orientations, the half model matches the
+  full one.
+- **Generation with `MaxFailureIndex`** on an orthotropic part: the
+  returned shape passes its own check.
 - **Anchoring rule:** scrambling void-held nodes leaves $\sigma^\star$
   unchanged.
 - **Plain element:** against Timoshenko beam theory.
@@ -1251,10 +1398,15 @@ Other tests cover:
    $\gamma = 1/2$).
 6. **The filter at a symmetry plane** truncates and renormalizes rather than
    mirroring. This is a small bias in $\tilde\rho$ next to the plane.
-7. **Linear statics, one load case, isotropic material.** There is no
-   buckling, contact, fatigue or anisotropy (relevant to AM).
-8. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
-9. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
+7. **Linear statics, one load case.** There is no buckling, contact or
+   fatigue. Anisotropy is limited to orthotropy along the grid axes (§3.1),
+   with homogenized constants: no perimeters, infill pattern or local
+   bond quality.
+8. **The failure index is symmetric in tension and compression** (§8.1).
+   For a print, give the tensile strengths; compression is then read
+   conservatively.
+9. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
+10. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
    edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
    contouring brings it to about $0.05\,h_m$. But on the rotated box, plate
@@ -1289,6 +1441,15 @@ Other tests cover:
 - **P6. Convergence of check-and-correct.** Find conditions on $\mu$ under
   which (12.2) converges, and the size of its fixed-point gap from the true
   optimum of (2.3).
+- **P7. Printed materials beyond step one.** (a) Tension–compression
+  asymmetry: the full Tsai–Wu criterion adds terms linear in
+  $\boldsymbol\sigma$, so it is not homogeneous; constrain the strength
+  ratio (the load factor that brings it to 1) to keep §8.2–§8.3 valid.
+  (b) Orientation off the grid axes, and build orientation as a design
+  variable: $\boldsymbol\Pi$ becomes a rotation of $\hat{\mathbf D}$ and
+  $\mathbf Y$, which couples normal stress and shear, so §3.5's mirror
+  plane must be refused unless the rotation keeps it. (c) Overhang and
+  minimum-feature constraints tied to the build direction.
 
 ---
 
@@ -1297,7 +1458,12 @@ Other tests cover:
 | Symbol | Code | Location |
 |---|---|---|
 | $h,\ N_e$ | `grid.h`, `grid.n_elements` | `physics/fem.py` `VoxelGrid` |
-| $\hat{\mathbf D},\ \mathbf V$ | `elasticity_matrix(1, nu)`, `_V` | `physics/fem.py` |
+| $E_0,\ \hat{\mathbf D}$ | `ElasticMaterial.elasticity()`; `Discretization.E0`, `.D_hat` | `materials.py`, `physics/discretize.py` |
+| (3.2) $\hat{\mathbf D}$, $\mathbf V$ | `elasticity_matrix(1, nu)`, `VON_MISES_FORM` | `physics/fem.py` |
+| $E_k,\ \nu_{kl},\ G_{kl},\ X_k,\ X_{kl}$ | `OrthotropicMaterial.E`, `.nu`, `.G`, `.strength`, `.shear_strength` | `materials.py` |
+| $\mathbf C,\ \boldsymbol\Pi$ | `OrthotropicMaterial._compliance`, `._to_grid` (`axes`) | `materials.py` |
+| $\mathbf Y$ | `ElasticMaterial.strength_form()` | `materials.py` |
+| $\mathbf M$ | `StressResponse.form(material)`, `Analysis.stress_forms[label]` | `responses.py`, `backends/base.py` |
 | $\mathbf B(\boldsymbol\xi)$ | `strain_matrix(xi, h)` | `physics/fem.py` |
 | $\hat{\mathbf K}^0$ | `ke`, `K_el` | `hex8_stiffness`, `Discretization` |
 | $\hat{\mathbf K}_k,\ \boldsymbol\xi_k$ | `K_sub`, `xi_sub` | `subcell_stiffness` |
@@ -1310,9 +1476,9 @@ Other tests cover:
 | $\varsigma$ | `sym_factor` | `Discretization` |
 | $\mathbf l$ | `mean_displacement_vector` | `Discretization` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
-| $q,\ P,\ \delta_{\text{bc}}$ | `MaxVonMises.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
+| $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
-| $\sigma^\star$ | `Evaluation.peaks`, `surface_von_mises` | `Discretization` |
+| $\sigma^\star$ | `Evaluation.peaks`, `surface_stress` | `Discretization` |
 | $\boldsymbol\rho,\ \tilde{\boldsymbol\rho},\ \bar{\boldsymbol\rho}$ | `z`, `xt` / `filtered(z)`, `rho` | `topology.py` `DesignMap` |
 | $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
@@ -1341,6 +1507,7 @@ Other tests cover:
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
+- Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
@@ -1353,5 +1520,7 @@ Other tests cover:
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
 - Svanberg, K. (1987). The method of moving asymptotes: a new method for structural optimization. *Int. J. Numer. Methods Eng.* 24, 359–373.
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
+- Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
+- Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

@@ -22,9 +22,11 @@ MAT = jig.materials.Material("test alloy", E=E, nu=NU, density=2700.0, yield_str
 L, B, D, P = 120.0, 10.0, 10.0, 600.0
 
 
-def four_point(h, offset):
+def four_point(h, offset, material=MAT):
     """(study, stress reference, deflection reference).  ``offset`` shifts
-    the beam off the grid planes so that its faces cut through voxels."""
+    the beam off the grid planes so that its faces cut through voxels.  The
+    beam runs along x and bends in xz, so the references use E_x and G_xz of
+    ``material`` in grid axes (any orientation of an orthotropic one)."""
     o = offset
     beam = G.box_between((0, o, o), (L, o + B, o + D))
     dom = jig.Domain((0, 0, 0), (L, B + 2 * o + 1e-6, D + 2 * o + 1e-6), voxel=h)
@@ -40,16 +42,20 @@ def four_point(h, offset):
     mid = jig.Region("mid", inner(L / 2 - 0.1, L / 2 + 0.1, o + 0.2, o + D - 0.2))
     zone = G.box_between((L / 3 + 1.5 * D, -1, -1), (2 * L / 3 - 1.5 * D, 99, 99))
     study = jig.Study(
-        geometry=beam, material=MAT, domain=dom,
+        geometry=beam, material=material, domain=dom,
         supports=[jig.Fixed(left, "z"), jig.Fixed(axis, "x"), jig.Fixed(right, "z"), jig.Fixed(pin, "y")],
         loads=loads, objective=jig.Minimize(jig.Mass()),
         monitor=[jig.Displacement(mid, (0, 0, -1), name="mid_deflection"),
-                 jig.MaxVonMises(within=zone, name="zone_stress")])
+                 jig.MaxVonMises(within=zone, name="zone_stress"),
+                 jig.MaxFailureIndex(within=zone, name="zone_index")])
+    E0, D_hat = material.elasticity()
+    compliance = np.linalg.inv(E0 * D_hat)
+    Ex, Gxz = 1 / compliance[0, 0], 1 / compliance[4, 4]
     I = B * D ** 3 / 12
     a = L / 3
     sigma = (P / 2) * a * (D / 2) / I
     # Mid-span deflection of four-point bending (bending + shear, k = 5/6).
-    w = (P / 2) * a * (3 * L ** 2 - 4 * a ** 2) / (24 * E * I) + (P / 2) * a / (5 / 6 * B * D * E / (2 * (1 + NU)))
+    w = (P / 2) * a * (3 * L ** 2 - 4 * a ** 2) / (24 * Ex * I) + (P / 2) * a / (5 / 6 * B * D * Gxz)
     return study, sigma, w
 
 
@@ -65,6 +71,33 @@ def test_four_point_bending_deflection_and_surface_stress(offset):
     dw, ds = _errors(1.25, offset)
     assert abs(dw) < 0.05, f"deflection off by {dw:+.1%}"
     assert abs(ds) < 0.05, f"surface stress off by {ds:+.1%}"
+
+
+# An orthotropic material with every constant distinct.  E_x / G_xz is 16
+# along the raster and 2.5 across it, so shear is ~10% of the deflection in
+# one orientation and ~2% in the other: a modulus in the wrong slot shows.
+ORTHO = jig.OrthotropicMaterial(
+    "test orthotropic", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.30, 0.40),
+    G=(1200.0, 250.0, 600.0), density=1250.0,
+    strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0))
+
+
+@pytest.mark.parametrize("raster,build", [("x", "z"), ("y", "x")], ids=["raster-x", "build-x"])
+@pytest.mark.parametrize("offset", [0.0, 0.45], ids=["aligned", "cut"])
+def test_four_point_bending_of_an_orthotropic_beam(offset, raster, build):
+    """Same accuracy as the isotropic beam (5%), for deflection, surface
+    stress and the failure index, which in the constant-moment zone is
+    sigma_xx / X_x with X_x the strength along the beam."""
+    material = ORTHO.oriented(raster, build)
+    study, sigma, w = four_point(1.25, offset, material)
+    ev = study.evaluate(gradients=False)
+    index = sigma * np.sqrt(material.strength_form()[0, 0])
+    dw = ev.responses["mid_deflection"] / w - 1
+    ds = ev.peaks["zone_stress"] / sigma - 1
+    di = ev.peaks["zone_index"] / index - 1
+    assert abs(dw) < 0.05, f"deflection off by {dw:+.1%}"
+    assert abs(ds) < 0.05, f"surface stress off by {ds:+.1%}"
+    assert abs(di) < 0.05, f"failure index off by {di:+.1%}"
 
 
 def test_four_point_bending_converges_on_cut_cells():

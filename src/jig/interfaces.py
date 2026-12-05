@@ -24,7 +24,7 @@ import numpy as np
 from . import geometry as G
 from .expr import Node
 from .geometry import Shape
-from .materials import Material
+from .materials import ElasticMaterial
 from .responses import Fixed, Force, Region
 from .study import Domain, Settings, Study
 
@@ -201,7 +201,7 @@ class Part(Node):
     """A part defined by requirements.  Generate it with ``jig.generate``."""
 
     domain: Domain
-    material: Material
+    material: ElasticMaterial      # Material (isotropic) or OrthotropicMaterial
     interfaces: list
     objective: Node
     constraints: list = field(default_factory=list)

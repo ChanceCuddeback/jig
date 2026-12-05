@@ -75,9 +75,21 @@ def _B(xi: np.ndarray, h: float) -> np.ndarray:
     return strain_matrix(xi, h)
 
 
-def hex8_stiffness(h: float, nu: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Unit-modulus element stiffness (24x24), centre B (6x24) and unit D (6x6)."""
-    D = elasticity_matrix(1.0, nu)
+def unit_elasticity(elastic) -> np.ndarray:
+    """Unit elasticity matrix (6x6) from a Poisson's ratio (isotropic) or a
+    6x6 matrix (any anisotropy, already for unit reference modulus)."""
+    D = np.asarray(elastic, float)
+    if D.ndim == 0:
+        return elasticity_matrix(1.0, float(D))
+    if D.shape != (6, 6) or not np.allclose(D, D.T):
+        raise ValueError("elastic must be a Poisson's ratio or a symmetric 6x6 matrix")
+    return D
+
+
+def hex8_stiffness(h: float, elastic) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Unit-modulus element stiffness (24x24), centre B (6x24) and unit D (6x6).
+    ``elastic``: Poisson's ratio, or the unit elasticity matrix (``unit_elasticity``)."""
+    D = unit_elasticity(elastic)
     g = 1.0 / np.sqrt(3.0)
     detJ = (h / 2.0) ** 3
     K = np.zeros((24, 24))
@@ -93,12 +105,13 @@ def subcell_points(cells: int) -> np.ndarray:
     return np.stack(np.meshgrid(o, o, o, indexing="ij"), -1).reshape(-1, 3)
 
 
-def subcell_stiffness(h: float, nu: float, cells: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def subcell_stiffness(h: float, elastic, cells: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Finite-cell basis: unit-modulus stiffness of each sub-cell (Q, 24, 24),
     integrated with a 2x2x2 Gauss rule inside the sub-cell, plus the
     sub-cell centres (Q, 3) and their strain matrices (Q, 6, 24).  The
-    basis matrices sum to the full element stiffness."""
-    D = elasticity_matrix(1.0, nu)
+    basis matrices sum to the full element stiffness.  ``elastic`` as in
+    ``hex8_stiffness``."""
+    D = unit_elasticity(elastic)
     centres = subcell_points(cells)
     g = np.sign(subcell_points(2)) / (np.sqrt(3.0) * cells)   # Gauss points of one sub-cell
     B = strain_matrix(centres[:, None, :] + g[None], h)       # (Q, 8, 6, 24)
@@ -108,7 +121,7 @@ def subcell_stiffness(h: float, nu: float, cells: int) -> tuple[np.ndarray, np.n
 
 
 # Von Mises as a quadratic form on Voigt stress: vm^2 = s^T V s
-_V = np.array([[1, -.5, -.5, 0, 0, 0], [-.5, 1, -.5, 0, 0, 0], [-.5, -.5, 1, 0, 0, 0],
+VON_MISES_FORM = _V = np.array([[1, -.5, -.5, 0, 0, 0], [-.5, 1, -.5, 0, 0, 0], [-.5, -.5, 1, 0, 0, 0],
                [0, 0, 0, 3, 0, 0], [0, 0, 0, 0, 3, 0], [0, 0, 0, 0, 0, 3]], float)
 
 
@@ -168,14 +181,17 @@ class VoxelGrid:
 class LinearElastic:
     """Assemble / solve / adjoint for one load case on a voxel grid."""
 
-    def __init__(self, grid: VoxelGrid, E: float, nu: float, penal: float = 3.0,
+    def __init__(self, grid: VoxelGrid, E: float, elastic, penal: float = 3.0,
                  emin: float = 1e-6, basis: np.ndarray | None = None, solver: str | None = None):
-        self.grid, self.E, self.nu, self.penal, self.emin = grid, E, nu, penal, emin
+        """``E``: reference modulus (MPa).  ``elastic``: Poisson's ratio
+        (isotropic) or the unit elasticity matrix, so that D = E * D_hat
+        (``ElasticMaterial.elasticity`` gives both)."""
+        self.grid, self.E, self.penal, self.emin = grid, E, penal, emin
         # Sparse solver: "pardiso", "superlu", or None / "auto" for the default
         # (sparse.default_sparse_solver: PARDISO when installed).
         self.solver = resolve_solver(solver)
         self._factor = None
-        self.ke, self.B0, D1 = hex8_stiffness(grid.h, nu)
+        self.ke, self.B0, D1 = hex8_stiffness(grid.h, elastic)
         self.D0 = D1 * E
         # Unit-modulus stiffness basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q].
         self.basis = self.ke[None] if basis is None else np.asarray(basis)

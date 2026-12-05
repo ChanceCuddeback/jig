@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from .expr import Node, Param
 from .geometry import Shape
-from .materials import Material
+from .materials import ElasticMaterial
 from .responses import Response
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -61,7 +61,7 @@ class Settings(Node):
 @dataclass(eq=False)
 class Study(Node):
     geometry: Shape
-    material: Material
+    material: ElasticMaterial      # Material (isotropic) or OrthotropicMaterial
     domain: Domain
     supports: list
     loads: list

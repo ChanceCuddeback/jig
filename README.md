@@ -79,7 +79,7 @@ uv run examples/bracket/bracket.py --quick --backend jax         # same study, J
 uv run examples/bracket/bracket.py                               # 2.5 mm grid, then a check at 1.5 mm, about 3 min
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 2 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 3.3 mm grid, checked at 2 mm, about 8 min
-uv run pytest                                                    # 123 tests (one opens a window: skipped by default), about 80 s with PARDISO
+uv run pytest                                                    # 159 tests (one opens a window: skipped by default), about 80 s with PARDISO
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -286,7 +286,8 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Parameters | `expr.py` | `Param`, `Const`, and arithmetic. Every node serializes to JSON. Params are shared by name. |
 | Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `SampledField` (a gridded distance field, used for generated designs). |
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
-| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `MaxVonMises` (P-norm, recalibrated to the surface peak). `response <= limit` builds a `Constraint`. Labels must be unique. |
+| Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
+| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
@@ -356,6 +357,52 @@ member the model is 6-7% stiff and reads stress 6-7% low when surfaces cut
 voxels, which is not conservative. Keep members at least six voxels thick
 where stress matters, or check on a finer grid.
 
+### Materials
+
+A study's `material` is any `ElasticMaterial`:
+
+* **`Material`**: isotropic (`E`, `nu`, `density`, `yield_strength`). The
+  metal cards in `jig.materials` are of this kind.
+* **`OrthotropicMaterial`**: nine elastic constants and six strengths in
+  material axes 1, 2, 3, which lie along grid axes. For a planar FFF print,
+  1 is the raster direction, 2 is across the rasters and 3 is the build
+  direction. `material.oriented(raster="x", build="z")` places them.
+  `jig.materials.PLA_FFF_UNIDIRECTIONAL` is a **provisional** PLA card,
+  meant to follow Song et al. (2017) but not checked against the paper:
+  some values are attributed to it by secondary sources, others are assumed
+  (see the comment in `materials.py`). Treat its strengths as placeholders
+  until you replace them with the paper's values or coupons from your printer.
+
+Stress can be constrained two ways, and both work with either material:
+
+* `MaxVonMises() <= limit` constrains von Mises stress in MPa. For an
+  isotropic material the limit is the yield strength over a safety factor.
+* `MaxFailureIndex() <= 1 / safety_factor` constrains stress as a
+  fraction of the material's strength in each direction: σ/X_k under
+  uniaxial stress along axis k, τ/X_kl under shear. For an isotropic
+  material it equals von Mises over `yield_strength`. For an orthotropic
+  one it is the measure to use, because a print fails across its layers at
+  a much lower stress than along them. This is the quadratic Tsai–Wu
+  criterion with the Tsai–Hahn interaction term ([theory §8.1](docs/theory.md)).
+  Hill's criterion was rejected: it cannot represent layers weaker than
+  half the in-plane strength.
+
+```python
+PRINT = jig.OrthotropicMaterial(
+    "my print", E=(E1, E2, E3), nu=(nu12, nu13, nu23), G=(G12, G13, G23),
+    density=1240.0, strength=(X1, X2, X3), shear_strength=(X12, X13, X23))
+part = jig.Part(..., material=PRINT.oriented(raster="x", build="z"),
+                constraints=[jig.MaxFailureIndex(ignore_near_bcs=voxel) <= 1 / 1.5])
+```
+
+Strengths are shared by tension and compression, so give the lower
+(usually tension, for a print). The four-point bending beam above, in an
+orthotropic material with every constant distinct, is as accurate as the
+isotropic one. With the rasters along the beam and the surfaces cutting
+voxels, the errors are −1.1% (deflection), −0.9% (surface stress) and −1.3%
+(failure index) at 1.25 mm, and −4.5%, −4.0% and −4.0% at 2.5 mm. Both
+orientations tested are in [theory §13.1](docs/theory.md).
+
 ### Symmetry
 
 `Domain(symmetry="y")` analyses half the part and mirrors it. A Study or
@@ -365,7 +412,8 @@ not mirror-symmetric as a whole: a load on one side only, or a force with a
 component across the plane. Before v0.2 such a load was silently turned
 into a symmetric pair. To model a symmetric pair of bolts, declare both, as
 the examples do. Mean displacements average over the full region (the
-mirror image counts).
+mirror image counts). Materials are always mirror-symmetric about the
+plane: an orthotropic material's axes lie along grid axes.
 
 ## Examples
 
@@ -431,6 +479,12 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
   | 2.0 mm | 80k | 0.5 s (+0.23 s once) | 8.9 s | 31 s |
 
   `JIG_SPARSE_SOLVER=superlu` (or `pardiso`) forces a solver.
+* **Printed materials are homogenized.** `OrthotropicMaterial` treats a
+  print as a solid with one set of constants. It does not model perimeters,
+  sparse infill, local bond quality, creep or softening near the glass
+  transition. Its axes must lie along grid axes: build orientation is not a
+  design variable yet, and there are no overhang constraints
+  ([theory §13.3](docs/theory.md), P7).
 * Units are a convention (mm, N, MPa, kg/m^3) and are not enforced yet.
 * The PicoGK backend has not been run. PicoPie documents its booleans, mesh
   and STL calls but not how to build Voxels from an implicit or a mesh.

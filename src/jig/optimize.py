@@ -6,7 +6,7 @@ counts of parametric CAD.  For topology-scale problems (thousands of
 variables) swap in MMA.
 
 Stress constraints are run in ``rounds``: between rounds the P-norm scale of
-each MaxVonMises response is recalibrated so the smooth aggregate matches the
+each stress response (``MaxVonMises``, ``MaxFailureIndex``) is recalibrated so the smooth aggregate matches the
 true peak at the current design.
 """
 

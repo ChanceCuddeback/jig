@@ -233,3 +233,12 @@ def test_problem_describes_the_constraints():
     assert mma.info() == {"move": pytest.approx(0.0125)}
     mma.phase(O.Phase("round", 16.0, 1))              # a round keeps the move, resets history
     assert mma.info() == {"move": pytest.approx(0.0125)} and mma._mma._hist == []
+
+
+@pytest.mark.parametrize("kind,stress", [("MaxVonMises", True), ("MaxFailureIndex", True),
+                                         ("Compliance", False), ("NotAResponse", False)])
+def test_every_stress_response_counts_as_a_stress_limit(kind, stress):
+    """Any StressResponse gets the small stress move limit, whatever its measure."""
+    p = O.Problem(n=3, lo=0.0, hi=1.0, objective="volume", objective_kind="Volume",
+                  maximize=False, constraints=(O.ConstraintInfo("s", kind, "<=", 0),))
+    assert p.has_stress_limit is stress

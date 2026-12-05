@@ -1,5 +1,6 @@
 """Generative design: interfaces, MMA, filter/projection chain, end to end."""
 
+import dataclasses
 import json
 
 import numpy as np
@@ -15,12 +16,12 @@ from bracket_generative import build_part  # noqa: E402
 needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 
-def small_part(symmetry=None, **kw):
+def small_part(symmetry=None, material=jig.materials.AL6061_T6, **kw):
     """A 40 x 10 x 10 mm cantilever: one bolt on the wall, a load at the tip."""
     return jig.Part(
         name="small",
         domain=jig.Domain((0, 0, 0), (40, 10, 10), voxel=2.5, symmetry=symmetry),
-        material=jig.materials.AL6061_T6,
+        material=material,
         interfaces=[jig.BoltHole("bolt", at=(0, 5, 5), axis="-x", size="M3", boss=2.0, depth=4.0,
                                 head_access=False),  # would bore down the whole beam
                     jig.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6),
@@ -77,10 +78,21 @@ REGIONAL_STRESS = jig.MaxVonMises(ignore_near_bcs=2.5, within=G.box_between((10,
                                   name="stress_mid")
 
 
-@pytest.mark.parametrize("label", ["compliance", "stress_mid"])
+REGIONAL_INDEX = jig.MaxFailureIndex(ignore_near_bcs=2.5, within=G.box_between((10, -1, -1), (30, 11, 11)),
+                                     name="index_mid")
+# An orthotropic print, raster along the beam, built along y: every constant distinct.
+PRINTED = jig.OrthotropicMaterial(
+    "test print", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.30, 0.40), G=(1200.0, 250.0, 600.0),
+    density=1250.0, strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0)).oriented("x", "y")
+
+
+@pytest.mark.parametrize("label,material", [("compliance", jig.materials.AL6061_T6),
+                                            ("stress_mid", jig.materials.AL6061_T6),
+                                            ("compliance", PRINTED), ("index_mid", PRINTED)],
+                         ids=["compliance", "stress_mid", "compliance-printed", "index_mid-printed"])
 @pytest.mark.parametrize("beta", [1.0, 4.0])
-def test_design_gradient_matches_finite_differences(beta, label):
-    part = small_part(monitor=[REGIONAL_STRESS])
+def test_design_gradient_matches_finite_differences(beta, label, material):
+    part = small_part(material=material, monitor=[REGIONAL_STRESS, REGIONAL_INDEX])
     an = part.to_study().analysis("numpy")
     dm = DesignMap(part, an.discretization.grid, an.discretization.centers, 4.0)
     z = np.random.default_rng(3).uniform(0.3, 0.8, dm.n)
@@ -96,8 +108,11 @@ def test_design_gradient_matches_finite_differences(beta, label):
 
 
 @needs_jax
-def test_run_density_agrees_across_backends():
-    study = small_part(monitor=[jig.MaxVonMises(), REGIONAL_STRESS, jig.Mass()]).to_study()
+@pytest.mark.parametrize("material", [jig.materials.AL6061_T6, PRINTED], ids=["isotropic", "printed"])
+def test_run_density_agrees_across_backends(material):
+    study = small_part(material=material, monitor=[jig.MaxVonMises(), REGIONAL_STRESS,
+                                                   jig.MaxFailureIndex(), REGIONAL_INDEX,
+                                                   jig.Mass()]).to_study()
     rho = np.random.default_rng(0).uniform(0.05, 1.0, study.analysis().discretization.grid.n_elements)
     a = study.analysis("numpy").run_density(rho)
     b = study.analysis("jax").run_density(rho)
@@ -253,6 +268,25 @@ def test_stress_constrained_generation_holds_on_the_shape():
     assert "max_von_mises[" not in res.report()
     # least-volume problems start from the full (feasible) design
     assert res.initial.responses["volume"] == pytest.approx(4000.0, rel=0.02)
+
+
+def test_failure_index_constrained_generation_of_a_print_holds_on_the_shape():
+    """The same mechanism for an orthotropic print and its failure index:
+    regional split, calibration and the shape check all take the measure
+    of the response they are given.  Strengths are 3x PRINTED's, so that
+    the solid beam (index ~0.2) has the room the isotropic test has."""
+    strong = dataclasses.replace(PRINTED, strength=tuple(3 * s for s in PRINTED.strength),
+                                 shear_strength=tuple(3 * s for s in PRINTED.shear_strength))
+    part = small_part(material=strong, process=jig.Process(min_feature=5.0))
+    part.objective = jig.Minimize(jig.Volume())
+    limit = 0.6
+    part.constraints = [jig.MaxFailureIndex(ignore_near_bcs=2.5) <= limit]
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
+    assert res.checks and res.checks[res.chosen_round]["feasible"]
+    assert res.checked["max_failure_index"] <= limit * (1 + res.check_tol)
+    assert res.final.responses["volume"] < res.initial.responses["volume"]
+    assert "max_failure_index[" not in res.report()
+    assert res.internal and all(k.startswith("max_failure_index[") for k in res.internal)
 
 
 @pytest.mark.slow

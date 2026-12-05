@@ -11,8 +11,9 @@ sets, and the constant matrices of the two material models (see ``fem.py``):
 * the **density** model for topology optimization (``Analysis.run_density``):
   the element stiffness ``ke`` and the centre ``D B``.
 
-``surface_von_mises`` recovers peak stress on the surface of an explicit
-shape; both backends report it as the true peak of a ``MaxVonMises``.
+``surface_stress`` recovers the peak of a stress measure on the surface of an
+explicit shape; both backends report it as the true peak of a
+``StressResponse``.
 """
 
 from __future__ import annotations
@@ -46,8 +47,10 @@ class Discretization:
         self.centers = self.grid.element_centers()
         self.edof = self.grid.element_dofs()
         self.ndof = 3 * self.grid.n_nodes
-        self.ke, self.B0, D1 = hex8_stiffness(self.grid.h, self.material.nu)
-        self.D0 = D1 * self.material.E
+        # D0 = E0 * D_hat in grid axes, from any ElasticMaterial.
+        self.E0, D_hat = self.material.elasticity()
+        self.ke, self.B0, self.D_hat = hex8_stiffness(self.grid.h, D_hat)
+        self.D0 = self.E0 * self.D_hat
         s = study.settings
         self.penal, self.emin = s.penal, s.emin
         h = self.grid.h
@@ -55,7 +58,7 @@ class Discretization:
         self.cells = int(s.cells)
         if self.cells < 1:
             raise ValueError("Settings.cells must be at least 1")
-        self.K_sub, self.xi_sub, B_sub = subcell_stiffness(h, self.material.nu, self.cells)
+        self.K_sub, self.xi_sub, B_sub = subcell_stiffness(h, self.D_hat, self.cells)
         self.DB_sub = np.einsum("ab,qbi->qai", self.D0, B_sub)               # (Q, 6, 24)
         self.sub_points = (self.centers[:, None, :]
                            + self.xi_sub[None] * (h / 2.0)).reshape(-1, 3)    # (Ne*Q, 3)
@@ -205,8 +208,19 @@ class Discretization:
         a = self.symmetry_axis
         return np.abs(self.nodes[:, a] - self.grid.origin[a]) < 1e-9
 
+    def stress_form(self, response) -> np.ndarray:
+        """The 6x6 quadratic form of a ``StressResponse``'s measure for this
+        study's material."""
+        return response.form(self.material)
+
     def surface_von_mises(self, shape, values: dict, u: np.ndarray, fill: np.ndarray) -> np.ndarray:
-        """Peak von Mises stress of each element (Ne,) for an explicit shape.
+        """``surface_stress`` of von Mises stress."""
+        return self.surface_stress(shape, values, u, fill, _V)
+
+    def surface_stress(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
+                       form: np.ndarray) -> np.ndarray:
+        """Peak of the stress measure ``sqrt(s^T form s)`` in each element (Ne,)
+        for an explicit shape.
 
         Stress is sampled at the sub-cell centres inside the material.  Samples
         within one sub-cell of the surface are first moved onto the surface
@@ -241,7 +255,7 @@ class Discretization:
             el = idx // Q
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
             sig[idx] = stress_at(ue[el], xi, h, self.D0)
-        vm = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", sig, _V, sig), 0.0))
+        vm = np.sqrt(np.maximum(np.einsum("ni,ij,nj->n", sig, form, sig), 0.0))
         vm *= (phi <= 0) | near
         return vm.reshape(-1, Q).max(axis=1) * readable
 

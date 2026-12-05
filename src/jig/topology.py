@@ -26,7 +26,7 @@ come out round, not voxelized.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import scipy.sparse as sp
@@ -39,7 +39,7 @@ from .optimize import verify
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
-from .responses import Constraint, Mass, Maximize, Minimize, MaxVonMises, Volume
+from .responses import Constraint, Mass, Maximize, Minimize, StressResponse, Volume
 
 # ---------------------------------------------------------------------------
 # Filter and projection
@@ -387,12 +387,11 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     boxes = None
     for i, c in enumerate(part.constraints):
         r = c.response
-        if isinstance(r, MaxVonMises) and r.within is None and stress_regions > 1:
+        if isinstance(r, StressResponse) and r.within is None and stress_regions > 1:
             if boxes is None:
                 boxes = regional_boxes(probe.centers[~dm.void], probe.grid.h, stress_regions)
             for j, box in enumerate(boxes):
-                regional = MaxVonMises(P=r.P, relax=r.relax, name=f"{r.label}[{j}]",
-                                       ignore_near_bcs=r.ignore_near_bcs, within=box)
+                regional = replace(r, name=f"{r.label}[{j}]", within=box)   # same measure
                 internal.append((i, regional, c.sense))
                 hidden.append(regional.label)
             study.monitor.append(r)   # still evaluated, for reports and checks
@@ -404,7 +403,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
-    stress = [r for r in study.responses() if isinstance(r, MaxVonMises)]
+    stress = [r for r in study.responses() if isinstance(r, StressResponse)]
     problem = Problem(
         n=dm.n, lo=0.0, hi=1.0, objective=obj,
         objective_kind=type(study.objective.response).__name__, maximize=sign < 0,

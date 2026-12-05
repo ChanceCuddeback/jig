@@ -63,7 +63,7 @@ class ConstraintInfo:
     """One row of ``g``: what it constrains and where it came from."""
 
     label: str            # response label (regional stress: "s[3]")
-    kind: str             # response class: "Volume", "Mass", "MaxVonMises", ...
+    kind: str             # response class: "Volume", "Mass", "MaxVonMises", "MaxFailureIndex", ...
     sense: str            # "<=" or ">=" as written; g is already signed for "<="
     source: int           # index of the user's constraint it belongs to
 
@@ -86,7 +86,16 @@ class Problem:
 
     @property
     def has_stress_limit(self) -> bool:
-        return any(c.kind == "MaxVonMises" for c in self.constraints)
+        """True if any constraint is a stress response (``MaxVonMises``,
+        ``MaxFailureIndex`` or any other ``StressResponse``)."""
+        return any(_is_stress(c.kind) for c in self.constraints)
+
+
+def _is_stress(kind: str) -> bool:
+    from .expr import _REGISTRY
+    from .responses import StressResponse
+    cls = _REGISTRY.get(kind)
+    return isinstance(cls, type) and issubclass(cls, StressResponse)
 
 
 @dataclass(frozen=True)
