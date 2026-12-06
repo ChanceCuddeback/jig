@@ -11,3 +11,10 @@ runs/
 examples/*/out/
 # Test reports from scripts/test_report.py: local history, never committed
 reports/
+# Coverage (pytest --cov) and build output
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+junit.xml
+dist/

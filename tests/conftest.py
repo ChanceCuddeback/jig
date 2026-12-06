@@ -10,13 +10,28 @@
   the solver.  tests/test_backends.py checks the default and holds the other
   backends to NumPy's numbers.  ``JIG_BACKEND=jax-cg uv run pytest`` runs the
   suite on the default instead.
+* Mark the tests in ``SMOKE_FILES`` as ``smoke``: the quick subset that CI
+  runs on pushes to ``dev`` and on pull requests (``uv run pytest -m
+  smoke``).  Pushes to ``main`` run everything.
 """
 
 import os
 import sys
 from pathlib import Path
 
+import pytest
+
 os.environ.setdefault("JIG_BACKEND", "numpy")
+
+# Unit tests of the model, solvers, meshers and events: about 15 s together.
+SMOKE_FILES = {"test_ad.py", "test_backends.py", "test_errors.py", "test_events.py",
+               "test_fem.py", "test_sparse.py", "test_surfaces.py"}
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if item.path.name in SMOKE_FILES:
+            item.add_marker(pytest.mark.smoke)
 
 for _folder in sorted((Path(__file__).resolve().parents[1] / "examples").iterdir()):
     if (_folder / f"{_folder.name}.py").exists():

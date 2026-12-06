@@ -9,6 +9,8 @@ manual for all the math.
 ```bash
 uv sync                      # install (Python 3.13 via uv)
 uv run pytest -q             # full suite, ~4 min
+uv run pytest -q -m smoke    # the smoke tests CI runs on dev, ~15 s
+uv run pytest --cov          # ... with coverage (config in pyproject.toml)
 uv run scripts/test_report.py               # full suite + report in reports/tests/ (gitignored)
 uv run scripts/test_report.py --profile     # ... with cProfile hotspots
 uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
@@ -42,6 +44,10 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
 
 * Make changes to tracked files in a git worktree, not the main checkout:
   follow the `worktrees` skill. Several sessions share this repo.
+* Branches: finished work merges into `dev`; `main` moves only when the
+  user promotes `dev`. CI (`.github/workflows/ci.yml`) runs the smoke tests
+  on `dev` and pull requests, and the full suite with coverage plus a wheel
+  build on `main`. Push only when the user asks.
 * The **shape check** (`verify`, `generate(check_voxel=...)`) is what a
   design is judged on, never the density model's own numbers.
 * Physics changes: follow the `physics-change` skill. New responses:

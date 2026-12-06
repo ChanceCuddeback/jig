@@ -238,9 +238,10 @@ def _main_sweep(args) -> int:
             print(f"[{point}] error: {row['message']}", flush=True)
             return
         o = row["objective"]
+        took = " (cached)" if row.get("cached") else f", {row['seconds']:.0f} s"
         print(f"[{point}] {o['label']} {o['value']:.4g}, "
               f"{'feasible' if row['feasible'] else 'INFEASIBLE'} on the {row['judged_on']}"
-              f"{' (cached)' if row.get('cached') else f', {row['seconds']:.0f} s'}", flush=True)
+              f"{took}", flush=True)
 
     options = {} if args.maxiter is None else {"maxiter": args.maxiter}
     result = sweep(build, over, out, check_voxel=args.check_voxel, backend=args.backend,

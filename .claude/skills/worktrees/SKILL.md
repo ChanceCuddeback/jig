@@ -33,8 +33,9 @@ and branch over the same repository.
    Worktrees live in `.claude/worktrees/<topic>/` on branch
    `worktree-<topic>`. `.claude/settings.json` sets `worktree.baseRef` to
    `"head"`, so a new worktree starts from the main checkout's current
-   commit. (The default, `"fresh"`, starts from `origin`, and this repo has
-   no remote.) Check that this is the branch the work should land on.
+   commit, which is `dev` (see "Branches" below). (The default, `"fresh"`,
+   starts from `origin/main`, which lags behind.) Check that this is the
+   branch the work should land on.
 
    On Windows, `EnterWorktree` with a `name` can create the worktree but then
    refuse to enter it, because the session's path and git's spell the drive
@@ -66,15 +67,25 @@ and branch over the same repository.
   scratchpad, never into the repo, until they are final (`refresh-examples`).
 * Commit only when the user asks.
 
+## Branches
+
+* `dev` is where finished work lands. The main checkout stays on `dev`.
+* `main` moves only when the user promotes `dev` to it. GitHub
+  (`origin`, `ChanceCuddeback/jig`) runs the full suite and builds the
+  wheel on every push to `main`, and only the smoke tests
+  (`uv run pytest -m smoke`, about 15 s) on pushes to `dev` and on pull
+  requests: `.github/workflows/ci.yml`.
+
 ## Finish
 
 When the user asks to merge:
 
-1. In the worktree, bring the branch up to date with its target and run the
-   full suite there:
+1. In the worktree, bring the branch up to date with `dev` and run the full
+   suite there. CI runs only the smoke tests on `dev`, so this local run
+   is the full check before `main`:
 
    ```bash
-   git rebase <target>
+   git rebase dev
    uv run scripts/test_report.py
    ```
 
@@ -83,9 +94,10 @@ When the user asks to merge:
    "Newly failing" or "Slower" entries since the previous report need a
    word in your summary to the user.
 
-2. Fast-forward the target. Git will not update a branch that is checked out
-   in another worktree from here, so merge in the main checkout, and only if
-   its `git status` is clean. If it is not, stop and ask the user:
+2. Fast-forward `dev`. Git will not update a branch that is checked out
+   in another worktree from here, so merge in the main checkout (on `dev`),
+   and only if its `git status` is clean. If it is not, stop and ask the
+   user:
 
    ```bash
    git -C <main checkout> merge --ff-only worktree-<topic>
@@ -95,8 +107,23 @@ When the user asks to merge:
    `git branch -d worktree-<topic>`. Ending a `claude -w` session offers the
    same, but it keeps a worktree that still holds changes.
 
+4. Push only when the user asks: `git push origin dev`.
+
 Report what was merged, onto which branch, and the test result. Never say
-work is on `main` without checking `git branch --show-current`.
+work is on `dev` or `main` without checking `git branch --show-current`.
+
+## Promote dev to main
+
+Only when the user asks. `main` only ever fast-forwards to `dev`:
+
+```bash
+git fetch origin
+git fetch . dev:main          # fast-forwards main to dev; refuses if main has diverged
+git push origin main dev
+```
+
+The push to `main` starts the full suite and the build on GitHub. Watch it
+with `gh run watch` and report the result.
 
 ## Reference
 

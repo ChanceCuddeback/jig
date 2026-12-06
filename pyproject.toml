@@ -31,7 +31,11 @@ pardiso = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "matplotlib>=3.7"]
+dev = [
+    "pytest>=8",
+    "matplotlib>=3.7",
+    "pytest-cov>=7.1.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.8,<0.12"]
@@ -42,4 +46,20 @@ default-groups = ["dev"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["slow: end-to-end optimization runs"]
+markers = [
+    "slow: end-to-end optimization runs",
+    "smoke: the quick subset CI runs on dev and on pull requests (set in tests/conftest.py)",
+]
+
+[tool.coverage.run]
+source_pkgs = ["jig"]
+branch = true
+# Follow jig.sweep's worker processes and jig-run's subprocesses too.
+concurrency = ["thread", "multiprocessing"]
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+precision = 1
+exclude_also = ["if __name__ == .__main__.:", "raise NotImplementedError"]

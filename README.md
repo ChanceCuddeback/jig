@@ -68,7 +68,7 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 `.python-version`; uv downloads it if needed.
 
 ```bash
-uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, matplotlib)
+uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, pytest-cov, matplotlib)
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
@@ -90,6 +90,15 @@ tests, time per file and what changed since the previous report, plus
 `results.json` and `junit.xml`. `--profile` adds cProfile hotspots and a
 `profile.pstats`. Arguments after `--` go to pytest. It exits with pytest's
 code.
+
+`uv run pytest -m smoke` runs a quick subset (about 15 s: the model,
+solvers, meshers and events; the files are listed in `tests/conftest.py`),
+and `--cov` adds coverage. GitHub Actions runs the smoke tests on pushes to
+`dev` and on pull requests, and the full suite with coverage, then builds
+the sdist and wheel, on pushes to `main`
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The coverage
+table is on each run's summary page; the HTML report is in its
+`test-results` artifact.
 
 ## Backends
 

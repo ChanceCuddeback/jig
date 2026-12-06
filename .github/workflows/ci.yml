@@ -1,0 +1,80 @@
+# Tests and coverage on every push to dev or main and on pull requests.
+#
+#   push to main, or run by hand    the full suite, then build the sdist and wheel
+#   push to dev, pull requests      the smoke tests (`pytest -m smoke`, tests/conftest.py)
+#
+# Coverage goes to the run's summary page and, with the JUnit results, to
+# the "test-results" artifact (coverage.xml and an HTML report).
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:          # the full suite on any branch, from the Actions tab
+
+permissions:
+  contents: read
+
+concurrency:                  # a newer push to the same branch cancels the older run
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FULL: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+
+jobs:
+  test:
+    name: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && 'Full suite' || 'Smoke tests' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      # The viewer tests render off screen, which needs a display on Linux.
+      - if: env.FULL == 'true'
+        uses: pyvista/setup-headless-display-action@v4
+
+      # x86-64 Linux: the JAX backend and PARDISO both install, so no test is
+      # skipped for a missing extra.
+      - run: uv sync --locked --extra jax --extra pardiso
+
+      - name: pytest
+        run: >-
+          uv run pytest -q ${{ env.FULL != 'true' && '-m smoke' || '' }}
+          --cov --cov-report=xml --cov-report=html --cov-report=term
+          --junitxml=junit.xml
+
+      - name: Coverage summary
+        if: ${{ !cancelled() }}
+        run: |
+          echo "## Coverage (${{ env.FULL == 'true' && 'full suite' || 'smoke tests only' }})" >> "$GITHUB_STEP_SUMMARY"
+          uv run coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            junit.xml
+            coverage.xml
+            htmlcov/
+
+  build:
+    name: Build sdist and wheel
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
