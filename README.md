@@ -1,5 +1,6 @@
 # jig
 
+[![CI](https://github.com/ChanceCuddeback/jig/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ChanceCuddeback/jig/actions/workflows/ci.yml?query=branch%3Amain)
 [![coverage](https://github.com/ChanceCuddeback/jig/raw/badges/coverage.svg)](https://github.com/ChanceCuddeback/jig/actions/workflows/ci.yml?query=branch%3Amain)
 
 Declarative, physics-constrained CAD optimization on implicit geometry.
@@ -100,8 +101,9 @@ and `--cov` adds coverage. GitHub Actions runs the smoke tests on pushes to
 the sdist and wheel, on pushes to `main`
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The coverage
 table is on each run's summary page; the HTML report is in its
-`test-results` artifact. The badge at the top is the full suite's line
-and branch coverage on `main`, redrawn after every push there
+`test-results` artifact. The badges at the top show the latest CI result
+on `main` (GitHub's own badge) and the full suite's line and branch
+coverage there. The coverage badge is redrawn after every push to `main`
 ([`scripts/coverage_badge.py`](scripts/coverage_badge.py)) and kept on the
 `badges` branch.
 
