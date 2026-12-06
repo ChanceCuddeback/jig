@@ -80,7 +80,7 @@ uv run examples/bracket/bracket.py                               # 1.5 mm grid, 
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 215 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 219 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
