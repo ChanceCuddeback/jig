@@ -4,7 +4,9 @@
 #   push to dev, pull requests      the smoke tests (`pytest -m smoke`, tests/conftest.py)
 #
 # Coverage goes to the run's summary page and, with the JUnit results, to
-# the "test-results" artifact (coverage.xml and an HTML report).
+# the "test-results" artifact (coverage.xml and an HTML report).  After the
+# full suite on main, the README's coverage badge is redrawn and pushed to
+# the "badges" branch (one commit, replaced each time).
 name: CI
 
 on:
@@ -78,3 +80,29 @@ jobs:
         with:
           name: dist
           path: dist/
+
+  badge:
+    name: Coverage badge
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write         # to push the badges branch
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: test-results
+          path: results
+      - run: python3 scripts/coverage_badge.py results/coverage.xml coverage.svg
+      - name: Push to the badges branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir badges && mv coverage.svg badges/ && cd badges
+          git init -q -b badges
+          git add coverage.svg
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Coverage badge for ${GITHUB_SHA::7}"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges
