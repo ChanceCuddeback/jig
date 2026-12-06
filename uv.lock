@@ -636,6 +636,7 @@ source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pyvista" },
     { name = "scikit-image" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -672,6 +673,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "picopie", marker = "extra == 'picogk'", specifier = ">=0.7" },
     { name = "pypardiso", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'pardiso') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'pardiso')", specifier = ">=0.4.6,<0.5" },
+    { name = "pyvista", specifier = ">=0.49.3" },
     { name = "pyvista", marker = "extra == 'view'", specifier = ">=0.49.3" },
     { name = "scikit-image", specifier = ">=0.21" },
     { name = "scipy", specifier = ">=1.10" },
