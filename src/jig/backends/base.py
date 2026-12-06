@@ -53,7 +53,8 @@ class Evaluation:
     NumPy arrays ordered like ``design``.  ``peaks`` holds the true (non-
     aggregated) maximum of each stress response, which the optimizer uses to
     recalibrate smooth aggregates.  ``fields`` holds per-element NumPy arrays
-    (at least ``rho`` and ``von_mises``) for plotting and post-processing.
+    (at least ``rho`` and ``von_mises``) for plotting and post-processing;
+    with several load cases ``von_mises`` is the largest over the cases.
     """
 
     values: dict                       # parameter values used

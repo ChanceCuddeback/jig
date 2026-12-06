@@ -123,40 +123,43 @@ class NumpyAnalysis(Analysis):
 
     # -- solve and respond ----------------------------------------------------------
     def _physics(self, model: Model, values: dict):
-        """Solve, then every response's value, field gradients and peak."""
+        """Solve every load case, then every response's value, field
+        gradients and peak.  ``fem.u`` is (C, ndof), one row per case."""
         self.model = model
         self.rho = model.vol
         self.fem = fem = self._fems[model.kind]
         fem.factorize(model.scale)
         fem.u = fem.solve_rhs(fem.F)
-        sig = np.einsum("ei,sai->esa", fem.u[fem.edof], model.DB)         # (Ne, S, 6)
+        sig = np.stack([np.einsum("ei,sai->esa", uc[fem.edof], model.DB)
+                        for uc in fem.u])                                   # (C, Ne, S, 6)
         self.sig = sig
         self.vm = VON_MISES.value(sig)
-        # Each stress response's measure at the samples, (Ne, S).
+        # Each stress response's measure at the samples, (C, Ne, S).
         self.measures = {label: self.vm if m is VON_MISES else m.value(sig)
                          for label, m in self.stress_measures.items()}
         out = {}
         for r in self.study.responses():
             out[r.label] = self.backend._impls[type(r)](self, r)
         if model.kind == "shape":
-            vm_field = self.discretization.surface_von_mises(self.study.geometry, values, fem.u,
-                                                                model.vol)
-            out = self._surface_peaks(out, values, vm_field)
+            vm_cases = self.discretization.surface_von_mises(self.study.geometry, values, fem.u,
+                                                                model.vol)   # (C, Ne)
+            out = self._surface_peaks(out, values, vm_cases)
         else:
-            vm_field = self.vm[:, 0]
-        return out, vm_field
+            vm_cases = self.vm[:, :, 0]
+        return out, vm_cases.max(axis=0)
 
-    def _surface_peaks(self, out, values, vm_field):
-        """For an explicit shape, report the surface-recovered peak."""
+    def _surface_peaks(self, out, values, vm_cases):
+        """For an explicit shape, report the surface-recovered peak over the
+        response's load cases."""
         d, fem = self.discretization, self.fem
         for r in self.study.responses():
             if isinstance(r, StressResponse):
                 m = self.stress_measures[r.label]
-                field = (vm_field if m is VON_MISES else
+                field = (vm_cases if m is VON_MISES else
                          d.surface_stress(self.study.geometry, values, fem.u, self.model.vol, m))
                 v, g, _ = out[r.label]
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
-                out[r.label] = (v, g, float(np.max(keep * field)))
+                out[r.label] = (v, g, float(np.max(keep * field[d.response_cases(r)])))
         return out
 
     def _evaluation(self, out, vm_field, chain, vals, design, wrt) -> Evaluation:
@@ -223,42 +226,49 @@ def _volume(an, r):
 
 @NumpyBackend.implements(Compliance)
 def _compliance(an, r):
-    fem = an.fem
-    return (fem.F @ fem.u * an.sym_factor,
-            {"scale": -fem.contract(fem.u, fem.u) * an.sym_factor}, None)
+    """Sum over the response's load cases of F_c . u_c (theory (7.2))."""
+    fem, k = an.fem, an.discretization.response_cases(r)
+    u = fem.u[k]
+    value = sum(fem.F[c] @ fem.u[c] for c in k)
+    return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
 
 
 @NumpyBackend.implements(Displacement)
 def _displacement(an, r):
-    fem = an.fem
-    l = an.discretization.mean_displacement_vector(r.region, r.direction)
+    fem, d = an.fem, an.discretization
+    u = fem.u[d.response_cases(r)[0]]
+    l = d.mean_displacement_vector(r.region, r.direction, r.point)
     lam = fem.adjoint(l)
-    return l @ fem.u, {"scale": -fem.contract(lam, fem.u)}, None
+    return l @ u, {"scale": -fem.contract(lam, u)}, None
 
 
 @NumpyBackend.implements(MaxVonMises)
 @NumpyBackend.implements(MaxFailureIndex)
 def _max_stress(an, r):
-    """P-norm of relaxed samples of the response's stress measure."""
+    """P-norm of relaxed samples of the response's stress measure, over the
+    samples of every load case it reads (theory (8.3), (7.4a))."""
     fem, m, P, q = an.fem, an.model, r.P, r.relax
+    k = an.discretization.response_cases(r)
     measure = an.stress_measures[r.label]
     keep = an.discretization.stress_mask(r.ignore_near_bcs, r.within)[:, None]
     scale = an.stress_scales[r.label]
-    vm, ws = an.measures[r.label], m.ws
-    s = keep * ws ** q * vm                                        # (Ne, S) samples
+    vm, ws, sig = an.measures[r.label][k], m.ws, an.sig[k]         # (c, Ne, S), sig (c, Ne, S, 6)
+    s = keep * ws ** q * vm                                        # (c, Ne, S) samples
     smax = s.max()
     ratio = s / smax
     A = np.sum(ratio ** P)
     S = scale * smax * A ** (1.0 / P)
     w = scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)         # dS/ds (0 where ignored)
-    dws = w * keep * q * ws ** (q - 1.0) * vm
+    dws = (w * keep * q * ws ** (q - 1.0) * vm).sum(axis=0)        # ws is shared by the cases
     if measure.m is None:   # sqrt(s^T M s): d/ds = M s / value
         coef = w * keep * ws ** q / vm                             # dS/dvm / vm
-        dvm = an.sig @ measure.M                                   # (Ne, S, 6)
+        dvm = sig @ measure.M                                      # (c, Ne, S, 6)
     else:                   # with a linear term (Tsai-Wu): theory (8.4a)
         coef = w * keep * ws ** q                                  # dS/dvm
-        dvm = measure.gradient(an.sig)
-    dSdue = np.einsum("es,esa,sai->ei", coef, dvm, m.DB, optimize=True)
-    dSdu = np.bincount(fem.edof.ravel(), dSdue.ravel(), minlength=fem.ndof)
+        dvm = measure.gradient(sig)
+    dSdu = np.stack([np.bincount(fem.edof.ravel(),
+                                 np.einsum("es,esa,sai->ei", coef[c], dvm[c], m.DB,
+                                           optimize=True).ravel(), minlength=fem.ndof)
+                     for c in range(len(k))])                      # (c, ndof)
     lam = fem.adjoint(dSdu)
-    return S, {"ws": dws, "scale": -fem.contract(lam, fem.u)}, smax
+    return S, {"ws": dws, "scale": -fem.contract(lam, fem.u[k])}, smax

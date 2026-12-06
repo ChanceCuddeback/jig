@@ -39,7 +39,7 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "note",

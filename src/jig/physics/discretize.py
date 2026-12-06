@@ -31,6 +31,47 @@ if TYPE_CHECKING:  # pragma: no cover
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
+def load_case_names(loads) -> list[str]:
+    """The load cases of a list of loads, in order of first use.  Loads with
+    no case name form the one case ``""``; mixing named and unnamed loads is
+    refused rather than guessing which cases an unnamed one belongs to."""
+    names = [ld.case for ld in loads]
+    if not any(names):
+        return [""]
+    if not all(names):
+        unnamed = [ld.region.name for ld in loads if not ld.case]
+        raise ValueError(f"loads on {unnamed} have no load case, but others do "
+                         f"({sorted(set(n for n in names if n))}); give every load case=...")
+    return list(dict.fromkeys(names))
+
+
+def remote_nodal_forces(pts: np.ndarray, point, force, moment) -> np.ndarray:
+    """Nodal forces (n, 3) on nodes at ``pts`` (n, 3) that add up to ``force``
+    and, about ``point``, to ``moment``: an even share of the force plus
+    ``(Phi^-1 M_c) x r_i / n``, with ``r_i`` measured from the nodes'
+    centroid, ``M_c`` the moment moved to the centroid and ``Phi`` the
+    nodes' polar inertia tensor (theory manual (3.4a)).  Refuses a moment
+    the nodes cannot carry (a component along a line of nodes)."""
+    pts = np.asarray(pts, float)
+    n = len(pts)
+    F, M, p = (np.asarray(v, float) for v in (force, moment, point))
+    c = pts.mean(0)
+    r = pts - c
+    Mc = M + np.cross(p - c, F)
+    f = np.tile(F / n, (n, 1))
+    # No moment beyond round-off of the moment arm: the even spread.
+    size = np.linalg.norm(M) + np.linalg.norm(F) * (np.linalg.norm(p - c) + np.abs(r).max())
+    if np.linalg.norm(Mc) <= 1e-12 * size:
+        return f
+    Phi = (np.einsum("ni,ni->", r, r) * np.eye(3) - r.T @ r) / n
+    a = np.linalg.lstsq(Phi, Mc, rcond=1e-12)[0]
+    if np.linalg.norm(Phi @ a - Mc) > 1e-8 * np.linalg.norm(Mc):
+        raise ValueError(f"the nodes cannot carry a moment of {tuple(np.round(Mc, 6))} N*mm about "
+                         "their centroid (they lie on a line along part of it); "
+                         "use a wider region")
+    return f + np.cross(a, r) / n
+
+
 class Discretization:
     def __init__(self, study: "Study"):
         self.study = study
@@ -69,10 +110,31 @@ class Discretization:
         self.K_el = self.ke[None]                                              # (1, 24, 24)
         self.DB_el = (self.D0 @ self.B0)[None]                                 # (1, 6, 24)
         self._region_cache: dict[int, np.ndarray] = {}
-        self.fixed, self.F = self._boundary_conditions()
+        # Load cases: names in order of first use; F is one load vector per case.
+        self.cases = load_case_names(study.loads)
+        self.fixed, self.F = self._boundary_conditions()                       # F: (C, ndof)
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
+        for r in study.responses():
+            if hasattr(r, "case"):
+                self.response_cases(r)   # refuse unknown cases up front
+
+    def response_cases(self, response) -> list[int]:
+        """Indices of the load cases a response reads: its ``case``, or every
+        case.  A ``Displacement`` reads one, so it must name it when there
+        are several."""
+        case = response.case
+        if case:
+            if case not in self.cases:
+                raise ValueError(f"response {response.label!r} asks for load case {case!r}; the "
+                                 f"study's cases are {self.cases}")
+            return [self.cases.index(case)]
+        from ..responses import Displacement
+        if isinstance(response, Displacement) and len(self.cases) > 1:
+            raise ValueError(f"response {response.label!r}: the study has load cases {self.cases}; "
+                             "give case=... (one Displacement per case to limit all of them)")
+        return list(range(len(self.cases)))
 
     def inside(self, phi: np.ndarray, shift: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
         """How much of a sub-cell is inside the shape, from the SDF ``phi`` at
@@ -171,7 +233,7 @@ class Discretization:
             if margin > 0:
                 from scipy.spatial import cKDTree
                 bc = [self.region_nodes(s.region, allow_mirrored=True) for s in self.study.supports]
-                bc += [self.region_weights(ld.region)[0] for ld in self.study.loads]
+                bc += [self.region_nodes(ld.region, allow_mirrored=True) for ld in self.study.loads]
                 bc = np.unique(np.concatenate(bc))
                 if bc.size:
                     d, _ = cKDTree(self.nodes[bc]).query(self.centers)
@@ -181,14 +243,30 @@ class Discretization:
             self._region_cache[key] = keep
         return self._region_cache[key]
 
-    def mean_displacement_vector(self, region: "Region", direction) -> np.ndarray:
+    def mean_displacement_vector(self, region: "Region", direction, point=None) -> np.ndarray:
         """``l`` such that ``l @ u`` is the mean displacement of ``region``
         along ``direction``.  With a symmetry plane the mean is over the
         *full* region: nodes of its mirror image count too (their
         displacement is the mirror of the analysed one), nodes on the plane
-        once."""
+        once.
+
+        With ``point``, ``l @ u`` is the displacement of that point tied to
+        the region as an RBE3 reference point: ``l`` is the nodal force
+        pattern of a unit force along ``direction`` at ``point``
+        (``remote_nodal_forces``), by reciprocity (theory manual (7.3a))."""
         d = np.asarray(direction, float)
         d = d / np.linalg.norm(d)
+        if point is not None:
+            here, there, pts = self._region_points(region)
+            f = remote_nodal_forces(pts, point, d, (0.0, 0.0, 0.0))
+            l = np.zeros(self.ndof)
+            flip = np.ones(3)
+            if self.symmetry_axis is not None:
+                flip[self.symmetry_axis] = -1.0   # an image node moves as the mirror of its source
+            for i in range(3):
+                l[3 * here + i] += f[:here.size, i]
+                l[3 * there + i] += flip[i] * f[here.size:, i]
+            return l
         half = np.zeros(self.grid.n_nodes, bool)
         half[self.region_nodes(region, allow_mirrored=True)] = True
         l = np.zeros(self.ndof)
@@ -234,7 +312,19 @@ class Discretization:
         surface.  5% fill already makes a node ~1e4 times stiffer than void.
 
         No gradients: this is what responses *report*; their differentiable
-        aggregates are recalibrated to it."""
+        aggregates are recalibrated to it.
+
+        ``u`` may hold one displacement per load case, (C, ndof); the result
+        is then (C, Ne), and the geometry is evaluated once for all of them."""
+        u = np.asarray(u)
+        if u.ndim == 2:
+            surf = self._surface_points(shape, values, fill)
+            return np.stack([self._surface_measure(surf, uc, measure) for uc in u])
+        return self._surface_measure(self._surface_points(shape, values, fill), u, measure)
+
+    def _surface_points(self, shape, values, fill):
+        """The geometry part of ``surface_stress``: which elements can be
+        read, and where the samples near the surface move to."""
         h, Q = self.grid.h, self.xi_sub.shape[0]
         node_ids = self.edof[:, ::3] // 3                                    # (Ne, 8)
         anchored = np.zeros(self.grid.n_nodes, bool)
@@ -242,10 +332,9 @@ class Discretization:
         readable = anchored[node_ids].all(axis=1)
         pts = self.sub_points
         phi = shape.evaluate(pts, values)
-        ue = u[self.edof]
-        sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
         near = np.abs(phi) < h / self.cells
         idx = np.flatnonzero(near)
+        el = xi = None
         if idx.size:
             p, eps = pts[idx], 1e-3 * h
             n = np.stack([(shape.evaluate(p + eps * e, values) - shape.evaluate(p - eps * e, values))
@@ -253,9 +342,17 @@ class Discretization:
             n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
             el = idx // Q
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
-            sig[idx] = stress_at(ue[el], xi, h, self.D0)
+        return readable, (phi <= 0) | near, idx, el, xi
+
+    def _surface_measure(self, surf, u, measure):
+        readable, counted, idx, el, xi = surf
+        Q = self.xi_sub.shape[0]
+        ue = u[self.edof]
+        sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
+        if idx.size:
+            sig[idx] = stress_at(ue[el], xi, self.grid.h, self.D0)
         vm = measure.value(sig, floor=0.0)
-        vm *= (phi <= 0) | near
+        vm *= counted
         return vm.reshape(-1, Q).max(axis=1) * readable
 
     # -- supports and loads ------------------------------------------------------
@@ -273,38 +370,74 @@ class Discretization:
             raise ValueError("no supports: the structure is free to move")
         if a is not None:  # mirror plane: no normal displacement
             fixed.append(3 * np.flatnonzero(self._on_plane()) + a)
+        on_plane = self._on_plane() if a is not None else None
+        F = np.zeros((len(self.cases), self.ndof))
         for ld in self.study.loads:
-            nodes, w = self.region_weights(ld.region)
+            k = self.cases.index(ld.case)
+            if hasattr(ld, "total"):   # Force: an even share per node
+                nodes, w = self.region_weights(ld.region)
+                for i in range(3):
+                    F[k, 3 * nodes + i] += ld.total[i] * w
+                continue
+            here, _, f_here, _ = self._full_part_forces(ld)
+            if on_plane is not None:   # the mirror half carries the other half
+                f_here = f_here * np.where(on_plane[here], 0.5, 1.0)[:, None]
             for i in range(3):
-                F[3 * nodes + i] += ld.total[i] * w
+                F[k, 3 * here + i] += f_here[:, i]
         return np.unique(np.concatenate(fixed)), F
+
+    def _region_points(self, region):
+        """A region's nodes on the whole part: ``here``, analysed nodes in it;
+        ``there``, analysed nodes whose mirror image (off the plane) is in it;
+        and the positions of all of them, (here.size + there.size, 3), the
+        images at their mirrored positions."""
+        here = self.region_nodes(region, allow_mirrored=True)
+        pts, there = self.nodes[here], np.zeros(0, int)
+        if self.symmetry_axis is not None:
+            there = np.flatnonzero(self._select(region, mirrored=True) & ~self._on_plane())
+            pts = np.vstack([pts, self._mirrored_nodes()[there]])
+        return here, there, pts
+
+    def _full_part_forces(self, ld):
+        """The nodal forces of a load on the whole part: ``(here, there,
+        f_here, f_there)``, where ``here`` are analysed nodes in the region
+        and ``there`` analysed nodes whose mirror image (off the plane) is in
+        it, each with the force on it (or on its image) in the whole part."""
+        here, there, pts = self._region_points(ld.region)
+        if hasattr(ld, "total"):
+            f = np.tile(np.asarray(ld.total) / len(pts), (len(pts), 1))
+        else:
+            f = remote_nodal_forces(pts, ld.point, ld.force, ld.moment)
+        return here, there, f[:here.size], f[here.size:]
 
     def _check_symmetric(self):
         """A symmetry plane analyses half the part and mirrors it, so it is
-        only valid if the supports and loads are mirror-symmetric as a whole.
-        A load on one side only, or a force across the plane, would be
-        silently replaced by a symmetric pair: refuse instead."""
+        only valid if the supports and every load case are mirror-symmetric
+        as a whole.  A load on one side only, or a force across the plane,
+        would be silently replaced by a symmetric pair: refuse instead."""
         a, sym = self.symmetry_axis, self.study.domain.symmetry
         on_plane = self._on_plane()
         hint = (f"symmetry={sym!r} analyses half the part and mirrors it, so loads and supports "
                 f"must be mirror-symmetric about the plane {sym} = {self.grid.origin[a]:g}")
-        here, there = np.zeros((self.grid.n_nodes, 3)), np.zeros((self.grid.n_nodes, 3))
-        for ld in self.study.loads:
-            sel_h = self._select(ld.region)
-            sel_m = self._select(ld.region, mirrored=True)
-            n_full = int(sel_h.sum() + (sel_m & ~on_plane).sum())
-            if n_full == 0:
-                continue  # region_nodes reports this case
-            f = np.asarray(ld.total) / n_full
-            here[sel_h] += f
-            fm = f.copy()
-            fm[a] = -fm[a]                       # seen from the analysed side
-            there[sel_m] += fm
-        scale = max(np.abs(here).max(), np.abs(there).max(), 1e-30)
-        if np.abs(here - there).max() > 1e-9 * scale:
-            names = [ld.region.name for ld in self.study.loads]
-            raise ValueError(f"{hint}; the loads ({', '.join(names)}) are not.  Add the mirror "
-                             "image of each one-sided load, or analyse the full part (symmetry=None)")
+        flip = np.ones(3)
+        flip[a] = -1.0                                     # a force seen from the other side
+        for case in self.cases:
+            loads = [ld for ld in self.study.loads if ld.case == case]
+            here, there = np.zeros((self.grid.n_nodes, 3)), np.zeros((self.grid.n_nodes, 3))
+            for ld in loads:
+                if not (self._select(ld.region).any() or self._select(ld.region, mirrored=True).any()):
+                    continue  # region_nodes reports this case
+                h_ids, t_ids, f_h, f_t = self._full_part_forces(ld)
+                here[h_ids] += f_h
+                there[t_ids] += f_t * flip
+                plane = on_plane[h_ids]
+                there[h_ids[plane]] += f_h[plane] * flip   # its own mirror image
+            scale = max(np.abs(here).max(), np.abs(there).max(), 1e-30)
+            if np.abs(here - there).max() > 1e-9 * scale:
+                names = ", ".join(ld.region.name for ld in loads)
+                which = f"the loads of case {case!r}" if case else "the loads"
+                raise ValueError(f"{hint}; {which} ({names}) are not.  Add the mirror image of "
+                                 "each one-sided load, or analyse the full part (symmetry=None)")
         for ax in "xyz":
             h_sel = np.zeros(self.grid.n_nodes, bool)
             m_sel = np.zeros(self.grid.n_nodes, bool)

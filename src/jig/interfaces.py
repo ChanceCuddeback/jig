@@ -25,7 +25,7 @@ from . import geometry as G
 from .expr import Node
 from .geometry import Shape
 from .materials import ElasticMaterial
-from .responses import Fixed, Force, Region
+from .responses import Fixed, Force, Region, RemoteLoad
 from .study import Domain, Settings, Study
 
 # ISO 273 medium clearance holes and ISO 4762 socket-head diameters (mm).
@@ -40,6 +40,13 @@ def _axis(axis: str) -> tuple[str, np.ndarray]:
     n = np.zeros(3)
     n["xyz".index(axis[1])] = 1.0 if axis[0] == "+" else -1.0
     return axis[1], n
+
+
+def _per_case(v):
+    """A load vector as a float 3-tuple, or a dict of case -> such tuples."""
+    if isinstance(v, dict):
+        return {str(k): tuple(float(x) for x in vec) for k, vec in v.items()}
+    return tuple(float(x) for x in v)
 
 
 def _cyl(start, n, letter, radius, length) -> G.Cylinder:
@@ -135,21 +142,38 @@ class BoltHole(Interface):
 
 @dataclass(eq=False)
 class LoadPad(Interface):
-    """A face that receives a force: a rectangular pad of material whose
+    """A face that receives a load: a rectangular pad of material whose
     outer face (centre ``at``, outward normal ``normal``) carries ``force``
-    (N), spread evenly."""
+    (N), spread evenly.
+
+    ``force`` is one vector, or a dict of load case name -> vector for a
+    pad loaded differently in several cases.  ``moment`` (N*mm, same forms)
+    adds a moment, and ``about`` moves the point the load acts at off the
+    face (a pin or arm sticking out of it): then the pad carries the force
+    and moment as a ``RemoteLoad``, by the RBE3 rule.  A case named in
+    ``moment`` but not in ``force`` carries a moment alone."""
 
     name: str
     at: tuple
     normal: str = "+z"
     size: tuple = (10.0, 10.0)   # pad extent across the normal, in axis order
-    force: tuple = (0.0, 0.0, 0.0)
+    force: tuple | dict = (0.0, 0.0, 0.0)
     thickness: float = 3.0       # solid pad depth under the face, mm
+    moment: tuple | dict = (0.0, 0.0, 0.0)
+    about: tuple | None = None   # where the load acts; None: the face centre ``at``
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
         self.size = tuple(float(v) for v in self.size)
-        self.force = tuple(float(v) for v in self.force)
+        self.force = _per_case(self.force)
+        self.moment = _per_case(self.moment)
+        per_case_force = isinstance(self.force, dict)
+        other = self.moment if per_case_force else self.force   # the one that may be a vector
+        if per_case_force != isinstance(self.moment, dict) and any(other):
+            raise ValueError(f"LoadPad {self.name!r}: give force and moment both per case (dicts) "
+                             "or both as one vector")
+        if self.about is not None:
+            self.about = tuple(float(v) for v in self.about)
         _axis(self.normal)
 
     def solid(self):
@@ -162,7 +186,21 @@ class LoadPad(Interface):
         return Region(self.name, _slab(self.at, n, letter, self.size, 1.0))
 
     def loads(self):
-        return [Force(self.region, self.force)]
+        if isinstance(self.force, dict) or isinstance(self.moment, dict):
+            forces = self.force if isinstance(self.force, dict) else {}
+            moments = self.moment if isinstance(self.moment, dict) else {}
+            cases = list(dict.fromkeys([*forces, *moments]))
+        else:
+            forces, moments, cases = {"": self.force}, {"": self.moment}, [""]
+        region, zero = self.region, (0.0, 0.0, 0.0)
+        out = []
+        for case in cases:
+            f, m = forces.get(case, zero), moments.get(case, zero)
+            if self.about is None and not any(m):
+                out.append(Force(region, f, case))
+            else:
+                out.append(RemoteLoad(region, self.about or self.at, f, m, case))
+        return out
 
 
 @dataclass(eq=False)

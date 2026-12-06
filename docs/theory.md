@@ -69,6 +69,11 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $N_e,\ N_n$ | Number of elements and nodes of the voxel grid |
 | $n_{\text{dof}} = 3N_n$ | Number of displacement DOFs |
 | $\mathbf u,\ \mathbf f$ | Global displacement and load vectors |
+| $\ell,\ n_\ell$ | Load case index and number of load cases; $\mathbf u^{(\ell)},\ \mathbf f^{(\ell)}$ per case (§3.7) |
+| $\mathcal L_R$ | The load cases a response $R$ reads (§3.7) |
+| $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$ | A load's total force, moment and point of application (§3.4) |
+| $N_\Gamma,\ \bar{\mathbf x}_\Gamma,\ \mathbf r_a,\ \mathbf J_\Gamma$ | A load region's node count, node centroid, node offsets from it, and polar inertia tensor (3.4a) |
+| $\bar{\mathbf u}_\Gamma,\ \boldsymbol\vartheta_\Gamma$ | A region's mean displacement and least-squares rotation (7.3a) |
 | $\mathbf K$ | Global stiffness matrix (free-free block after constraints) |
 | $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Elasticity matrix (Voigt, grid axes), $E_0$ reference modulus, $\hat{\mathbf D}$ unit elasticity |
 | $\nu$ | Poisson's ratio of an isotropic material |
@@ -180,7 +185,8 @@ generative tool:
 
 ### 3.1 Continuous problem
 
-Small-strain linear elasticity, static, one load case. The material is
+Small-strain linear elasticity, static, solved once per load case (§3.7)
+on the same supports. The material is
 isotropic or orthotropic with its axes along the grid axes (below). Find
 $\mathbf u \in \mathcal U = \{\mathbf v \in H^1(D)^3 : \mathbf v = 0 \text{ on } \Gamma_D\}$
 such that
@@ -334,9 +340,35 @@ for every sensitivity in §7.
   support region's selector shape to zero (homogeneous Dirichlet).
 - **Loads** (`Force`) spread a total force $\mathbf F$ evenly over the
   $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$.
+- **Remote loads** (`RemoteLoad`) apply a force $\mathbf F$ and a moment
+  $\boldsymbol{\mathcal M}$ at a point $\mathbf x_p$, which need not lie on
+  the part. The region's nodes carry them by the equal-weight form of the
+  RBE3 interpolation element (MSC Nastran): with $\bar{\mathbf x}_\Gamma$
+  the nodes' centroid and $\mathbf r_a = \mathbf x_a - \bar{\mathbf x}_\Gamma$,
 
-This is a nodal, not a consistent, traction load. Both are idealizations
-with singular stress at the region's edge (§8.5).
+$$
+\mathbf f_a = \frac{1}{N_\Gamma}\Big(\mathbf F + \big(\mathbf J_\Gamma^{-1}\bar{\boldsymbol{\mathcal M}}\big)\times\mathbf r_a\Big),
+\qquad
+\bar{\boldsymbol{\mathcal M}} = \boldsymbol{\mathcal M} + (\mathbf x_p - \bar{\mathbf x}_\Gamma)\times\mathbf F,
+\qquad
+\mathbf J_\Gamma = \frac{1}{N_\Gamma}\sum_a \big(\lvert\mathbf r_a\rvert^2\mathbf I - \mathbf r_a\mathbf r_a^{\mathsf T}\big).
+\tag{3.4a}
+$$
+
+  $\bar{\boldsymbol{\mathcal M}}$ is the moment moved to the centroid and
+  $\mathbf J_\Gamma$ the nodes' polar inertia tensor. Because
+  $\sum_a \mathbf r_a = \mathbf 0$ and
+  $\sum_a \mathbf r_a \times (\mathbf a \times \mathbf r_a) = N_\Gamma\mathbf J_\Gamma\mathbf a$,
+  the nodal forces add up to $\mathbf F$ and their moment about
+  $\mathbf x_p$ is $\boldsymbol{\mathcal M}$, exactly. Each node takes an even
+  share of the force plus a share of the moment that grows linearly with
+  its distance from the centroid. $\mathbf J_\Gamma$ is singular only for
+  nodes on a line, which cannot carry a moment along it; such a load is
+  refused. Without a moment, and with $\mathbf x_p = \bar{\mathbf x}_\Gamma$,
+  (3.4a) is the even spread of a `Force`.
+
+These are nodal, not consistent, traction loads. All three are
+idealizations with singular stress at the region's edge (§8.5).
 
 **Region selection.** A region selects the nodes $\mathbf x_a$ with
 $\phi_{\text{sel}}(\mathbf x_a) \le 10^{-6} + 0.01h$. If none qualify, the
@@ -362,7 +394,12 @@ problem then holds:
   *whole* part puts $\mathbf F\,w_a$ on each analysed node $a$, with
   $w_a = \tfrac12 / N_\Gamma^{\text{full}}$ on the plane and
   $1/N_\Gamma^{\text{full}}$ off it. The half-model therefore carries
-  exactly half the load wherever the region sits.
+  exactly half the load wherever the region sits. A remote load (3.4a) is
+  spread over the whole part's nodes; analysed nodes take their
+  $\mathbf f_a$, halved on the plane.
+- **Per load case:** each load case (§3.7) must be symmetric by itself. A
+  case that is antisymmetric about the plane (a side load across it, a
+  twist about an axis in it) needs the full model.
 - **Extensive responses** (mass, volume, compliance) are multiplied by
   $\varsigma = 2$.
 - **Mean displacements** (§7.3) average over the full region; a mirrored
@@ -393,6 +430,37 @@ $\mathbf u$ grow into a different design, so a solver whose rounding depends
 on thread scheduling would make runs unrepeatable. Every
 adjoint solve reuses the factors. The JAX backend offers the same direct path (host
 callback), or Jacobi-preconditioned CG.
+
+### 3.7 Load cases
+
+A part usually has to survive more than one load: a service load, a side
+load, a misuse case. Each load carries a case name, and the loads of case
+$\ell \in \{1,\dots,n_\ell\}$ assemble into their own load vector
+$\mathbf f^{(\ell)}$. Every case shares the supports, so one factorization
+serves them all:
+
+$$
+\mathbf K\,\mathbf u^{(\ell)} = \mathbf f^{(\ell)}, \qquad \ell = 1,\dots,n_\ell .
+\tag{3.7}
+$$
+
+The cost of a case is a back-substitution, not a factorization. The direct
+solvers take all $n_\ell$ right-hand sides in one call; JAX's CG runs once
+per case. A study whose loads name no case has $n_\ell = 1$, and with one case
+the code takes exactly the single-vector path, so its results are bitwise
+those of a study without cases.
+
+Each response reads a set of cases $\mathcal L_R$: one case if it names
+one, otherwise every case. A mean displacement (7.3) reads one case and
+must name it when $n_\ell > 1$. Compliance (7.2) sums over its cases, and a
+stress aggregate (8.3) takes all of its cases' samples into one P-norm, so
+it bounds the worst case. Optimizing the sum of compliances is the standard
+multiple-load formulation (Bendsøe & Sigmund 2003). A layout that is
+optimal for a single load is typically a mechanism for loads in other
+directions; the cases are what make it robust to them.
+
+Supports per case (a part held differently in different cases) would need a
+factorization per case. They are not supported (§13.2).
 
 ---
 
@@ -603,27 +671,54 @@ The factor $10^{-9}$ converts mm³·kg/m³ to kg.
 ### 7.2 Compliance
 
 $$
-C = \varsigma\,\mathbf f^{\mathsf T}\mathbf u,
+C = \varsigma\sum_{\ell\in\mathcal L_R}\mathbf f^{(\ell)\mathsf T}\mathbf u^{(\ell)},
 \qquad
-\frac{\partial C}{\partial s_{ek}} = -\varsigma\,E_0\,\mathbf u_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e .
+\frac{\partial C}{\partial s_{ek}} = -\varsigma\,E_0\sum_{\ell\in\mathcal L_R}\mathbf u_e^{(\ell)\mathsf T}\hat{\mathbf K}_k\mathbf u_e^{(\ell)} .
 \tag{7.2}
 $$
 
-This is self-adjoint ($\boldsymbol\lambda = \mathbf u$).
+This is self-adjoint ($\boldsymbol\lambda^{(\ell)} = \mathbf u^{(\ell)}$).
+With one case it is the classic $\varsigma\,\mathbf f^{\mathsf T}\mathbf u$.
 
 ### 7.3 Mean displacement of a region
 
 $$
-\delta = \mathbf l^{\mathsf T}\mathbf u,
+\delta = \mathbf l^{\mathsf T}\mathbf u^{(\ell)},
 \qquad
 \mathbf K\boldsymbol\lambda = \mathbf l,
 \qquad
-\frac{\partial\delta}{\partial s_{ek}} = -E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e .
+\frac{\partial\delta}{\partial s_{ek}} = -E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e^{(\ell)} .
 \tag{7.3}
 $$
 
 $\mathbf l$ averages the displacement along a unit direction $\mathbf d$
 over the region's nodes, the mirror image included under symmetry (§3.5).
+$\ell$ is the response's one load case (§3.7). A limit in every case is one
+constraint per case, which keeps each exact rather than aggregating them.
+
+**Displacement of a point tied to the region.** Something mounted on the
+part (a motor's centre of mass, a shaft) moves with the region it is bolted
+to, rotation included, and may lie outside the part. With `point`
+$\mathbf x_p$, $\mathbf l$ is the nodal pattern (3.4a) of a unit force
+$\mathbf d$ at $\mathbf x_p$:
+
+$$
+l_a = \frac{1}{N_\Gamma}\Big(\mathbf d + \big(\mathbf J_\Gamma^{-1}\big((\mathbf x_p - \bar{\mathbf x}_\Gamma)\times\mathbf d\big)\big)\times\mathbf r_a\Big),
+\qquad
+\delta_p = \mathbf l^{\mathsf T}\mathbf u^{(\ell)} = \mathbf d\cdot\big(\bar{\mathbf u}_\Gamma + \boldsymbol\vartheta_\Gamma\times(\mathbf x_p - \bar{\mathbf x}_\Gamma)\big),
+\tag{7.3a}
+$$
+
+with $\bar{\mathbf u}_\Gamma = \frac{1}{N_\Gamma}\sum_a\mathbf u_a$ the mean motion
+and $\boldsymbol\vartheta_\Gamma = \mathbf J_\Gamma^{-1}\frac{1}{N_\Gamma}\sum_a\mathbf r_a\times\mathbf u_a$
+the least-squares rotation of the region's nodes. The second form follows
+from the first with $(\mathbf a\times\mathbf r)\cdot\mathbf u = \mathbf a\cdot(\mathbf r\times\mathbf u)$
+and $\mathbf J_\Gamma$ symmetric: it is the motion of an RBE3 reference
+point, the transpose of its force distribution (reciprocity). For a rigid
+motion of the region it is exact, and with $\mathbf x_p = \bar{\mathbf x}_\Gamma$
+it is the mean displacement. It is linear in $\mathbf u$, so (7.3) applies
+unchanged. Under symmetry, image nodes enter with the sign of their normal
+component reversed, as for the mean.
 
 ### 7.4 General adjoint form
 
@@ -640,6 +735,21 @@ $$
 The cost is one back-substitution per response with the existing factors.
 Responses are registered per backend (`@NumpyBackend.implements`); a new
 response needs only $R$ and its partials.
+
+A response of several load cases, $R(\{\mathbf u^{(\ell)}\}_{\ell\in\mathcal L_R}, \mathbf s, \boldsymbol\omega)$,
+has one adjoint per case, all with the same factors, and the contractions add:
+
+$$
+\mathbf K\boldsymbol\lambda^{(\ell)} = \frac{\partial R}{\partial\mathbf u^{(\ell)}},
+\qquad
+\frac{\mathrm dR}{\mathrm ds_{ek}} = \frac{\partial R}{\partial s_{ek}} - E_0\sum_{\ell\in\mathcal L_R}\boldsymbol\lambda_e^{(\ell)\mathsf T}\hat{\mathbf K}_k\mathbf u_e^{(\ell)} .
+\tag{7.4a}
+$$
+
+The material fields do not depend on the case, so a partial with respect to
+them ($\partial R/\partial\omega_{ek}$ in (8.4), say) also sums over the cases.
+(7.4a) is exact. The loads do not depend on the design, so no
+$\partial\mathbf f/\partial\mathbf s$ term appears.
 
 ---
 
@@ -789,6 +899,11 @@ S = c\,\Big(\sum_{e,k} \big(\sigma^{\text{r}}_{ek}\big)^P\Big)^{1/P},
 \tag{8.3}
 $$
 
+With several load cases (§3.7) the sum runs over the samples of every case
+in $\mathcal L_R$ too, $\sum_{\ell\in\mathcal L_R}\sum_{e,k}(\sigma^{\text{r}(\ell)}_{ek})^P$:
+one aggregate of the worst case, not one per case. The
+reported peak $\sigma^\star$ is likewise the largest over those cases.
+
 For numerical safety, (8.3) is evaluated as
 $S = c\,\sigma^{\text{r}}_{\max}\big(\sum(\sigma^{\text{r}}/\sigma^{\text{r}}_{\max})^P\big)^{1/P}$.
 The P-norm over-estimates the maximum by up to a factor $N^{1/P}$ (with $N$
@@ -822,7 +937,10 @@ $$
 \tag{8.4}
 $$
 
-The stiffness partials then follow from the adjoint (7.4). The measure's
+The stiffness partials then follow from the adjoint (7.4). With several
+cases, (8.4) holds for each case's samples: $\partial S/\partial\omega_{ek}$
+sums over the cases (the fill is shared), and each case gets its own
+adjoint, (7.4a). The measure's
 gradient comes from differentiating
 $(\sigma^{\text{m}})^2 - (\mathbf m^{\mathsf T}\boldsymbol\sigma)\,\sigma^{\text{m}} - \boldsymbol\sigma^{\mathsf T}\mathbf M\boldsymbol\sigma = 0$,
 of which (8.1) is the non-negative root:
@@ -1458,6 +1576,23 @@ Other tests cover:
   tension–compression asymmetry: the returned shape passes its own check.
 - **Anchoring rule:** scrambling void-held nodes leaves $\sigma^\star$
   unchanged.
+- **Load cases** (`tests/test_load_cases.py`): a two-case study gives the
+  sum of the single-case compliances (value and gradient), the larger of
+  their peaks and the element-wise larger stress field, on both models.
+  (7.2), (7.3) and the multi-case aggregate (8.3) match central finite
+  differences through (7.4a), on model A with a remote load and on model B
+  at two $\beta$; JAX (direct and CG) matches NumPy. One named case is
+  bit-identical to no case, and the example bracket's results are
+  bit-identical to before load cases existed (NumPy and JAX, shape and
+  density).
+- **Remote loads:** (3.4a) reproduces the force and the moment about
+  $\mathbf x_p$ to round-off, falls back to the even spread without a
+  moment, and refuses a moment about a line of nodes. A symmetric offset
+  load on the half model gives the full model's compliance to $10^{-9}$.
+- **Point displacement** (7.3a): under a rigid motion of its region it reads
+  the point's motion to $10^{-10}$, on the full and the half model; half and
+  full models agree to $10^{-9}$ under load; its gradient matches finite
+  differences on both material models, and JAX matches NumPy.
 - **Plain element:** against Timoshenko beam theory.
 
 ### 13.2 Known limitations
@@ -1476,8 +1611,9 @@ Other tests cover:
    $\gamma = 1/2$).
 6. **The filter at a symmetry plane** truncates and renormalizes rather than
    mirroring. This is a small bias in $\tilde\rho$ next to the plane.
-7. **Linear statics, one load case.** There is no buckling, contact or
-   fatigue. Anisotropy is limited to orthotropy along the grid axes (§3.1),
+7. **Linear statics; load cases share their supports.** There is no
+   buckling, contact or fatigue. A part held differently in different
+   cases needs separate studies (§3.7). Anisotropy is limited to orthotropy along the grid axes (§3.1),
    with homogenized constants: no perimeters, infill pattern or local
    bond quality.
 8. **The failure index knows material strength, not stability** (§8.1).
@@ -1554,7 +1690,11 @@ Other tests cover:
 | $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
 | $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
 | $\varsigma$ | `sym_factor` | `Discretization` |
-| $\mathbf l$ | `mean_displacement_vector` | `Discretization` |
+| $\mathbf f^{(\ell)}$, $n_\ell$; (3.7) | `Discretization.F[l]`, `.cases`; `LinearElastic.solve_rhs` | `physics/discretize.py`, `physics/fem.py` |
+| $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
+| (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |
+| $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
+| $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
@@ -1592,6 +1732,7 @@ Other tests cover:
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
 - Lorensen, W. E., Cline, H. E. (1987). Marching cubes: a high resolution 3D surface construction algorithm. *Computer Graphics (SIGGRAPH '87)* 21, 163–169.
+- MSC Software. *MSC Nastran Quick Reference Guide*, bulk data entry RBE3 (interpolation constraint element).
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.

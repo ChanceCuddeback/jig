@@ -218,7 +218,9 @@ class VoxelGrid:
 
 
 class LinearElastic:
-    """Assemble / solve / adjoint for one load case on a voxel grid."""
+    """Assemble / solve / adjoint on a voxel grid.  ``F`` is one load vector
+    (ndof,) or one per load case (C, ndof); every case shares the supports,
+    so one factorization serves them all."""
 
     def __init__(self, grid: VoxelGrid, E: float, elastic, penal: float = 3.0,
                  emin: float = 1e-6, basis: np.ndarray | None = None, solver: str | None = None):
@@ -278,9 +280,20 @@ class LinearElastic:
         return self.u
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
-        """K x = rhs with x = 0 at fixed DOFs, using the current factors."""
-        x = np.zeros(self.ndof)
-        x[self.free] = self._factor.solve(np.asarray(rhs)[self.free])
+        """K x = rhs with x = 0 at fixed DOFs, using the current factors.
+        ``rhs`` (ndof,), or (C, ndof) for several right-hand sides at once.
+        A single row takes the one-vector path, so one load case gives
+        bitwise the same answer as a plain vector."""
+        rhs = np.asarray(rhs)
+        if rhs.ndim == 1:
+            x = np.zeros(self.ndof)
+            x[self.free] = self._factor.solve(rhs[self.free])
+            return x
+        x = np.zeros((rhs.shape[0], self.ndof))
+        if rhs.shape[0] == 1:
+            x[0, self.free] = self._factor.solve(rhs[0, self.free])
+        else:
+            x[:, self.free] = self._factor.solve(rhs[:, self.free].T).T
         return x
 
     def adjoint(self, rhs: np.ndarray) -> np.ndarray:
@@ -288,9 +301,14 @@ class LinearElastic:
         return self.solve_rhs(rhs)
 
     def contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
-        """a^T (dK / d scale[e, q]) b for every element and basis matrix: (Ne, Q)."""
-        ae, be = a[self.edof], b[self.edof]
-        return np.einsum("ei,qij,ej->eq", ae, self.basis, be, optimize=True) * self.E
+        """a^T (dK / d scale[e, q]) b for every element and basis matrix: (Ne, Q).
+        With ``a`` and ``b`` (C, ndof), the sum over the C pairs of rows."""
+        if a.ndim == 2 and a.shape[0] == 1:   # one case: the one-vector path, bitwise
+            a, b = a[0], b[0]
+        ae, be = a[..., self.edof], b[..., self.edof]
+        if ae.ndim == 2:
+            return np.einsum("ei,qij,ej->eq", ae, self.basis, be, optimize=True) * self.E
+        return np.einsum("cei,qij,cej->eq", ae, self.basis, be, optimize=True) * self.E
 
     def dK_contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """Per-element a^T (dK/drho_e) b, for the density model (after ``solve``)."""

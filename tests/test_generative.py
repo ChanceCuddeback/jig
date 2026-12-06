@@ -145,7 +145,7 @@ def test_bolt_hole_makes_a_boss_with_a_clear_bore_and_head_access():
 def test_symmetric_model_carries_half_of_a_straddling_load():
     study = build_part(voxel=5.0).to_study()
     d = study.analysis().discretization
-    assert d.F[2::3].sum() == pytest.approx(-3000.0 / 2)
+    assert d.F[0, 2::3].sum() == pytest.approx(-3000.0 / 2)
     # two of the four bolts are on the mirrored side: their images are analysed
     assert d.fixed.size > 0
 
@@ -174,7 +174,7 @@ def test_symmetry_accepts_a_mirrored_pair_of_loads():
                                       force=(0, 0, -50), thickness=2.5)
                            for i, y in enumerate((3, 7))]
     d = part.to_study().analysis().discretization
-    assert d.F[2::3].sum() == pytest.approx(-100.0 / 2)
+    assert d.F[0, 2::3].sum() == pytest.approx(-100.0 / 2)
 
 
 def test_symmetric_mean_displacement_counts_the_mirror_image():
@@ -198,7 +198,7 @@ def test_thin_region_snaps_to_nearest_node_layer():
     part = small_part()
     part.domain.voxel = 3.0                        # no node layer at z = 10
     d = part.to_study().analysis().discretization
-    assert d.F[2::3].sum() == pytest.approx(-100.0)
+    assert d.F[0, 2::3].sum() == pytest.approx(-100.0)
 
 
 def test_part_round_trips_through_json():

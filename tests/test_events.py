@@ -1,5 +1,6 @@
 """Run events (docs/icd.md): stream invariants, encodings, recording, cancellation."""
 
+import dataclasses
 import json
 import sys
 import threading
@@ -107,6 +108,29 @@ def test_generate_stream_follows_the_icd(generated):
     rounds = [e for e in seen if e.type == "round.started"]
     assert rounds[0].data["retargeted"] == [] and len(rounds) == len(checks)
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.rho)
+
+
+def test_generate_with_load_cases_streams_the_stress_envelope():
+    """1.2: with several load cases ``von_mises`` is the element-wise largest
+    over the cases, and case responses carry the case in their label."""
+    part = stress_part()
+    part.interfaces[1].force = {"down": (0.0, 0.0, -100.0), "side": (0.0, 40.0, 0.0)}
+    part.constraints.append(jig.MaxVonMises(name="s_side", case="side") <= 60.0)
+    part.monitor = [jig.Compliance(case="side")]
+    seen = []
+    res = jig.generate(part, maxiter=3, beta_every=4, check_voxel=2.5, check_rounds=1,
+                       refine_iters=1, verbose=False, on_event=seen.append)
+    check_stream(seen, res.history)
+    labels = [r["label"] for r in seen[0].data["responses"]]
+    assert "compliance[side]" in labels and "s_side" in labels
+    an = part.to_study(res.shape).analysis()
+    one = {c: dataclasses.replace(part, interfaces=[part.interfaces[0], dataclasses.replace(
+        part.interfaces[1], force={c: part.interfaces[1].force[c]})], constraints=[], monitor=[])
+        for c in ("down", "side")}
+    fields = [o.to_study(res.shape).analysis().run(gradients=False).fields["von_mises"]
+              for o in one.values()]
+    np.testing.assert_allclose(an.run(gradients=False).fields["von_mises"], np.maximum(*fields),
+                               rtol=1e-9)
 
 
 def test_grid_helpers_match_the_solver_grid(generated):

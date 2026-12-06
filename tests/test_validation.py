@@ -200,7 +200,7 @@ def test_reported_stress_ignores_nodes_held_only_by_void():
     an = study.analysis()
     an.run(gradients=False)
     d, shape = an.discretization, study.geometry
-    u, fill = an.fem.u.copy(), an.model.vol
+    u, fill = an.fem.u[0].copy(), an.model.vol
     ref = d.surface_von_mises(shape, {}, u, fill)
     nodes = d.edof[:, ::3] // 3
     touched = np.zeros(d.grid.n_nodes, bool)

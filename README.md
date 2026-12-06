@@ -79,8 +79,9 @@ uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, J
 uv run examples/bracket/bracket.py                               # 1.5 mm grid, then a check at 1 mm, about 28 min (PARDISO)
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
+uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 40 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 219 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 245 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -474,11 +475,11 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `SampledField` (a gridded distance field, used for generated designs). |
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
-| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. |
+| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
-| Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. |
+| Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
@@ -620,10 +621,59 @@ the examples do. Mean displacements average over the full region (the
 mirror image counts). Materials are always mirror-symmetric about the
 plane: an orthotropic material's axes lie along grid axes.
 
+Each load case must be symmetric by itself. A side load across the plane,
+or a twist about an axis in it, needs `symmetry=None`, which doubles the
+grid.
+
+### Load cases
+
+A part optimized for one load can be weak against any other: the generative
+bracket's layout sees only its tip load pushing down, and nothing asks it to
+resist a push sideways. Give each load a `case`, and every case is solved on
+the same supports from one factorization (a back-substitution per case):
+
+```python
+# "side" and "twist" are not mirror-symmetric: the Domain needs symmetry=None.
+pad = jig.LoadPad("load_pad", at=(114, 20, 80), normal="+z", size=(12, 14),
+                  force={"service": (0, 0, -3000), "side": (0, 500, 0)},
+                  moment={"twist": (0, 0, 20_000)}, about=(114, 20, 95))
+constraints = [
+    jig.MaxVonMises(ignore_near_bcs=10 / 3) <= 180.0,                 # worst case
+    jig.Displacement(pad.region, (0, 0, -1), case="service") <= 0.6,
+    jig.Displacement(pad.region, (0, 1, 0), case="side") <= 1.0,
+]
+```
+
+* **Stress responses** with no `case` aggregate the samples of every case
+  in one P-norm: they bound the worst case. With `case="side"` they read
+  that case only and are labelled `max_von_mises[side]`.
+* **`Compliance`** is the sum over the cases (the standard multiple-load
+  objective), or one case's with `case=`.
+* **`Displacement`** reads one case. It must name it when there are several:
+  one constraint per case keeps each limit exact.
+* **`RemoteLoad(region, point, force, moment)`** puts a force and moment at
+  a point off the part, such as the end of a pin, and the region's nodes
+  carry them as an RBE3 element would: the nodal forces add up to the same
+  force and the same moment about the point ([theory §3.4](docs/theory.md#34-boundary-conditions)).
+  `LoadPad(about=..., moment=...)` builds one.
+* **`Displacement(region, direction, point=...)`** reads the movement of a
+  point tied to the region the same way, such as a motor's centre of mass:
+  the region's mean motion plus its rotation times the lever arm
+  ([theory (7.3a)](docs/theory.md#73-mean-displacement-of-a-region)).
+* Loads without a `case` form a single case, and results are bit-identical
+  to studies written before load cases existed. Mixing named and unnamed
+  loads is refused.
+* Every case shares the supports. A part held differently in different
+  cases needs separate studies.
+
+The run events' `von_mises` field is then the element-wise largest over the
+cases ([docs/icd.md](docs/icd.md) §5.3). The maths is in
+[theory §3.7](docs/theory.md#37-load-cases).
+
 ## Examples
 
 Each example in [`examples/`](examples/) has its own folder and README with
-the full results. Both use the same load case: AlSi10Mg, 3 kN at the arm
+the full results. The two brackets use the same load case: AlSi10Mg, 3 kN at the arm
 tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa (yield / 1.5) and tip
 deflection ≤ 0.6 mm, least mass.
 
@@ -642,6 +692,16 @@ whose peak this model does not converge on: the optimized design reads
 123-140 MPa on check grids from 2 mm to 0.8 mm (its README has the table). The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
+
+The [motor mount](examples/motor_mount/) is generated for four load cases at
+once: 5 g down, 3 g fore-aft, 3 g sideways and a 150 N·m torque reaction, all
+at the centre of mass of a 10 kg geared motor 110 mm past its flange, with
+the motor's movement there limited to 0.1 mm. Checked at 2 mm, it meets
+every case at 158 g. The same mount designed for gravity alone is 149 g and
+fails two cases: the motor sways 0.268 mm sideways (2.7× the limit) and the
+torque case reads 292 MPa (2.2×). The four-case mount's own torque peak, at
+a strut's junction with the flange plate, is not converged either: 130 MPa
+at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
 
 ## Accuracy and limits (v0.2)
 
@@ -729,7 +789,8 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
    AM filter), trapped-powder volume, build envelope. Minimum feature size
    already comes from the density filter radius.
 5. **More interfaces:** arbitrary hole axes, bolted joints that transmit
-   load, bearing seats, mating faces with flatness, multiple load cases.
+   load, bearing seats, mating faces with flatness, supports that differ
+   between load cases.
 6. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.
 7. **More physics:** steady heat conduction, coupled thermal-mechanical,

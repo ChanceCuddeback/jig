@@ -242,7 +242,10 @@ class PardisoFactor:
         self._call(22, b)       # numeric factorization
 
     def solve(self, b: np.ndarray) -> np.ndarray:
-        return self._call(33, np.ascontiguousarray(b, dtype=float))
+        """``b`` (n,) or (n, k): PARDISO reads several right-hand sides
+        column by column, so a 2-D ``b`` goes in Fortran order."""
+        b = np.asarray(b, dtype=float)
+        return self._call(33, np.ascontiguousarray(b) if b.ndim == 1 else np.asfortranarray(b))
 
     @property
     def factor_nnz(self) -> int:

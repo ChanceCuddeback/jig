@@ -39,13 +39,47 @@ class Fixed(Node):
 
 @dataclass(eq=False)
 class Force(Node):
-    """Total force (N) spread evenly over the nodes of a region."""
+    """Total force (N) spread evenly over the nodes of a region.
+
+    ``case`` names the load case the force belongs to.  A study whose loads
+    carry no case names has one load case; otherwise every load must name
+    one, and each case is solved separately on the same supports."""
 
     region: Region
     total: tuple
+    case: str = ""
 
     def __post_init__(self):
         self.total = tuple(float(v) for v in self.total)
+
+
+@dataclass(eq=False)
+class RemoteLoad(Node):
+    """A force (N) and moment (N*mm) applied at ``point`` and carried by the
+    nodes of a region: a load at an offset, such as a shelf load on a pin.
+
+    The region's nodes share it the way an RBE3 element does: each takes an
+    even part of the force, plus a part of the moment proportional to its
+    distance from the nodes' centroid, so the nodal forces add up to the
+    same force and to the same moment about ``point`` (theory manual (3.4a)).
+    The region must not be a line if the moment has a component along it.
+    ``case`` as for ``Force``."""
+
+    region: Region
+    point: tuple
+    force: tuple = (0.0, 0.0, 0.0)
+    moment: tuple = (0.0, 0.0, 0.0)
+    case: str = ""
+
+    def __post_init__(self):
+        self.point = tuple(float(v) for v in self.point)
+        self.force = tuple(float(v) for v in self.force)
+        self.moment = tuple(float(v) for v in self.moment)
+
+
+def _case_label(response, base: str) -> str:
+    """``base[case]`` when the response is restricted to one load case."""
+    return f"{base}[{response.case}]" if response.case else base
 
 
 # ---------------------------------------------------------------------------
@@ -90,25 +124,46 @@ class Volume(Response):
 
 @dataclass(eq=False)
 class Compliance(Response):
-    """External work F.u (N*mm): the classic global stiffness measure."""
+    """External work F.u (N*mm): the classic global stiffness measure.
+
+    With several load cases it is the sum over the cases, or with ``case``
+    the work of that case alone (labelled ``compliance[case]``)."""
 
     unit: ClassVar[str] = "N*mm"
-    name: str = "compliance"
+    name: str = ""
+    case: str = ""
+
+    def __post_init__(self):
+        if not self.name:
+            self.name = _case_label(self, "compliance")
 
 
 @dataclass(eq=False)
 class Displacement(Response):
-    """Mean displacement (mm) of a region along a direction."""
+    """Mean displacement (mm) of a region along a direction.  With several
+    load cases, ``case`` says which one; one constraint per case keeps a
+    deflection limit in all of them.
+
+    With ``point``, the displacement of that point instead, as if it were
+    rigidly tied to the region the way a ``RemoteLoad`` is (an RBE3
+    reference point): the region's mean motion plus its mean rotation times
+    the lever arm.  Use it for something mounted on the part, such as a
+    motor's shaft or centre of mass, which the point may lie outside of
+    (theory manual (7.3a))."""
 
     unit: ClassVar[str] = "mm"
     region: Region = None
     direction: tuple = (0.0, 0.0, -1.0)
     name: str = ""
+    case: str = ""
+    point: tuple | None = None
 
     def __post_init__(self):
         self.direction = tuple(float(v) for v in self.direction)
+        if self.point is not None:
+            self.point = tuple(float(v) for v in self.point)
         if not self.name:
-            self.name = f"displacement[{self.region.name}]"
+            self.name = _case_label(self, f"displacement[{self.region.name}]")
 
 
 @dataclass(eq=False)
@@ -140,6 +195,10 @@ class StressResponse(Response):
 
     ``within`` restricts the measure to a region, e.g. a tighter limit near
     a weld, or several regional constraints instead of one global one.
+
+    With several load cases the samples of every case enter one P-norm, so
+    the response is the worst case; ``case`` restricts it to one case (and
+    adds ``[case]`` to the default label).
     """
 
     P: float = 8.0
@@ -147,6 +206,11 @@ class StressResponse(Response):
     name: str = ""
     ignore_near_bcs: float = 0.0
     within: Shape | None = None   # only count elements whose centre is inside this shape
+    case: str = ""
+
+    def __post_init__(self):
+        if self.case and self.name == type(self).__dataclass_fields__["name"].default:
+            self.name = _case_label(self, self.name)
 
     def measure(self, material) -> StressMeasure:
         """The stress measure for ``material``, in grid axes."""

@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.1**
+**Schema:** `jig.events` version **1.2**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -21,7 +21,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.1: surface meshes, an HTTP or websocket API, and
+Out of scope for 1.2: surface meshes, an HTTP or websocket API, and
 authentication. §11 describes how those are meant to sit on top of this
 interface.
 
@@ -92,7 +92,7 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.1"` |
+| `version` | string | Schema version, `"1.2"` |
 | `kind` | string | `"optimize"` or `"generate"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
@@ -187,7 +187,7 @@ A message for people, with no fixed meaning to programs.
 | `text` | string | The message |
 | `level` | string, *opt.* | `"info"` or `"warning"` |
 
-Schema 1.1 drivers do not emit notes yet; consumers MUST accept them.
+Schema 1.2 drivers do not emit notes yet; consumers MUST accept them.
 
 ### 4.8 `run.finished`
 
@@ -236,6 +236,12 @@ Surface-recovered stress is 0 where an element cannot be read ([theory §8](theo
 In `generate`, `von_mises` in void elements is meaningless, because the
 strain there is held only by the void stiffness. Viewers SHOULD show it only
 where `rho` ≥ 0.5.
+
+With several load cases ([theory §3.7](theory.md)), `von_mises` is the
+envelope (1.2): in each element, the largest value over all load cases. Its
+unit and its meaning for a single load case are unchanged. Responses that
+read one case carry the case in their label, e.g. `max_von_mises[side]`;
+the run's load cases are in `run.started` `definition`.
 
 ## 6. Arrays
 
@@ -371,6 +377,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 |---|---|
 | 1.0 | First release. |
 | 1.1 | `generate`'s optimizer is pluggable: `run.started` `settings.optimizer`, and the optional `evaluation` field `optimizer` (§4.5). |
+| 1.2 | Load cases: with several, the `von_mises` field is the envelope over them (§5.3). Single-case runs are unchanged, so this defines the field for new input rather than changing it, and is minor. |
 
 ## 11. Building on this interface (informative)
 
@@ -386,7 +393,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Surface meshes are not in schema 1.1. For a server-side mesh, the
+  WebGL. Surface meshes are not in schema 1.2. For a server-side mesh, the
   planned addition is a `mesh` event (vertices `<f4`, faces `<u4`, optional
   per-vertex stress) as a minor version, extracted from `rho` at 0.5 for
   evaluations and from the shape's SDF for checks. A client can also contour
