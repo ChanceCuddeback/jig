@@ -12,7 +12,7 @@ limit over the iterations.  It reads only the run directory
 (``docs/icd.md``), so it works on a run in another process or copied from
 another machine.
 
-Needs the ``view`` extra: ``uv sync --extra view``.
+Draws with PyVista, a core dependency, imported on first use.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def _pyvista():
     try:
         import pyvista
     except ImportError as e:  # pragma: no cover
-        raise ImportError("the viewer needs PyVista: uv sync --extra view") from e
+        raise ImportError("the viewer needs PyVista, a core dependency: uv sync") from e
     return pyvista
 
 

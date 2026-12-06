@@ -68,10 +68,9 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 `.python-version`; uv downloads it if needed.
 
 ```bash
-uv sync                                      # core + dev tools (numpy, scipy, scikit-image, threadpoolctl, pytest, matplotlib)
+uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, matplotlib)
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
-uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (PyVista)
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
@@ -341,7 +340,7 @@ uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxite
 | `--backend` | `auto` (default), `numpy`, `jax`, `jax-cg`. |
 | `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
 | `--out DIR` | Default `out/<name>`. Gets `part.json` or `study.json`, the design (`shape.json` or `values.json`), `result.json`, an STL, and the recorded run in `runs/`. |
-| `--view` | Open `jig-view` on the run in its own window (needs the `view` extra). |
+| `--view` | Open `jig-view` on the run in its own window. |
 | `--sweep NAME=V1,V2` | Run a sweep instead (next section); repeat to cross several names. With `--workers`, `--threads`, `--rerun`. |
 
 A recorded run replays later with `uv run jig-view <out>/runs`.
@@ -419,7 +418,7 @@ point, is only meaningful within one material here.
 ### The viewer
 
 `jig-view` draws a recorded run in 3D while it runs, or replays it after.
-It needs the `view` extra (PyVista).
+It draws with PyVista, a core dependency.
 
 ```bash
 uv run examples/bracket_generative/bracket_generative.py --quick --record runs   # one terminal

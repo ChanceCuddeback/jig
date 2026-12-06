@@ -14,8 +14,8 @@ checkout, also when run from a worktree, so all branches share one history:
 ``profile.pstats`` with ``--profile``: open with ``python -m pstats`` or snakeviz.
 
 The exit code is pytest's, so the script can gate CI or a pre-merge check.
-Sync the extras first (``uv sync --extra jax --extra view``): without them
-the JAX and viewer tests are skipped, and the report says so at the top.
+Sync the JAX extra first (``uv sync --extra jax``): without it
+the JAX tests are skipped, and the report says so at the top.
 """
 
 from __future__ import annotations
@@ -190,7 +190,7 @@ def write_report(out: Path, results: dict, prev: tuple[Path, dict] | None, profi
     if by_outcome["skipped"]:
         md += [f"**{len(by_outcome['skipped'])} tests were skipped and did not run** (reasons below)."
                + (f" Analysis backends not installed: {', '.join(missing)}." if missing else "")
-               + " `uv sync --extra jax --extra view` installs the optional extras.", ""]
+               + " `uv sync --extra jax` installs the JAX backend.", ""]
 
     md += ["## Environment", "",
            f"Python {env['python']} on {env['platform']}, {env['cpus']} CPUs.", "",

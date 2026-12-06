@@ -13,7 +13,7 @@ uv run scripts/test_report.py               # full suite + report in reports/tes
 uv run scripts/test_report.py --profile     # ... with cProfile hotspots
 uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
 uv run examples/bracket/bracket.py --quick  # smoke test, <1 min
-uv sync --extra jax --extra view --extra pardiso  # + JAX backend, jig-view viewer, PARDISO solver
+uv sync --extra jax --extra pardiso  # + JAX backend, PARDISO solver
 uv run jig-view <runs dir> --screenshot x.png   # render a recorded run off screen
 uv run benchmarks/surfaces.py --quick       # compare the meshers; report in reports/benchmarks/
 uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 min (full: ~1 h)
@@ -27,7 +27,8 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
 * Geometry → material fields → physics. Backends compute response partials
   with respect to the fields (`vol`, `scale`, `ws`); the chain to design
   variables is applied outside the physics.
-* The core needs only NumPy/SciPy. JAX and PicoGK are optional backends;
+* The analysis core needs only NumPy/SciPy (PyVista, also a dependency, is
+  imported only by the viewer). JAX and PicoGK are optional backends;
   every response must work on the NumPy and JAX backends alike.
 * Responses are keyed by label; labels must be unique in a study.
 * `symmetry="y"` models are whole-part descriptions; never silently

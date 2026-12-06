@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-pv = pytest.importorskip("pyvista", reason="the viewer needs the view extra")
+pv = pytest.importorskip("pyvista", reason="PyVista is not installed")
 
 import jig  # noqa: E402
 from jig import view as V  # noqa: E402

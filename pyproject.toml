@@ -14,8 +14,8 @@ dependencies = [
 ]
 
 [project.scripts]
-jig-run = "jig.run:main"     # run a part or study file; --view needs the view extra
-jig-view = "jig.view:main"   # needs the view extra
+jig-run = "jig.run:main"     # run a part or study file; --view opens jig-view on it
+jig-view = "jig.view:main"   # watch a recorded run in 3D (PyVista)
 
 [project.optional-dependencies]
 # Analysis backends beyond the built-in NumPy one.
@@ -28,9 +28,6 @@ viz = ["matplotlib>=3.7"]
 # jig calls pypardiso's phase-level _call_pardiso, hence the upper bound.
 pardiso = [
     "pypardiso>=0.4.6,<0.5; (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'linux' and platform_machine == 'x86_64')",
-]
-view = [
-    "pyvista>=0.49.3",
 ]
 
 [dependency-groups]

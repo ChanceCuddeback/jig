@@ -87,7 +87,7 @@ def start_viewer(runs: Path) -> subprocess.Popen:
     try:
         import pyvista  # noqa: F401
     except ImportError:
-        raise ImportError("--view needs the viewer: uv sync --extra view") from None
+        raise ImportError("--view needs PyVista, a core dependency: uv sync") from None
     runs.mkdir(parents=True, exist_ok=True)
     return subprocess.Popen([sys.executable, "-m", "jig.view", str(runs), "--next"])
 
