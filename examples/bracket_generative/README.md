@@ -11,6 +11,7 @@ decides where material goes, then checks the generated shape on a finer grid.
 uv run examples/bracket_generative/bracket_generative.py                   # 2.5 mm grid, checked at 1 mm, about 13 min
 uv run examples/bracket_generative/bracket_generative.py --quick           # 5 mm grid, checked at 2.5 mm, under a minute
 uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 5 min
+uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 15 min
 uv run examples/bracket_generative/bracket_generative.py --backend jax-cg  # same part, JAX CG backend
 ```
 
@@ -21,7 +22,8 @@ The times are for the default backend with the `pardiso` extra installed
 falls back to SuperLU, whose factor of the 1 mm check grid (192,000
 elements) may not fit in memory; pass `check_voxel=1.5` or coarser there.
 
-Outputs go to `out/<goal>/` next to the script (`--out` to change it). They
+Outputs go to `out/<goal>/` next to the script (`out/<goal>_pla/` for PLA;
+`--out` to change it). They
 are not committed; run the example to get them.
 
 | File | Contents |
@@ -146,3 +148,36 @@ not constrained; 200 iterations, 5 minutes) writes to
 than the stress-limited part, but peaks at 136 MPa, over the 133 MPa limit:
 a stiffness optimum is not a strength optimum. That peak was not
 grid-studied; read it with the boss-edge caveat above.
+
+## Printed in PLA
+
+`--material pla` makes the same bracket in FFF PLA
+(`jig.materials.PLA_FFF_UNIDIRECTIONAL`), printed lying on its side: build
+direction y, rasters along the arm (x). The layers then lie in the xz plane
+the arm bends in, so bending does not pull them apart, and the material
+stays mirror-symmetric about y. PLA here is about 1/19 as stiff and 1/4 to
+1/7 as strong as AlSi10Mg, so the requirements change with it:
+
+| | AlSi10Mg (default) | PLA |
+|---|---|---|
+| Load on the pad | 3 kN | 300 N |
+| Stress limit | von Mises ≤ 200 / 1.5 = 133 MPa | `MaxFailureIndex` ≤ 1 / 1.5 |
+| Tip deflection limit | 0.6 mm | 1.0 mm |
+
+The failure index measures stress against the strength in each direction
+(47 MPa along the rasters, 30 MPa across them and across the layers), so
+it sees that a print is weakest across its layers; von Mises would not.
+
+On the 2.5 mm grid (380 iterations, 893 s), the shape checked at 1 mm is
+feasible: 33.2 g, failure index 0.480 (limit 0.667), tip deflection
+0.589 mm (limit 1.0). It is conservative, not optimal. Rounds 1 and 2
+checked at 0.892 and 0.937, over the limit, at 23 to 25 g. The density model
+read the index 37 to 66% low against the shape, so round 3's correction
+over-shot to a heavier, safer part. The `--quick` run (5 mm grid, checked
+at 2.5 mm, 51 s) is also feasible: 40 g, index 0.635, 0.591 mm.
+
+Treat the PLA result as a demonstration. The PLA card is **provisional**:
+its strengths are placeholders until checked against Song et al. (2017) or
+coupons from your printer (see `materials.py`). It has no compressive
+strengths, so compression is read against the tensile ones, which is
+conservative; jig does not model buckling of thin compressed members.

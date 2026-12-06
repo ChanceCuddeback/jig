@@ -531,6 +531,11 @@ the compressed side of the beam and σ/X_x on the stretched side, within
 2.8% at 1.25 mm. Both orientations tested are in
 [theory §13.1](docs/theory.md).
 
+The generative example runs in printed PLA with `--material pla` (300 N,
+failure index ≤ 1/1.5, 1 mm). Its shape checks feasible at 1 mm, at
+33.2 g; see
+[its README](examples/bracket_generative/README.md#printed-in-pla).
+
 ### Symmetry
 
 `Domain(symmetry="y")` analyses half the part and mirrors it. A Study or
