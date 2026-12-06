@@ -37,6 +37,9 @@ def load_target(target, voxel: float | None = None) -> "Part | Study":
     if path.suffix == ".py":
         spec = importlib.util.spec_from_file_location(f"_jig_target_{path.stem}", path)
         module = importlib.util.module_from_spec(spec)
+        # Registered as an import would be: dataclasses (and pickling) look
+        # a class's module up in sys.modules.
+        sys.modules[spec.name] = module
         sys.path.insert(0, str(path.parent.resolve()))   # let the script import its neighbours
         try:
             spec.loader.exec_module(module)

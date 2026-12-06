@@ -24,6 +24,23 @@ def test_load_target_from_json_overrides_voxel_without_mutating(tmp_path):
     assert load_target(path).domain.voxel == 5.0
 
 
+def test_load_target_runs_a_script_that_defines_a_dataclass(tmp_path):
+    """dataclasses look the class's module up in sys.modules, so the script
+    must be registered there while it runs, as an import would be."""
+    path = tmp_path / "with_dataclass.py"
+    path.write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "from bracket_generative import build_part as _build\n\n"
+        "@dataclass(frozen=True)\n"
+        "class Options:\n"
+        "    voxel: float = 5.0\n\n"
+        "def build_part(voxel=None):\n"
+        "    return _build(voxel or Options().voxel)\n")
+    part = load_target(path, voxel=10.0)
+    assert isinstance(part, jig.Part) and part.domain.voxel == 10.0
+
+
 def test_load_target_rejects_a_script_without_a_builder(tmp_path):
     path = tmp_path / "nothing.py"
     path.write_text("x = 1\n")
