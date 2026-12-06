@@ -68,7 +68,7 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 `.python-version`; uv downloads it if needed.
 
 ```bash
-uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pytest, matplotlib)
+uv sync                                      # core + dev tools (numpy, scipy, scikit-image, threadpoolctl, pytest, matplotlib)
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra jax --extra view             # + the 3D run viewer, jig-view (PyVista)
@@ -80,7 +80,7 @@ uv run examples/bracket/bracket.py                               # 1.5 mm grid, 
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 202 tests (one opens a window: skipped by default), about 3 min
+uv run pytest                                                    # 215 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -341,8 +341,79 @@ uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxite
 | `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
 | `--out DIR` | Default `out/<name>`. Gets `part.json` or `study.json`, the design (`shape.json` or `values.json`), `result.json`, an STL, and the recorded run in `runs/`. |
 | `--view` | Open `jig-view` on the run in its own window (needs the `view` extra). |
+| `--sweep NAME=V1,V2` | Run a sweep instead (next section); repeat to cross several names. With `--workers`, `--threads`, `--rerun`. |
 
 A recorded run replays later with `uv run jig-view <out>/runs`.
+
+### Sweeps
+
+`jig.sweep` runs one part or study at many points, in parallel, and
+tabulates how each point did on its shape check. A point sets arguments of
+the builder (a material, a limit, a voxel size) and options of the driver
+(`optimizer`, `move`, `maxiter`, `check_voxel`); lists are crossed.
+
+```python
+def build(limit=0.6, material="alsi10mg"):          # any function that returns a Part or Study
+    ...
+result = jig.sweep(build, {"limit": [0.4, 0.5, 0.6], "move": [0.025, 0.05]},
+                   out="out/trade", check_voxel=1.0)
+print(result.table())                                # one row per point, judged on the shape check
+result.best()                                        # the best feasible row
+```
+
+```bash
+uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --check-voxel 2.5 \
+    --sweep material=alsi10mg,pla --sweep move=0.025,0.05,0.1
+```
+
+Six points of the generative bracket at 5 mm, checked at 2.5 mm, from the
+command above (mass in kg, stress in MPa, deflection in mm):
+
+| material | move | mass | max_von_mises | tip_deflection | max_failure_index | feasible |
+|---|---|---|---|---|---|---|
+| alsi10mg | 0.025 | 0.08164 | 136.3 | 0.3106 | | **no** |
+| alsi10mg | 0.05 | 0.09635 | 134.8 | 0.2571 | | yes |
+| alsi10mg | 0.1 | 0.09755 | 139.4 | 0.2486 | | **no** |
+| pla | 0.025 | 0.04079 | | 0.5195 | 0.4493 | yes |
+| pla | 0.05 | 0.03461 | | 0.7008 | 0.6003 | yes |
+| pla | 0.1 | 0.03353 | | 0.7343 | 0.6588 | yes |
+
+The AlSi10Mg bracket fails its 133 MPa limit at two of the three move
+limits (+2.5% and +4.8%, beyond the 2% tolerance). That is the move-limit
+sensitivity the optimizer study found ("Optimizers for `generate`"), and it
+is what a portfolio sweep is for. The two materials carry different loads
+(3 kN and 300 N), so `best()`, which compares the objective across every
+point, is only meaningful within one material here.
+
+* **Each point runs in its own process.** The builder runs in the calling
+  process; the Part or Study goes to the worker as JSON, so the builder
+  need not be importable. By default there is one worker per point, up to
+  the cores, and the cores are shared out as MKL threads for PARDISO, so
+  workers × threads never exceeds them. `workers=` and `threads=` (or
+  `--workers`, `--threads`) override this; lower `workers` for fine grids,
+  whose factorizations need gigabytes each.
+* **The result of a point does not depend on the budget.** With 6 workers
+  and with 1, all six points above gave the same iterations and the same
+  numbers, bit for bit. That holds because jig runs NumPy's own BLAS on
+  one thread and PARDISO is reproducible on any number (see "Accuracy and
+  limits", sparse solver). The same
+  six points took 167 s with 6 workers and 494 s with 1, while another job
+  was loading the CPU; without that load, an earlier 6-worker run took
+  156 s.
+* **Points are cached by content.** A point whose Part or Study, options
+  and backend are unchanged is read back from `out`, not run again, so
+  extending a sweep runs only the new points. Points that failed (the
+  error is in their row) run again; `rerun=True` or `--rerun` runs every
+  point.
+* **Output.** `out/summary.csv` and `out/sweep.json` have one row per point:
+  the judged responses, each constraint's violation, whether the point is
+  feasible, what it was judged on (the shape check, or the density model or
+  analysis grid without `check_voxel`), its status and time.
+  `out/points/<key>/` holds what `jig-run` writes for one target, and
+  `out/runs/` every run's events: `uv run jig-view out/runs` replays them.
+* A script that calls `jig.sweep` must do so under
+  `if __name__ == "__main__":`, because workers start by importing it
+  again (Windows and macOS start processes by spawning).
 
 ### The viewer
 
@@ -409,6 +480,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
+| Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
 
 ## Theory
@@ -607,6 +679,16 @@ aggregates, `ignore_near_bcs`, and check-and-correct rounds.
   optimizer turns last-bit differences into a different design, and with
   PARDISO's default settings the generative example returned shapes 5%
   apart in peak stress depending on how busy the machine was.
+  NumPy's own BLAS (OpenBLAS) is **not** repeatable across thread counts,
+  and by default it starts one thread per core. With 2 threads instead of
+  16, the shape analysis of the 2.5 mm and 1.5 mm brackets changed in the
+  last bits, and a 5 mm generative run drifted from iteration 267 on to end
+  9e-6 apart, so results depended on the machine's core count. `optimize`,
+  `generate`, `verify` and `Study.evaluate` therefore run OpenBLAS on one
+  thread (`jig/threads.py`, through `threadpoolctl`) and restore the
+  caller's setting when they return; MKL, and so PARDISO, keeps its
+  threads. One OpenBLAS thread cost no measurable time on the bracket at
+  2.5 and 1.5 mm. Calling `Analysis.run` directly is not pinned.
   Factorization time on a 16-thread CPU:
 
   | Grid (bracket) | Unknowns | PARDISO | SuperLU, nested dissection | SuperLU, minimum degree (before) |

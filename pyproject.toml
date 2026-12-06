@@ -10,6 +10,7 @@ dependencies = [
     "scipy>=1.10",
     "scikit-image>=0.21",
     "pyvista>=0.49.3",
+    "threadpoolctl>=3.8.0",
 ]
 
 [project.scripts]

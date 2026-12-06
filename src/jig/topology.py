@@ -40,6 +40,7 @@ from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
 from .responses import Constraint, Mass, Maximize, Minimize, StressResponse, Volume
+from .threads import serial_blas
 
 # ---------------------------------------------------------------------------
 # Filter and projection
@@ -307,6 +308,7 @@ def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
     return out
 
 
+@serial_blas()
 def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int = 200,
              beta_max: float = 16.0, beta_every: int = 40, move: float | None = None,
              tol: float = 0.01, init: float | None = None, check_voxel: float | None = None,

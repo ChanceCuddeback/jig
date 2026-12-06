@@ -22,6 +22,7 @@ from .backends import Analysis, AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .responses import Maximize
 from .study import Study
+from .threads import serial_blas
 
 
 @dataclass
@@ -74,6 +75,7 @@ def _violation(c, responses) -> float:
     return (v - c.limit) / abs(c.limit) if c.sense == "<=" else (c.limit - v) / abs(c.limit)
 
 
+@serial_blas()
 def verify(study: Study, values: dict, voxel: float,
            backend: "str | AnalysisBackend" = "auto") -> Evaluation:
     """Re-analyse a design on a different (normally finer) grid, reporting the
@@ -97,6 +99,7 @@ def calibrate_stress(an: "Analysis", ev: Evaluation) -> None:
         ev.responses[label] = ev.peaks[label]
 
 
+@serial_blas()
 def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-4,
              verbose: bool = True, backend: "str | AnalysisBackend" = "auto",
              on_event=None, run_id: str | None = None) -> OptResult:

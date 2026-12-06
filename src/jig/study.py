@@ -15,6 +15,7 @@ from .expr import Node, Param
 from .geometry import Shape
 from .materials import ElasticMaterial
 from .responses import Response
+from .threads import serial_blas
 
 if TYPE_CHECKING:  # pragma: no cover
     from .backends import Analysis, Evaluation
@@ -100,6 +101,7 @@ class Study(Node):
         from .backends import get_analysis_backend
         return get_analysis_backend(backend, **options).prepare(self)
 
+    @serial_blas()
     def evaluate(self, values: dict | None = None, gradients: bool = True,
                  backend="auto", **options) -> "Evaluation":
         return self.analysis(backend, **options).run(values, gradients)

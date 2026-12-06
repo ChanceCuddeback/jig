@@ -31,6 +31,7 @@ from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass
                         MaxFailureIndex, MaxVonMises, Minimize, Region, StressResponse, Volume)
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
+from .sweep import SweepResult, sweep
 
 __version__ = "0.2.0"
 
@@ -44,7 +45,7 @@ __all__ = [
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
     "get_realization_backend", "Part", "Interface", "BoltHole", "LoadPad", "KeepOut", "KeepIn", "Process",
-    "generate", "GenerationResult",
+    "generate", "GenerationResult", "sweep", "SweepResult",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",
     "register_optimizer",
