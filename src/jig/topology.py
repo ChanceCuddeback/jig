@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 import scipy.sparse as sp
 
+from .errors import ModelError
 from . import geometry as G
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
@@ -93,7 +94,7 @@ class DesignMap:
         self.solid, self.void = solid & ~void, void
         self.free = ~(self.solid | self.void)
         if not self.free.any():
-            raise ValueError("interfaces leave no free voxels to design")
+            raise ModelError("interfaces leave no free voxels to design")
         self.base = self.solid.astype(float)
         self.H = density_filter(grid, radius)
         self.HT = self.H.T.tocsr()
@@ -357,6 +358,10 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     changed.  ``jig.optimizers`` defines the protocol.  ``move`` is
     shorthand for the MMA option of that name.
     """
+    if maxiter < 1 or beta_every < 1:
+        raise ModelError(f"generate needs maxiter >= 1 and beta_every >= 1, got {maxiter} and {beta_every}")
+    if check_voxel is not None and not check_voxel > 0:
+        raise ModelError(f"check_voxel must be a positive size in mm, not {check_voxel}")
     if isinstance(optimizer, Optimizer):
         if move is not None:
             raise TypeError("give move to the optimizer instance, e.g. MMAOptimizer(move=0.1)")
@@ -413,7 +418,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                           for i, r, sense in internal))
     reason = opt.supports(problem)
     if reason:
-        raise ValueError(f"optimizer {opt.name!r} cannot solve this problem: {reason}")
+        raise ModelError(f"optimizer {opt.name!r} cannot solve this problem: {reason}")
     opt.setup(problem)
     targets = [c.limit for c in part.constraints]   # what the density model aims at
     z = np.full(dm.n, _initial_fraction(part, an, dm) if init is None else init)

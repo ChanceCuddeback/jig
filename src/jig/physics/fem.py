@@ -23,6 +23,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..errors import ModelError
 from .sparse import make_factor, resolve_solver
 
 # Local node order (natural coordinates) for the hexahedron.
@@ -82,7 +83,7 @@ def unit_elasticity(elastic) -> np.ndarray:
     if D.ndim == 0:
         return elasticity_matrix(1.0, float(D))
     if D.shape != (6, 6) or not np.allclose(D, D.T):
-        raise ValueError("elastic must be a Poisson's ratio or a symmetric 6x6 matrix")
+        raise ModelError("elastic must be a Poisson's ratio or a symmetric 6x6 matrix")
     return D
 
 
@@ -263,7 +264,7 @@ class LinearElastic:
         ``solve_rhs`` reuse the factors.  The block's pattern (and PARDISO's
         symbolic analysis) is computed on the first call after ``set_bcs``."""
         if self.fixed.size == 0:
-            raise ValueError("no supports: the structure is free to move")
+            raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         Q = self.basis.shape[0]
         sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()

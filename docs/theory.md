@@ -337,7 +337,19 @@ for every sensitivity in §7.
 ### 3.4 Boundary conditions
 
 - **Supports** (`Fixed`) set the selected DOFs of every grid node inside a
-  support region's selector shape to zero (homogeneous Dirichlet).
+  support region's selector shape to zero (homogeneous Dirichlet). They
+  must stop every rigid motion, or $\mathbf K_{ff}$ is singular. A rigid
+  motion $(\mathbf t, \boldsymbol\omega)$ moves node $a$ by
+  $\mathbf t + \boldsymbol\omega\times(\mathbf x_a - \bar{\mathbf x})$, with
+  $\bar{\mathbf x}$ the centroid of the held nodes. Stack that component for
+  each held DOF into a matrix $\mathbf R$ ($n_\text{held}\times 6$, the
+  rotation columns scaled by the nodes' extent). The supports stop every
+  rigid motion exactly when $\operatorname{rank}\mathbf R = 6$; the
+  symmetry plane's held normal DOFs count. Analysis refuses a lower rank,
+  and names the free motions from the null space of $\mathbf R$: a slide
+  along an axis, or a turn about some axis parallel to one. Without the
+  check, PARDISO fails on the singular matrix, and SuperLU without pivoting
+  returns finite numbers that are wrong.
 - **Loads** (`Force`) spread a total force $\mathbf F$ evenly over the
   $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$.
 - **Remote loads** (`RemoteLoad`) apply a force $\mathbf F$ and a moment

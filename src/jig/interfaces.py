@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .errors import ModelError
 from . import geometry as G
 from .expr import Node
 from .geometry import Shape
@@ -36,7 +37,7 @@ _FAR = 1_000.0  # "through everything" length for clearance volumes, mm
 
 def _axis(axis: str) -> tuple[str, np.ndarray]:
     if len(axis) != 2 or axis[0] not in "+-" or axis[1] not in "xyz":
-        raise ValueError(f"axis must be like '+x' or '-z', got {axis!r}")
+        raise ModelError(f"axis must be like '+x' or '-z', got {axis!r}")
     n = np.zeros(3)
     n["xyz".index(axis[1])] = 1.0 if axis[0] == "+" else -1.0
     return axis[1], n
@@ -104,7 +105,7 @@ class BoltHole(Interface):
         self.at = tuple(float(v) for v in self.at)
         _axis(self.axis)
         if not self.diameter and self.size not in CLEARANCE:
-            raise ValueError(f"unknown bolt size {self.size!r}; give diameter= instead")
+            raise ModelError(f"unknown bolt size {self.size!r}; give diameter= instead")
 
     @property
     def clearance(self) -> float:
@@ -170,7 +171,7 @@ class LoadPad(Interface):
         per_case_force = isinstance(self.force, dict)
         other = self.moment if per_case_force else self.force   # the one that may be a vector
         if per_case_force != isinstance(self.moment, dict) and any(other):
-            raise ValueError(f"LoadPad {self.name!r}: give force and moment both per case (dicts) "
+            raise ModelError(f"LoadPad {self.name!r}: give force and moment both per case (dicts) "
                              "or both as one vector")
         if self.about is not None:
             self.about = tuple(float(v) for v in self.about)

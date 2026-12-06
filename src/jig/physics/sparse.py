@@ -67,7 +67,8 @@ def resolve_solver(name: str | None) -> str:
     if name is None or name == "auto":
         return default_sparse_solver()
     if name not in SOLVERS:
-        raise ValueError(f"unknown sparse solver {name!r}; known: {', '.join(SOLVERS)}, auto")
+        from ..errors import ModelError   # here, so this module also loads on its own
+        raise ModelError(f"unknown sparse solver {name!r}; known: {', '.join(SOLVERS)}, auto")
     if name == "pardiso" and not pardiso_available():
         raise ImportError("sparse solver 'pardiso' needs pypardiso and MKL: "
                           "uv sync --extra pardiso (x86-64 only)")
@@ -229,7 +230,8 @@ class PardisoFactor:
         try:
             return self._s._call_pardiso(self._A, b)
         except self._error as e:
-            raise np.linalg.LinAlgError(
+            from ..errors import SolverError
+            raise SolverError(
                 f"PARDISO failed in phase {phase} ({e}): the stiffness matrix is not "
                 "positive definite; check supports and emin") from e
 

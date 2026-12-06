@@ -16,6 +16,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from .errors import ModelError
 from .ops import NUMPY_OPS, Ops
 
 # ---------------------------------------------------------------------------
@@ -75,7 +76,7 @@ def _encode(x):
 def _collect(x, seen):
     if isinstance(x, Param):
         if x.name in seen and seen[x.name] is not x and seen[x.name].to_dict() != x.to_dict():
-            raise ValueError(f"Two different Params share the name {x.name!r}")
+            raise ModelError(f"Two different Params share the name {x.name!r}")
         seen.setdefault(x.name, x)
         return
     if isinstance(x, Node):
@@ -100,7 +101,10 @@ def from_dict(d, _params: dict | None = None):
         return [from_dict(i, params) for i in d]
     if not isinstance(d, dict) or "type" not in d:
         return d
-    cls = _REGISTRY[d["type"]]
+    cls = _REGISTRY.get(d["type"])
+    if cls is None:
+        raise ModelError(f"unknown node type {d['type']!r} in the JSON; it may come from another "
+                         "version of jig, or define a class this program has not imported")
     skip = {"type", *getattr(cls, "_legacy_fields", ())}
     kwargs = {k: from_dict(v, params) for k, v in d.items() if k not in skip}
     if cls is Param:
@@ -112,7 +116,10 @@ def from_dict(d, _params: dict | None = None):
     for f in fields(cls):  # tuples were serialized as lists
         if isinstance(kwargs.get(f.name), list) and f.name in getattr(cls, "_tuple_fields", ()):
             kwargs[f.name] = tuple(kwargs[f.name])
-    return cls(**kwargs)
+    try:
+        return cls(**kwargs)
+    except TypeError as e:   # a field this version does not have, or lacks
+        raise ModelError(f"cannot rebuild a {d['type']} from the JSON: {e}") from e
 
 
 # ---------------------------------------------------------------------------
@@ -166,6 +173,17 @@ class Param(Expr):
     unit: str = "mm"
     description: str = ""
 
+    def __post_init__(self):
+        if self.bounds is None:
+            return
+        lo, hi = self.bounds
+        if not lo < hi:
+            raise ModelError(f"Param {self.name!r}: bounds must be (lo, hi) with lo < hi, "
+                             f"not {tuple(self.bounds)}")
+        if not lo <= self.value <= hi:
+            raise ModelError(f"Param {self.name!r}: value {self.value} lies outside its bounds "
+                             f"{tuple(self.bounds)}; the optimizer starts from the value")
+
     def eval(self, ctx):
         return ctx.param(self)
 
@@ -198,7 +216,7 @@ class BinOp(Expr):
             return a * b
         if self.op == "/":
             return a / b
-        raise ValueError(f"unknown op {self.op!r}")
+        raise ModelError(f"unknown op {self.op!r}")
 
 
 def as_expr(x) -> Expr:

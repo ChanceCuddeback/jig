@@ -13,6 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+from .errors import ModelError
 from .expr import Node
 from .geometry import Shape
 from .physics.fem import VON_MISES, StressMeasure
@@ -33,8 +34,15 @@ class Region(Node):
 
 @dataclass(eq=False)
 class Fixed(Node):
+    """Holds the displacement of a region's nodes along the axes in ``dofs``."""
+
     region: Region
     dofs: str = "xyz"
+
+    def __post_init__(self):
+        if not self.dofs or set(self.dofs) - set("xyz") or len(set(self.dofs)) != len(self.dofs):
+            raise ModelError(f"Fixed {self.region.name!r}: dofs names the held axes, a subset of "
+                             f"'xyz' such as 'z' or 'xy', not {self.dofs!r}")
 
 
 @dataclass(eq=False)

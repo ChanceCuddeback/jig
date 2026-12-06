@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from ..errors import ModelError
+
 METHODS = ("mc", "mc-lorensen", "mc-project", "surface-nets", "dual-contouring")
 
 
@@ -120,7 +122,7 @@ def dual_contour(field: np.ndarray, h: float, placement: str = "mean",
     if placement == "qef":
         verts = _qef_vertices(crossings, vid, active, verts, n, h, shape, values, origin)
     elif placement != "mean":
-        raise ValueError(f"placement must be 'mean' or 'qef', not {placement!r}")
+        raise ModelError(f"placement must be 'mean' or 'qef', not {placement!r}")
     verts = verts * h + np.asarray(origin, float)
 
     tris = []
@@ -156,7 +158,7 @@ def _qef_vertices(crossings, vid, active, mean, n, h, shape, values, origin):
     at the mass point; along an edge it moves onto the edge; at a corner
     onto the corner.  The result is clamped to the cell."""
     if shape is None:
-        raise ValueError("dual contouring needs the shape, for normals at the crossings")
+        raise ModelError("dual contouring needs the shape, for normals at the crossings")
     m = len(mean)
     A = np.zeros((m, 3, 3))
     rhs = np.zeros((m, 3))

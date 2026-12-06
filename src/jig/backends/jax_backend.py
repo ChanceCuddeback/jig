@@ -30,6 +30,7 @@ from typing import Callable
 
 import numpy as np
 
+from ..errors import ModelError
 from ..expr import EvalContext
 from ..ops import Ops
 from ..physics.discretize import Discretization
@@ -104,7 +105,7 @@ class JaxBackend(AnalysisBackend):
     def __init__(self, solver: str = "direct", tol: float = 1e-10, maxiter: int = 20_000,
                  jit: bool = True):
         if solver not in ("direct", "cg"):
-            raise ValueError("solver must be 'direct' or 'cg'")
+            raise ModelError("solver must be 'direct' or 'cg'")
         self.solver, self.tol, self.maxiter, self.jit = solver, tol, maxiter, jit
 
     @classmethod

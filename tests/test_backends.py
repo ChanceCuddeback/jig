@@ -29,7 +29,7 @@ def test_registry_lists_builtin_backends():
 
 
 def test_unknown_backend_is_a_clear_error(study):
-    with pytest.raises(KeyError, match="known"):
+    with pytest.raises(jig.ModelError, match="known"):
         study.analysis("nope")
 
 

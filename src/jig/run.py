@@ -23,6 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .errors import JigError, ModelError
 from .expr import load
 from .interfaces import Part
 from .study import Study
@@ -57,7 +58,7 @@ def _script_builder(path: Path):
         sys.path.pop(0)
     build = getattr(module, "build_part", None) or getattr(module, "build_study", None)
     if build is None:
-        raise ValueError(f"{path} defines neither build_part() nor build_study()")
+        raise ModelError(f"{path} defines neither build_part() nor build_study()")
     return build
 
 
@@ -77,7 +78,7 @@ def load_target(target, voxel: float | None = None) -> "Part | Study":
         if voxel is not None:
             obj = dataclasses.replace(obj, domain=dataclasses.replace(obj.domain, voxel=voxel))
     if not isinstance(obj, (Part, Study)):
-        raise ValueError(f"{path} holds a {type(obj).__name__}, not a Part or Study")
+        raise ModelError(f"{path} holds a {type(obj).__name__}, not a Part or Study")
     return obj
 
 
@@ -169,19 +170,27 @@ def main(argv=None) -> int:
     sw.add_argument("--rerun", action="store_true", help="run points even if their results are in --out")
     args = ap.parse_args(argv)
 
-    if args.sweep:
-        return _main_sweep(args)
-
-    from .recorder import Recorder
-
     try:
-        obj = load_target(args.target, args.voxel)
-        out = args.out or Path("out") / obj.name
-        viewer = start_viewer(out / "runs") if args.view else None
-    except (FileNotFoundError, ValueError, ImportError) as e:
+        return _main_sweep(args) if args.sweep else _main_run(args)
+    except USER_ERRORS as e:          # the input is wrong: say what, not where in jig
         print(f"jig-run: {e}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("jig-run: interrupted", file=sys.stderr)
+        return 130
 
+
+# Errors about the input, shown as one line.  Anything else is a bug in jig
+# or in the user's script, and keeps its traceback.
+USER_ERRORS = (JigError, FileNotFoundError, ImportError)
+
+
+def _main_run(args) -> int:
+    from .recorder import Recorder
+
+    obj = load_target(args.target, args.voxel)
+    out = args.out or Path("out") / obj.name
+    viewer = start_viewer(out / "runs") if args.view else None
     recorder = Recorder(out / "runs")
     run(obj, out, backend=args.backend, check_voxel=args.check_voxel, maxiter=args.maxiter,
         on_event=recorder)
@@ -211,38 +220,32 @@ def _main_sweep(args) -> int:
     from .sweep import sweep
 
     if args.view:
-        print("jig-run: --view watches one run; replay a sweep's runs with jig-view <out>/runs",
-              file=sys.stderr)
-        return 1
-    try:
-        over = {}
-        for spec in args.sweep:
-            name, sep, values = spec.partition("=")
-            if not sep or not name.strip() or not values.strip():
-                raise ValueError(f"--sweep takes NAME=V1,V2,..., got {spec!r}")
-            over[name.strip()] = parse_values(values)
-        build = load_builder(args.target)
-        if args.voxel is not None and "voxel" not in over:
-            over["voxel"] = [args.voxel]
-        out = args.out or Path("out") / f"{Path(args.target).stem}_sweep"
+        raise ModelError("--view watches one run; replay a sweep's runs with jig-view <out>/runs")
+    over = {}
+    for spec in args.sweep:
+        name, sep, values = spec.partition("=")
+        if not sep or not name.strip() or not values.strip():
+            raise ModelError(f"--sweep takes NAME=V1,V2,..., got {spec!r}")
+        over[name.strip()] = parse_values(values)
+    build = load_builder(args.target)
+    if args.voxel is not None and "voxel" not in over:
+        over["voxel"] = [args.voxel]
+    out = args.out or Path("out") / f"{Path(args.target).stem}_sweep"
 
-        def show(row):
-            point = ", ".join(f"{k}={v}" for k, v in row["labels"].items())
-            if row["status"] == "error":
-                print(f"[{point}] error: {row['message']}", flush=True)
-                return
-            o = row["objective"]
-            print(f"[{point}] {o['label']} {o['value']:.4g}, "
-                  f"{'feasible' if row['feasible'] else 'INFEASIBLE'} on the {row['judged_on']}"
-                  f"{' (cached)' if row.get('cached') else f', {row['seconds']:.0f} s'}", flush=True)
+    def show(row):
+        point = ", ".join(f"{k}={v}" for k, v in row["labels"].items())
+        if row["status"] == "error":
+            print(f"[{point}] error: {row['message']}", flush=True)
+            return
+        o = row["objective"]
+        print(f"[{point}] {o['label']} {o['value']:.4g}, "
+              f"{'feasible' if row['feasible'] else 'INFEASIBLE'} on the {row['judged_on']}"
+              f"{' (cached)' if row.get('cached') else f', {row['seconds']:.0f} s'}", flush=True)
 
-        options = {} if args.maxiter is None else {"maxiter": args.maxiter}
-        result = sweep(build, over, out, check_voxel=args.check_voxel, backend=args.backend,
-                       options=options, workers=args.workers, threads=args.threads,
-                       rerun=args.rerun, on_point=show)
-    except (FileNotFoundError, ValueError, TypeError) as e:
-        print(f"jig-run: {e}", file=sys.stderr)
-        return 1
+    options = {} if args.maxiter is None else {"maxiter": args.maxiter}
+    result = sweep(build, over, out, check_voxel=args.check_voxel, backend=args.backend,
+                   options=options, workers=args.workers, threads=args.threads,
+                   rerun=args.rerun, on_point=show)
     print()
     print(result.table())
     best = result.best()

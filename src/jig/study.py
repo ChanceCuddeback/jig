@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from .errors import ModelError
 from .expr import Node, Param
 from .geometry import Shape
 from .materials import ElasticMaterial
@@ -35,6 +36,14 @@ class Domain(Node):
 
     def __post_init__(self):
         self.lo, self.hi = tuple(map(float, self.lo)), tuple(map(float, self.hi))
+        if len(self.lo) != 3 or len(self.hi) != 3:
+            raise ModelError(f"Domain lo and hi need three coordinates each, got {self.lo} and {self.hi}")
+        if not all(a < b for a, b in zip(self.lo, self.hi)):
+            raise ModelError(f"Domain: lo {self.lo} must be below hi {self.hi} on every axis")
+        if not self.voxel > 0:
+            raise ModelError(f"Domain: voxel must be a positive size in mm, not {self.voxel}")
+        if self.symmetry not in (None, "x", "y", "z"):
+            raise ModelError(f"Domain: symmetry must be None, 'x', 'y' or 'z', not {self.symmetry!r}")
 
 
 @dataclass(eq=False)
@@ -57,6 +66,16 @@ class Settings(Node):
     emin: float = 1e-6             # void stiffness ratio
     projection_width: float = 1.0  # inside/outside ramp half-width, in sub-cells
     cells: int = 3                 # finite-cell sub-cells per voxel edge
+
+    def __post_init__(self):
+        if not self.penal >= 1:
+            raise ModelError(f"Settings: penal must be at least 1, not {self.penal}")
+        if not 0 < self.emin < 1:
+            raise ModelError(f"Settings: emin is a stiffness ratio between 0 and 1, not {self.emin}")
+        if not self.projection_width > 0:
+            raise ModelError(f"Settings: projection_width must be positive, not {self.projection_width}")
+        if int(self.cells) != self.cells or self.cells < 1:
+            raise ModelError(f"Settings: cells must be a whole number of at least 1, not {self.cells}")
 
 
 @dataclass(eq=False)
@@ -88,7 +107,7 @@ class Study(Node):
                 continue
             seen.add(id(r))
             if r.label in labels:
-                raise ValueError(f"two different responses are both labelled {r.label!r}; results "
+                raise ModelError(f"two different responses are both labelled {r.label!r}; results "
                                  "are keyed by label, so give them distinct names (name=...)")
             labels[r.label] = r
             uniq.append(r)

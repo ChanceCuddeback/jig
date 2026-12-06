@@ -80,7 +80,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 40 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 245 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 272 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -482,6 +482,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
+| Errors | `errors.py` | Bad input raises `jig.ModelError` (a `ValueError`) with what to change: a negative modulus or a Poisson's ratio of 0.5 or more, Param bounds that exclude the value, an unknown backend or optimizer, a region that selects no nodes, supports that leave the part free to move (each free slide and turn is named). Declarations check themselves when built. `jig.SolverError` is a solver failure on a model that passed the checks. Both derive from `jig.JigError`; `jig-run` prints a `JigError` as one line, and any other exception keeps its traceback. |
 
 ## Theory
 

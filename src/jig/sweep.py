@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from multiprocessing import get_context
 from pathlib import Path
 
+from .errors import ModelError
 from .interfaces import Part
 from .responses import Maximize
 from .study import Study
@@ -107,14 +108,14 @@ def _split(build: Callable, point: dict) -> tuple[dict, dict]:
     args, options = {}, {}
     for k, v in point.items():
         if k in params and k in known:
-            raise ValueError(f"{k!r} is both a builder argument and a driver option; rename the "
+            raise ModelError(f"{k!r} is both a builder argument and a driver option; rename the "
                              "builder's argument")
         if k in params or (takes_any and k not in known):
             args[k] = v
         elif k in known:
             options[k] = v
         else:
-            raise ValueError(f"cannot sweep {k!r}: the builder takes "
+            raise ModelError(f"cannot sweep {k!r}: the builder takes "
                              f"{sorted(n for n in params) or 'no arguments'}, and it is no "
                              "option of generate or optimize")
     return args, options
@@ -336,7 +337,7 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
     out = Path(out)
     points = points_of(over)
     if not points:
-        raise ValueError("a sweep needs at least one point")
+        raise ModelError("a sweep needs at least one point")
     keys = list(dict.fromkeys(k for p in points for k in p))
     base = dict(options or {})
     if check_voxel is not None:
@@ -352,7 +353,7 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
         opts = {**base, **opts}
         bad = set(opts) - driver_options(kind)
         if bad:
-            raise ValueError(f"{sorted(bad)} are not options of "
+            raise ModelError(f"{sorted(bad)} are not options of "
                              f"{'generate' if kind == 'part' else 'optimize'}")
         key = point_key(obj, opts, backend)
         pdir = out / "points" / key

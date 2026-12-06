@@ -162,7 +162,7 @@ def test_a_failing_point_is_reported_and_retried(tmp_path):
     res = jig.sweep(cantilever, over, tmp_path, options=FAST, workers=1, stl=False)
     ok, bad = res.rows
     assert ok["status"] in ("converged", "stopped")
-    assert bad["status"] == "error" and "ValueError" in bad["message"]
+    assert bad["status"] == "error" and bad["message"].startswith("ModelError: region")
     assert "error" in res.table() and res.best() is ok
     again = jig.sweep(cantilever, over, tmp_path, options=FAST, workers=1, stl=False)
     assert again.rows[0]["cached"] and not again.rows[1]["cached"]

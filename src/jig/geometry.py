@@ -20,6 +20,7 @@ from typing import Sequence
 
 import numpy as np
 
+from .errors import ModelError
 from . import ad
 from .expr import EvalContext, Expr, Node, as_expr, evaluate
 
@@ -29,7 +30,7 @@ _AXES = {"x": 0, "y": 1, "z": 2}
 
 def _vec3(v) -> tuple:
     if len(v) != 3:
-        raise ValueError("expected 3 components")
+        raise ModelError("expected 3 components")
     return tuple(as_expr(c) for c in v)
 
 

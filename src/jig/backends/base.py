@@ -36,6 +36,8 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 
+from ..errors import ModelError
+
 if TYPE_CHECKING:  # pragma: no cover
     from ..physics.discretize import Discretization
     from ..study import Study
@@ -224,7 +226,7 @@ def _resolve(spec, registry, kind, **options):
             options = {**preset, **options}
     if spec not in registry:
         known = sorted(registry) + (sorted(_ANALYSIS_PRESETS) + ["auto"] if registry is _ANALYSIS else [])
-        raise KeyError(f"unknown {kind} backend {spec!r}; known: {known}")
+        raise ModelError(f"unknown {kind} backend {spec!r}; known: {known}")
     cls = registry[spec]
     if not cls.is_available():
         raise ImportError(f"{kind} backend {spec!r} is not installed "

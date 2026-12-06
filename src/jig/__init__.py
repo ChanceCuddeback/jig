@@ -18,6 +18,7 @@ from . import events, geometry, materials
 from .backends import (AnalysisBackend, Evaluation, JaxBackend, NumpyBackend, RealizationBackend,
                        available_backends, default_analysis_backend, get_analysis_backend,
                        get_realization_backend, realize)
+from .errors import JigError, ModelError, SolverError
 from .events import CancelRun, ConsoleListener, Event
 from .expr import Const, EvalContext, Param, from_dict, load
 from .interfaces import BoltHole, Interface, KeepIn, KeepOut, LoadPad, Part, Process
@@ -51,4 +52,5 @@ __all__ = [
     "available_optimizers", "get_optimizer",
     "register_optimizer",
     "events", "Event", "CancelRun", "ConsoleListener", "Recorder", "RunReader", "list_runs",
+    "JigError", "ModelError", "SolverError",
 ]

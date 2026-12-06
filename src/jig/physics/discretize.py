@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ..errors import ModelError
 from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, stress_at, subcell_stiffness
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -40,7 +41,7 @@ def load_case_names(loads) -> list[str]:
         return [""]
     if not all(names):
         unnamed = [ld.region.name for ld in loads if not ld.case]
-        raise ValueError(f"loads on {unnamed} have no load case, but others do "
+        raise ModelError(f"loads on {unnamed} have no load case, but others do "
                          f"({sorted(set(n for n in names if n))}); give every load case=...")
     return list(dict.fromkeys(names))
 
@@ -66,10 +67,33 @@ def remote_nodal_forces(pts: np.ndarray, point, force, moment) -> np.ndarray:
     Phi = (np.einsum("ni,ni->", r, r) * np.eye(3) - r.T @ r) / n
     a = np.linalg.lstsq(Phi, Mc, rcond=1e-12)[0]
     if np.linalg.norm(Phi @ a - Mc) > 1e-8 * np.linalg.norm(Mc):
-        raise ValueError(f"the nodes cannot carry a moment of {tuple(np.round(Mc, 6))} N*mm about "
+        raise ModelError(f"the nodes cannot carry a moment of {tuple(np.round(Mc, 6))} N*mm about "
                          "their centroid (they lie on a line along part of it); "
                          "use a wider region")
     return f + np.cross(a, r) / n
+
+
+def _describe_motions(free: np.ndarray) -> str:
+    """Name the rigid motions in the span of ``free`` (k, 6): orthonormal
+    rows of (translation, rotation) components.  A slide along x is free if
+    the pure translation is in the span; a turn about an axis along y is free
+    if some motion in the span has rotation exactly about y (about whatever
+    point)."""
+    tol = 1e-6
+    moves = []
+    for i, ax in enumerate("xyz"):
+        t = np.zeros(6)
+        t[i] = 1.0
+        if np.linalg.norm((free @ t) @ free - t) < tol:
+            moves.append(f"slide along {ax}")
+    for i, ax in enumerate("xyz"):
+        target = np.eye(3)[i]
+        c = np.linalg.lstsq(free[:, 3:].T, target, rcond=None)[0]
+        if np.linalg.norm(c @ free[:, 3:] - target) < tol:
+            moves.append(f"turn about an axis along {ax}")
+    if not moves:
+        return f"move as a rigid body ({len(free)} independent motions)"
+    return ", ".join(moves[:-1]) + (" and " if len(moves) > 1 else "") + moves[-1]
 
 
 class Discretization:
@@ -98,7 +122,7 @@ class Discretization:
         # Finite-cell model (explicit shapes).
         self.cells = int(s.cells)
         if self.cells < 1:
-            raise ValueError("Settings.cells must be at least 1")
+            raise ModelError("Settings.cells must be at least 1")
         self.K_sub, self.xi_sub, B_sub = subcell_stiffness(h, self.D_hat, self.cells)
         self.DB_sub = np.einsum("ab,qbi->qai", self.D0, B_sub)               # (Q, 6, 24)
         self.sub_points = (self.centers[:, None, :]
@@ -127,12 +151,12 @@ class Discretization:
         case = response.case
         if case:
             if case not in self.cases:
-                raise ValueError(f"response {response.label!r} asks for load case {case!r}; the "
+                raise ModelError(f"response {response.label!r} asks for load case {case!r}; the "
                                  f"study's cases are {self.cases}")
             return [self.cases.index(case)]
         from ..responses import Displacement
         if isinstance(response, Displacement) and len(self.cases) > 1:
-            raise ValueError(f"response {response.label!r}: the study has load cases {self.cases}; "
+            raise ModelError(f"response {response.label!r}: the study has load cases {self.cases}; "
                              "give case=... (one Displacement per case to limit all of them)")
         return list(range(len(self.cases)))
 
@@ -192,7 +216,7 @@ class Discretization:
             mirrored = self.symmetry_axis is not None and np.any(self._select(region, mirrored=True))
             if not (mirrored and allow_mirrored):
                 where = " (it lies on the mirrored side of the symmetry plane)" if mirrored else ""
-                raise ValueError(f"region {region.name!r} selects no grid nodes{where}; "
+                raise ModelError(f"region {region.name!r} selects no grid nodes{where}; "
                                  "enlarge its selector or refine the voxel size")
         return nodes
 
@@ -367,9 +391,10 @@ class Discretization:
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
         if not any(f.size for f in fixed):
-            raise ValueError("no supports: the structure is free to move")
+            raise ModelError("no supports: the structure is free to move")
         if a is not None:  # mirror plane: no normal displacement
             fixed.append(3 * np.flatnonzero(self._on_plane()) + a)
+        self._check_held(np.unique(np.concatenate(fixed)))
         on_plane = self._on_plane() if a is not None else None
         F = np.zeros((len(self.cases), self.ndof))
         for ld in self.study.loads:
@@ -385,6 +410,35 @@ class Discretization:
             for i in range(3):
                 F[k, 3 * here + i] += f_here[:, i]
         return np.unique(np.concatenate(fixed)), F
+
+    def _check_held(self, fixed: np.ndarray) -> None:
+        """Refuse supports that leave the part free to move as a rigid body.
+
+        A rigid motion (translation t, rotation w about the centroid c) moves
+        node x by t + w x (x - c).  The supports stop it only if some held
+        degree of freedom moves, so they stop every rigid motion exactly when
+        the matrix of rigid-motion components at the held dofs has rank 6.
+        Otherwise the stiffness matrix is singular: PARDISO fails, and SuperLU
+        returns finite numbers that are wrong."""
+        node, comp = fixed // 3, fixed % 3
+        x = self.nodes[node]
+        r = x - x.mean(axis=0)
+        L = max(float(np.abs(r).max()), self.grid.h)    # rotations in length units
+        rows = np.arange(fixed.size)
+        R = np.zeros((max(fixed.size, 6), 6))           # padded: fewer rows than motions
+        R[rows, comp] = 1.0
+        for k in range(3):                              # rotation about axis k
+            w = np.zeros(3)
+            w[k] = 1.0 / L
+            R[rows, 3 + k] = np.cross(w, r)[rows, comp]
+        _, s, vt = np.linalg.svd(R, full_matrices=False)
+        free = vt[s < 1e-9 * s[0]]                      # basis of the unstopped motions
+        if not len(free):
+            return
+        names = ", ".join(s.region.name for s in self.study.supports)
+        raise ModelError(f"the supports ({names}) leave the part free to "
+                         f"{_describe_motions(free)}, so it has no static solution.  Hold more "
+                         "directions (dofs='xyz') or add a support away from the others")
 
     def _region_points(self, region):
         """A region's nodes on the whole part: ``here``, analysed nodes in it;
@@ -436,7 +490,7 @@ class Discretization:
             if np.abs(here - there).max() > 1e-9 * scale:
                 names = ", ".join(ld.region.name for ld in loads)
                 which = f"the loads of case {case!r}" if case else "the loads"
-                raise ValueError(f"{hint}; {which} ({names}) are not.  Add the mirror image of "
+                raise ModelError(f"{hint}; {which} ({names}) are not.  Add the mirror image of "
                                  "each one-sided load, or analyse the full part (symmetry=None)")
         for ax in "xyz":
             h_sel = np.zeros(self.grid.n_nodes, bool)
@@ -447,5 +501,5 @@ class Discretization:
                     m_sel |= self._select(s.region, mirrored=True)
             if not np.array_equal(h_sel, m_sel):
                 names = [s.region.name for s in self.study.supports]
-                raise ValueError(f"{hint}; the supports ({', '.join(names)}) are not.  Add the "
+                raise ModelError(f"{hint}; the supports ({', '.join(names)}) are not.  Add the "
                                  "mirror image of each one-sided support, or analyse the full part")

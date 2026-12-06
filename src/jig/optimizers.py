@@ -55,6 +55,7 @@ from typing import Any, Callable, ClassVar
 
 import numpy as np
 
+from .errors import ModelError
 from .mma import GCMMA, MMA
 
 
@@ -163,7 +164,7 @@ def get_optimizer(spec: "str | Optimizer" = "mma", **options) -> Optimizer:
             raise TypeError("pass options to the optimizer's constructor, not alongside an instance")
         return copy.deepcopy(spec)
     if spec not in _OPTIMIZERS:
-        raise KeyError(f"unknown optimizer {spec!r}; known: {available_optimizers()}")
+        raise ModelError(f"unknown optimizer {spec!r}; known: {available_optimizers()}")
     return _OPTIMIZERS[spec](**options)
 
 

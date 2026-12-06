@@ -40,7 +40,7 @@ def test_the_instance_you_pass_is_not_changed():
 def test_bad_optimizer_specs_are_refused():
     with pytest.raises(TypeError, match="give move to the optimizer instance"):
         jig.generate(small_part(), optimizer=jig.MMAOptimizer(), move=0.1, **RUN)
-    with pytest.raises(KeyError, match="unknown optimizer"):
+    with pytest.raises(jig.ModelError, match="unknown optimizer"):
         jig.generate(small_part(), optimizer="nope", **RUN)
     with pytest.raises(TypeError):
         jig.get_optimizer(jig.MMAOptimizer(), move=0.1)

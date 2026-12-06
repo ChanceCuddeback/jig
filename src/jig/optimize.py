@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from scipy.optimize import minimize
 
+from .errors import ModelError
 from .backends import Analysis, AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .responses import Maximize
@@ -117,6 +118,8 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
     adds a ``ConsoleListener``.  ``run_id`` names the run in its events
     (default: a random id).  A listener that raises ``jig.CancelRun`` stops
     the run."""
+    if rounds < 1 or maxiter < 1:
+        raise ModelError(f"optimize needs rounds >= 1 and maxiter >= 1, got {rounds} and {maxiter}")
     emit = Emitter(listeners_from(on_event, verbose), run_id)
     try:
         return _optimize(study, rounds, maxiter, ftol, backend, emit)
@@ -128,7 +131,7 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter) -> OptResult:
     params = study.design_params()
     if not params:
-        raise ValueError("no design parameters: give some Params bounds=(lo, hi)")
+        raise ModelError("no design parameters: give some Params bounds=(lo, hi)")
     names = [p.name for p in params]
     lo = np.array([p.bounds[0] for p in params], float)
     hi = np.array([p.bounds[1] for p in params], float)

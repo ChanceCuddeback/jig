@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..errors import ModelError
 from .base import RealizationBackend, register_realization
 
 
@@ -80,7 +81,7 @@ def realize_mesh(shape, values: dict, domain, resolution: float = 1.0,
     from . import contour
 
     if method not in contour.METHODS:
-        raise ValueError(f"method must be one of {contour.METHODS}, not {method!r}")
+        raise ModelError(f"method must be one of {contour.METHODS}, not {method!r}")
     h = resolution
     pad = 2 * h
     lo = np.array(domain.lo) - pad

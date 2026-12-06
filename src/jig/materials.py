@@ -20,6 +20,7 @@ from typing import ClassVar
 
 import numpy as np
 
+from .errors import ModelError
 from .expr import Node
 from .physics.fem import VON_MISES_FORM, StressMeasure, elasticity_matrix
 
@@ -54,6 +55,15 @@ class Material(ElasticMaterial):
     nu: float              # Poisson's ratio
     density: float         # kg/m^3
     yield_strength: float  # MPa
+
+    def __post_init__(self):
+        if min(self.E, self.density, self.yield_strength) <= 0:
+            raise ModelError(f"{self.name}: E, density and yield_strength must be positive "
+                             f"(got E={self.E}, density={self.density}, "
+                             f"yield_strength={self.yield_strength})")
+        if not -1.0 < self.nu < 0.5:
+            raise ModelError(f"{self.name}: Poisson's ratio must lie between -1 and 0.5 for a "
+                             f"stable isotropic material, not {self.nu}")
 
     def elasticity(self):
         return self.E, elasticity_matrix(1.0, self.nu)
@@ -108,16 +118,18 @@ class OrthotropicMaterial(ElasticMaterial):
                 continue
             v = tuple(float(x) for x in getattr(self, f))
             if len(v) != 3:
-                raise ValueError(f"{self.name}: {f} needs three values, got {len(v)}")
+                raise ModelError(f"{self.name}: {f} needs three values, got {len(v)}")
             setattr(self, f, v)
         if sorted(self.axes) != list(AXES):
-            raise ValueError(f"{self.name}: axes must be a permutation of 'xyz', not {self.axes!r}")
+            raise ModelError(f"{self.name}: axes must be a permutation of 'xyz', not {self.axes!r}")
         if min(self.E + self.G + self.strength + self.shear_strength
                + (self.compressive_strength or ())) <= 0:
-            raise ValueError(f"{self.name}: moduli and strengths must be positive "
+            raise ModelError(f"{self.name}: moduli and strengths must be positive "
                              "(compressive strengths too: give their magnitude)")
+        if self.density <= 0:
+            raise ModelError(f"{self.name}: density must be positive, not {self.density}")
         if np.linalg.eigvalsh(self._compliance()).min() <= 0:
-            raise ValueError(f"{self.name}: these constants give no stable material (the "
+            raise ModelError(f"{self.name}: these constants give no stable material (the "
                              "compliance matrix is not positive definite); check the Poisson's "
                              "ratios against nu_ij**2 < E_i / E_j")
 
@@ -126,7 +138,7 @@ class OrthotropicMaterial(ElasticMaterial):
         along grid axis ``raster`` and axis 3 (the build direction) along
         ``build``; axis 2 takes the remaining one."""
         if raster == build or {raster, build} - set(AXES):
-            raise ValueError("raster and build must be two different axes of 'xyz'")
+            raise ModelError("raster and build must be two different axes of 'xyz'")
         across = next(a for a in AXES if a not in (raster, build))
         return replace(self, axes=raster + across + build)
 
