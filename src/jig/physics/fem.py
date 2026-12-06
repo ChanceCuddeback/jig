@@ -13,7 +13,8 @@ fixed basis matrices ``K_e = E * sum_q s_eq K_q`` with per-element weights
   where it holds it, with no penalization.
 
 Sensitivities use the adjoint method: one extra linear solve per response,
-reusing the same factorization as the forward solve.  The sparse solver
+reusing the same factorization as the forward solve; the backends pass every
+response's right-hand side to ``solve_rhs`` at once.  The sparse solver
 (PARDISO when installed, otherwise SuperLU) is chosen in ``sparse.py``.
 """
 
@@ -120,6 +121,11 @@ def subcell_stiffness(h: float, elastic, cells: int) -> tuple[np.ndarray, np.nda
     K = np.einsum("qgai,ab,qgbj->qij", B, D, B) * w
     return K, centres, strain_matrix(centres, h)
 
+
+# Most right-hand sides per solver call, in bytes.  Solving many at once costs
+# far less per right-hand side than one at a time (PARDISO on 80k-170k DOFs:
+# 6-7x less at 64), and the cap bounds the memory a large batch takes.
+SOLVE_BATCH_BYTES = 256 * 2 ** 20
 
 # Von Mises as a quadratic form on Voigt stress: vm^2 = s^T V s
 VON_MISES_FORM = _V = np.array([[1, -.5, -.5, 0, 0, 0], [-.5, 1, -.5, 0, 0, 0], [-.5, -.5, 1, 0, 0, 0],
@@ -282,19 +288,25 @@ class LinearElastic:
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
         """K x = rhs with x = 0 at fixed DOFs, using the current factors.
-        ``rhs`` (ndof,), or (C, ndof) for several right-hand sides at once.
-        A single row takes the one-vector path, so one load case gives
-        bitwise the same answer as a plain vector."""
+        ``rhs`` (ndof,), or (n, ndof) for several right-hand sides at once:
+        one solver call per ``SOLVE_BATCH_BYTES`` of them, skipping rows of
+        zeros.  A single row takes the one-vector path, so one load case
+        gives bitwise the same answer as a plain vector."""
         rhs = np.asarray(rhs)
         if rhs.ndim == 1:
             x = np.zeros(self.ndof)
             x[self.free] = self._factor.solve(rhs[self.free])
             return x
         x = np.zeros((rhs.shape[0], self.ndof))
-        if rhs.shape[0] == 1:
-            x[0, self.free] = self._factor.solve(rhs[0, self.free])
-        else:
-            x[:, self.free] = self._factor.solve(rhs[:, self.free].T).T
+        b = rhs[:, self.free]
+        rows = np.flatnonzero(b.any(axis=1))
+        step = max(1, SOLVE_BATCH_BYTES // (8 * self.ndof))
+        for i in range(0, len(rows), step):
+            r = rows[i:i + step]
+            if len(r) == 1:
+                x[r[0], self.free] = self._factor.solve(b[r[0]])
+            else:
+                x[np.ix_(r, self.free)] = self._factor.solve(b[r].T).T
         return x
 
     def adjoint(self, rhs: np.ndarray) -> np.ndarray:

@@ -13,7 +13,8 @@ own.  It is wrapped in ``jax.custom_vjp`` using the self-adjoint rule
 ``solver="direct"`` (default)
     SciPy SuperLU on the host through ``jax.pure_callback``.  Exact, the same
     numbers as the numpy backend, CPU only.  The LU factors are cached so the
-    adjoint solves reuse the forward factorization.
+    adjoint solves reuse the forward factorization, and ``jacrev``'s adjoints
+    of every response reach the host in one batched call.
 ``solver="cg"``
     Matrix-free Jacobi-preconditioned conjugate gradients written in JAX.  No
     host round trip, so it can run on GPU, but it is iterative: check
@@ -184,17 +185,24 @@ class JaxAnalysis(Analysis):
             cache = {"key": None}
 
             def host_solve(scale, rhs):
-                scale = np.asarray(scale)
+                # Under jacrev the backward pass is vmapped over the responses:
+                # rhs arrives as (R, C, ndof) with scale (1, Ne, Q), and every
+                # response's adjoints go to the solver in one call.
+                scale, rhs = np.asarray(scale), np.asarray(rhs)
+                if scale.ndim == 3 and scale.shape[0] > 1:   # vmapped over the model too
+                    return np.stack([host_solve(s[None], r) for s, r in
+                                     zip(scale, np.broadcast_to(rhs, (len(scale),) + rhs.shape[1:]))])
+                scale = scale.reshape(scale.shape[-2:])
                 key = hashlib.sha1(scale.tobytes()).digest()
                 if cache["key"] != key:
                     fem.factorize(scale)
                     cache["key"] = key
-                return fem.solve_rhs(np.asarray(rhs))
+                return fem.solve_rhs(rhs.reshape(-1, ndof)).reshape(rhs.shape)
 
             out = jax.ShapeDtypeStruct(F.shape, jnp.float64)
 
             def linsolve(scale, rhs):
-                return jax.pure_callback(host_solve, out, scale, rhs, vmap_method="sequential")
+                return jax.pure_callback(host_solve, out, scale, rhs, vmap_method="expand_dims")
         else:
             flat = basis.reshape(Q, -1)
             diag_basis = jnp.stack([jnp.diag(b) for b in basis])        # (Q, 24)

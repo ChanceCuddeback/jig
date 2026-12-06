@@ -8,10 +8,10 @@ decides where material goes, then checks the generated shape on a finer grid.
 ## Run
 
 ```bash
-uv run examples/bracket_generative/bracket_generative.py                   # 2.5 mm grid, checked at 1 mm, about 13 min
+uv run examples/bracket_generative/bracket_generative.py                   # 2.5 mm grid, checked at 1 mm, about 6 min
 uv run examples/bracket_generative/bracket_generative.py --quick           # 5 mm grid, checked at 2.5 mm, under a minute
-uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 5 min
-uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 15 min
+uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 4 min
+uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 11 min
 uv run examples/bracket_generative/bracket_generative.py --backend jax-cg  # same part, JAX CG backend
 ```
 
@@ -50,7 +50,7 @@ the arm tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa = yield / 1.5
 tip deflection ≤ 0.6 mm, least mass), but nothing is drawn: four
 `BoltHole`s, a `LoadPad` and a cable-run `KeepOut`. 2.5 mm density grid
 (thinnest member `min_feature` = 6.25 mm), 260 MMA iterations with the shape
-checked at 1 mm, 13 minutes (12.4 of them in `generate`) on `numpy` with PARDISO.
+checked at 1 mm, 6.1 minutes (6.0 of them in `generate`) on `numpy` with PARDISO.
 
 The 1 mm check puts 6 voxels through the thinnest member, the resolution at
 which the validation cases read stress within a few percent (README,
@@ -58,18 +58,18 @@ which the validation cases read stress within a few percent (README,
 
 | | Generated shape, checked at 1 mm | Parametric optimum, checked at 1 mm |
 |---|---|---|
-| Mass | **75 g** | 137 g |
-| Peak surface von Mises | 124 MPa (≤ 133) | 140 MPa (fails) |
-| Tip deflection | 0.284 mm (≤ 0.6) | 0.283 mm |
+| Mass | **75 g** | 120 g |
+| Peak surface von Mises | 124 MPa (≤ 133) | 132 MPa (≤ 133 here; 148-167 MPa on the 2, 1.5, 1.25 and 0.8 mm grids) |
+| Tip deflection | 0.284 mm (≤ 0.6) | 0.353 mm |
 
 The run renders this shape to `out/mass/bracket_generative.png` and writes it
 as `out/mass/bracket_generative.stl`.
 
 It found a truss on its own: a top chord from the upper bolts to the pad, a
 lower chord that turns into a long diagonal passing under the cable run, and
-an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 45%
-lighter than the sized parametric design and, unlike it, meets the stress
-limit on its check grid. The holes in the exported STL are the exact
+an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 38%
+lighter than the sized parametric design, which passes the 1 mm check only
+narrowly and fails on every other grid (its README has the table). The holes in the exported STL are the exact
 cylinders, not voxels.
 
 **Mass and deflection converge; peak stress does not.** The same shape on
@@ -130,9 +130,9 @@ Caveats:
 * **The result is conservative, not optimal.** The correction works on
   ratios, so it lands below the limit (124 of 133 MPa here), and here
   deflection ends well inside its limit (0.284 of 0.6 mm) because stress
-  governs. More `check_rounds` narrow the gap, at about 4 minutes per
-  round here (60 iterations at about 2 s each on the 2.5 mm grid, plus a
-  check of about 1.5 minutes).
+  governs. More `check_rounds` narrow the gap, each at the cost of 60 more
+  iterations and a 1 mm check (the whole run here, 260 iterations and two
+  checks, took 6 minutes).
 * **The design is sensitive to rounding.** A run is bitwise repeatable,
   but hundreds of iterations amplify last-bit differences: on the earlier
   3.3 mm setup, the same code with the solver rounding differently returned
@@ -143,7 +143,7 @@ Caveats:
   model](../../README.md#analysis-model)), not a sign-off: confirm with a body-fitted solver.
 
 `--goal stiffness` (least compliance for at most 100 g; stress monitored,
-not constrained; 200 iterations, 5 minutes) writes to
+not constrained; 200 iterations, 3.5 minutes) writes to
 `out/stiffness/`. Checked at 1 mm it reaches 0.241 mm at 100 g, stiffer
 than the stress-limited part, but peaks at 136 MPa, over the 133 MPa limit:
 a stiffness optimum is not a strength optimum. That peak was not
@@ -168,9 +168,12 @@ The failure index measures stress against the strength in each direction
 (47 MPa along the rasters, 30 MPa across them and across the layers), so
 it sees that a print is weakest across its layers; von Mises would not.
 
-On the 2.5 mm grid (380 iterations, 893 s), the shape checked at 1 mm is
-feasible: 33.2 g, failure index 0.480 (limit 0.667), tip deflection
-0.589 mm (limit 1.0). It is conservative, not optimal. Rounds 1 and 2
+On the 2.5 mm grid (380 iterations, 656 s), the shape checked at 1 mm is
+feasible: 33.2 g, failure index 0.500 (limit 0.667), tip deflection
+0.589 mm (limit 1.0). Round 3 is the most sensitive to rounding: changing
+how the adjoints are solved, which changes only the last bits of the
+gradients, moved its index from 0.493 to 0.500 and left rounds 0 to 2
+unchanged. It is conservative, not optimal. Rounds 1 and 2
 checked at 0.892 and 0.937, over the limit, at 23 to 25 g. The density model
 read the index 37 to 66% low against the shape, so round 3's correction
 over-shot to a heavier, safer part. The `--quick` run (5 mm grid, checked

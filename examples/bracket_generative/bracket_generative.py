@@ -19,10 +19,10 @@ reloads without re-running the optimization:
     jig.verify(part.to_study(shape), {}, voxel=1.0)
 
 Run:  uv run examples/bracket_generative/bracket_generative.py                  (2.5 mm grid, 1 mm check,
-                                                                                 about 13 minutes with PARDISO)
+                                                                                 about 6 minutes with PARDISO)
       uv run examples/bracket_generative/bracket_generative.py --quick          (5 mm grid, under a minute)
-      uv run examples/bracket_generative/bracket_generative.py --goal stiffness (about 5 minutes)
-      uv run examples/bracket_generative/bracket_generative.py --material pla   (printed PLA, 300 N, about 15 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --goal stiffness (about 4 minutes)
+      uv run examples/bracket_generative/bracket_generative.py --material pla   (printed PLA, 300 N, about 11 minutes)
       uv run examples/bracket_generative/bracket_generative.py --backend jax-cg
       uv run examples/bracket_generative/bracket_generative.py --record runs    (watch: uv run jig-view runs)
 """

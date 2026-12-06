@@ -320,3 +320,46 @@ def test_motor_mount_example_builds_and_analyses():
     assert all(ev.responses[f"motor_move[{c}]"] > 0 for c in ("vertical", "fore_aft", "lateral"))
     vertical = build_part(voxel=10.0, cases=("vertical",)).to_study()
     assert vertical.analysis().discretization.cases == ["vertical"]
+
+
+# -- batched adjoint solves --------------------------------------------------------------
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
+def test_every_adjoint_is_solved_in_one_call(backend, monkeypatch):
+    """Two load cases and six responses: one solve for the cases, then one
+    for every response's adjoints together; without gradients, none."""
+    from jig.physics.fem import LinearElastic
+    part = cantilever({"down": DOWN, "side": SIDE}, monitor=two_case_monitor()).to_study()
+    an = part.analysis(backend if backend == "numpy" else jig.JaxBackend())
+    rho = generic_rho(part)
+    an.run_density(rho)   # compiles, for JAX
+    shapes = []
+    solve_rhs = LinearElastic.solve_rhs
+    monkeypatch.setattr(LinearElastic, "solve_rhs",
+                        lambda self, rhs: shapes.append(np.shape(rhs)) or solve_rhs(self, rhs))
+    an.run_density(rho)
+    assert len(shapes) == 2, shapes
+    assert shapes[0] == (2, an.discretization.ndof)
+    if backend == "numpy":
+        shapes.clear()
+        an.run_density(rho, gradients=False)
+        assert len(shapes) == 1, shapes
+
+
+def test_adjoint_term_with_an_explicit_partial():
+    """``explicit - lam . (dK/d scale) u`` with K lam = rhs, as a response
+    gets it back from the batched solve."""
+    part = cantilever({"down": DOWN, "side": SIDE}).to_study()
+    an = part.analysis("numpy")
+    an.run_density(generic_rho(part))
+    fem = an.fem
+    rhs = np.random.default_rng(8).standard_normal((2, fem.ndof))
+    explicit = np.random.default_rng(9).standard_normal((fem.grid.n_elements, 1))
+    out = {"a": (1.0, {"scale": an.adjoint_term(rhs, fem.u, explicit=explicit)}, None),
+           "b": (2.0, {"scale": an.adjoint_term(rhs[1], fem.u[1])}, None)}
+    got = an._solve_adjoints(out, gradients=True)
+    lam = np.stack([fem.solve_rhs(r) for r in rhs])
+    for want, have in [(explicit - fem.contract(lam, fem.u), got["a"][1]["scale"]),
+                       (-fem.contract(lam[1], fem.u[1]), got["b"][1]["scale"])]:
+        np.testing.assert_allclose(have, want, rtol=1e-9, atol=1e-12 * np.abs(want).max())
+    assert an._solve_adjoints(out, gradients=False)["a"][1] == {}

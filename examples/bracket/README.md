@@ -14,7 +14,7 @@ For the same load case with nothing drawn, see the
 ```bash
 uv run examples/bracket/bracket.py --quick                  # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax-cg # same study, JAX CG backend
-uv run examples/bracket/bracket.py                          # 1.5 mm grid, then a check at 1 mm, about 28 min
+uv run examples/bracket/bracket.py                          # 1.5 mm grid, then a check at 1 mm, about 16 min
 ```
 
 The times are for the default backend with the `pardiso` extra installed
@@ -39,7 +39,7 @@ committed; run the example to get them.
 ## Result
 
 AlSi10Mg, 3 kN tip load. Stress limit 133 MPa (yield 200 / 1.5), tip
-deflection ≤ 0.6 mm. Optimized on a 1.5 mm grid (71 evaluations, 24 minutes
+deflection ≤ 0.6 mm. Optimized on a 1.5 mm grid (62 evaluations, 15 minutes
 on `numpy` with PARDISO), then checked at 1 mm.
 
 The grids follow the validation (README, "Analysis model"): 1.5 mm puts 4
@@ -49,45 +49,54 @@ blend.
 
 | | Initial | Optimized (1.5 mm grid) | Check (1 mm grid) |
 |---|---|---|---|
-| Mass | 209 g | 138 g | 137 g |
-| Peak surface von Mises | 220 MPa (fails) | 132 MPa | **140 MPa (fails)** |
-| Tip deflection | 0.633 mm | 0.295 mm | 0.283 mm |
+| Mass | 209 g | 121 g | 120 g |
+| Peak surface von Mises | 220 MPa (fails) | **160 MPa (fails)** | 132 MPa (passes, by luck: see below) |
+| Tip deflection | 0.633 mm | 0.368 mm | 0.353 mm |
 
 The optimizer turned the bracket into a triangular truss: the strut head
-moved to the arm tip and the foot to the bottom of the plate, and the plate
-thinned to 6.1 mm, near its 6 mm bound. Mass and deflection agree between
-grids to 0.6% and 4%.
+moved to the arm tip and the foot to the bottom of the plate, the plate
+thinned to its 6 mm bound and the arm to 12.4 by 9.3 mm. Mass and
+deflection agree between grids to 0.6% and 4%.
 
-**Peak stress fails the check, and it does not converge.** The peak sits in
-the 4 mm blend where the side of the arm meets the plate (x ≈ 7.5-9 mm,
-y ≈ 27 mm, z ≈ 72-74 mm), on every grid. It is 7.5-9 mm from the bolt pads, so
-`ignore_near_bcs` does not touch it. The optimized design reads, on the
-shape:
+**The design fails its own stress limit on the optimization grid.** SLSQP
+constrains a P-norm of the stress, rescaled to the peak at the start of
+each of its three rounds. In the last round the design kept changing (mass
+126 → 121 g) after the scale was set, so the constraint read 133 MPa while
+the peak reached 160 MPa. A fourth round, or a tighter limit, would close
+the gap.
+
+**Peak stress does not converge, and the 1 mm pass is one lucky sample.**
+On the 2 to 1 mm grids the peak sits in the 4 mm blend where the side of the
+arm meets the plate (x ≈ 7.6-9 mm, y ≈ 26.5-27 mm, z ≈ 73 mm); at 0.8 mm it
+moves to the strut's foot on the plate (z ≈ 14 mm). Both are more than
+7 mm from the bolt pads, so `ignore_near_bcs` does not touch them. The
+optimized design reads, on the shape:
 
 | Check grid | 2 mm | 1.5 mm | 1.25 mm | 1 mm | 0.8 mm |
 |---|---|---|---|---|---|
-| Peak von Mises | 125 MPa | 132 MPa | 137 MPa | 140 MPa | 123 MPa |
-| Tip deflection | 0.294 mm | 0.295 mm | 0.290 mm | 0.283 mm | 0.289 mm |
+| Peak von Mises | 148 MPa | 160 MPa | 167 MPa | 132 MPa | 151 MPa |
+| Tip deflection | 0.366 mm | 0.368 mm | 0.361 mm | 0.353 mm | 0.360 mm |
 
-The peak climbs from 2 mm to 1 mm and then falls back at 0.8 mm: it
-scatters rather than converging. The likely cause is where the voxels fall
-across the blend: the peak element's centre lands at a different place in
-the fillet on each grid (x from 7.5 to 9.0 mm, y from 26.9 to 27.5 mm). The
-solver is not the cause: the direct solve is exact to round-off, and on the
-earlier `jax-cg` run a 10-times-larger CG iteration cap gave the same
-numbers to every printed digit. A 4 mm concave blend is under-resolved by
-this model even at 0.8 mm (5 voxels across it), so the 140 MPa check is one
-sample from a band of about 120-150 MPa. Before trusting a stress this close to the limit, enlarge the
-blend (or make it a design parameter) and check on two grids.
+The peak scatters between 132 and 167 MPa rather than converging, and only
+the 1 mm reading is under the 133 MPa limit: by this table the design
+**fails**. The likely cause is where the voxels fall across the blend: the
+peak element's centre lands at a different place in the fillet on each
+grid. The solver is not the cause: the direct solve is exact to round-off.
+A 4 mm concave blend is under-resolved by this model even at 0.8 mm
+(5 voxels across it). Before trusting a stress this close to the limit,
+enlarge the blend (or make it a design parameter) and check on several
+grids.
 
-The same study on `jax-cg` (identical analysis to 1e-10) took a slightly
-different path and stopped at 136 g, reading 151 MPa at 1 mm: SLSQP
-amplifies round-off once several variables sit on bounds, and the
-non-converged blend stress magnifies the difference.
+**The optimum depends on round-off.** SLSQP amplifies last-bit differences
+once several variables sit on bounds, and the unconverged blend stress
+magnifies them. The same study, changed only in how the adjoint solves
+round (one solver call for all responses instead of one each), returned
+142 g reading 119 MPa and 0.275 mm at 1 mm. An earlier version returned
+137 g reading 140 MPa, and the same study on `jax-cg` returned 136 g reading
+151 MPa. Treat the parametric result as one point from that band.
 
-On the earlier 2.5 mm optimization grid this example came out 18 g lighter
-(118 g) but read 179 MPa on a 1.5 mm check, 36% over its own 132 MPa:
-optimizing on the 1.5 mm grid lets the optimizer see most of the blend
-stress, and the gap to the check fell to 6% (14% on the `jax-cg` run). Before v0.2 this example
+On the earlier 2.5 mm optimization grid this example came out at 118 g but
+read 179 MPa on a 1.5 mm check, 36% over its own 132 MPa: optimizing on
+the 1.5 mm grid lets the optimizer see more of the blend stress. Before v0.2 this example
 appeared to pass at 3.3 mm and read 150 MPa at 2 mm; the old element-centre
 stress under-read both.

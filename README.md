@@ -75,12 +75,12 @@ uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
-uv run examples/bracket/bracket.py                               # 1.5 mm grid, then a check at 1 mm, about 28 min (PARDISO)
+uv run examples/bracket/bracket.py                               # 1.5 mm grid, then a check at 1 mm, about 16 min (PARDISO)
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
-uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 13 min (PARDISO)
-uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 40 min (PARDISO)
+uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
+uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 272 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 279 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -145,15 +145,17 @@ bracket. One analysis, in seconds: `numpy` with PARDISO against `jax-cg`
 
 | Grid | Elements | Gradients (`optimize`) numpy / jax-cg | No gradients (`verify`) numpy / jax-cg | Density (`generate`) numpy / jax-cg |
 |---|---|---|---|---|
-| 4 mm | 3,000 | 0.75 / 3.1 | 0.62 / 1.5 | 0.14 / 3.2 |
-| 2.5 mm | 12,288 | 3.1 / 19.6 | 2.1 / 11.8 | 0.77 / 21.7 |
-| 2 mm | 24,000 | 15.5 / 50.7 | 11.2 / 32.7 | 3.8 / 51.8 |
-| 1.5 mm | 60,480 | 27.6 / 148 | 21.6 / 75 | 8.0 / 138 |
-| 1.25 mm | 98,304 | 36.3 / 255 | 28.2 / 93 | 23.1 / 251 |
-| 1 mm | 192,000 | 112 / 777 | 76 / 373 | 59 / 588 |
+| 4 mm | 3,000 | 0.49 / 3.1 | 0.16 / 1.5 | 0.045 / 3.2 |
+| 2.5 mm | 12,288 | 2.1 / 19.6 | 0.88 / 11.8 | 0.38 / 21.7 |
+| 2 mm | 24,000 | 4.1 / 50.7 | 2.0 / 32.7 | 1.2 / 51.8 |
+| 1.5 mm | 60,480 | 14.7 / 148 | 8.1 / 75 | 6.3 / 138 |
+| 1.25 mm | 98,304 | 28.6 / 255 | 19.0 / 93 | 15.2 / 251 |
+| 1 mm | 192,000 | 78 / 777 | 72 / 373 | 70 / 588 |
 
-The two agree to 1e-10 (largest relative difference of any response or
-peak, every grid). Other jobs shared the machine during this run and slowed
+The `numpy` columns were re-measured after its adjoints were batched into
+one solver call and dropped from runs without gradients; the `jax-cg`
+columns are from the earlier run. The two agree to 1e-10 (largest relative
+difference of any response or peak, every grid). Other jobs shared the machine during this run and slowed
 `jax-cg` more than PARDISO: on an idle machine `jax-cg` took 8.2, 55 and
 245 s with gradients at 2.5, 1.5 and 1 mm, still 2-3 times PARDISO's
 loaded times. PARDISO fits the 1 mm grid in memory; SciPy's SuperLU with
@@ -185,7 +187,9 @@ def _(an, r):                      # an.model: vol (Ne,), scale (Ne, Q), ws (Ne,
 
 The numpy version returns its gradient with respect to the material fields
 it depends on (`vol`, `scale`, `ws`; see "Analysis model" below), and the
-backend chains them to design parameters or densities.
+backend chains them to design parameters or densities. A response that
+depends on the displacement returns `an.adjoint_term(dR_du, u)` for
+`scale`, and the backend solves every response's adjoint in one call.
 
 ### Meshing methods
 
@@ -688,17 +692,19 @@ deflection ≤ 0.6 mm, least mass.
 
 | | [Generative](examples/bracket_generative/), checked at 1 mm | [Parametric](examples/bracket/), checked at 1 mm |
 |---|---|---|
-| Mass | **75 g** | 137 g |
-| Peak surface von Mises | 124 MPa (≤ 133) | 140 MPa (fails) |
-| Tip deflection | 0.284 mm (≤ 0.6) | 0.283 mm |
+| Mass | **75 g** | 120 g |
+| Peak surface von Mises | 124 MPa (≤ 133) | 132 MPa (≤ 133 here; 148-167 MPa on the 2, 1.5, 1.25 and 0.8 mm grids) |
+| Tip deflection | 0.284 mm (≤ 0.6) | 0.353 mm |
 
 Neither peak stress is converged. The generated shape's peak sits on a sharp
 edge at its bolt bosses and climbs as the grid refines, 102 MPa at 2 mm to
 134 MPa at 0.8 mm. Each example's README has the grid study.
 
-The parametric design fails its check at its 4 mm blend, a concave fillet
-whose peak this model does not converge on: the optimized design reads
-123-140 MPa on check grids from 2 mm to 0.8 mm (its README has the table). The generative example's
+The parametric design's peak is at its 4 mm blend, a concave fillet this
+model does not converge on: the optimized design reads 132-167 MPa on check
+grids from 2 mm to 0.8 mm, under the limit only at 1 mm, so it fails (its
+README has the table). Its optimum also moves with round-off: 120 to 142 g
+across versions that differ only in the last bits. The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 

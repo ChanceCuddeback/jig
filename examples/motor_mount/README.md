@@ -38,18 +38,20 @@ mount is analysed (no `symmetry`).
 ## Run
 
 ```bash
-uv run examples/motor_mount/motor_mount.py                   # 3.3 mm grid, checked at 2 mm, about 40 min
-uv run examples/motor_mount/motor_mount.py --cases vertical  # designed for gravity alone, about 15 min
-uv run examples/motor_mount/motor_mount.py --quick           # 5 mm grid, checked at 2.5 mm, about 12 min
+uv run examples/motor_mount/motor_mount.py                   # 3.3 mm grid, checked at 2 mm, about 21 min
+uv run examples/motor_mount/motor_mount.py --cases vertical  # designed for gravity alone, about 11 min
+uv run examples/motor_mount/motor_mount.py --quick           # 5 mm grid, checked at 2.5 mm, about 8 min
 ```
 
-The times are for `numpy` with PARDISO on a machine that was about 60% busy
-with other programs; an idle one is faster. Four load cases cost little in
-the solve itself (one factorization serves them all), but every stress and
+The times are for `numpy` with PARDISO. Four load cases cost little in the
+solve itself (one factorization serves them all), but every stress and
 movement response needs an adjoint per case it reads, and `generate` makes
-nine stress responses (eight regional ones and the global one). That is why
-`--quick` is slow for its grid. A density analysis with gradients on this
-mount at 5 mm takes 1.2 s, 0.55 s of it in 13 separate solve calls.
+nine stress responses (eight regional ones and the global one): 39 adjoint
+right-hand sides per iteration. They go to the solver in one call, which
+costs a fraction of 39 separate solves. A density analysis with gradients
+on this mount takes 0.55 s at 5 mm and 4.0 s at 3.3 mm (0.85 s and 5.3 s
+with one solver call per response); at 3.3 mm most of it is now the
+factorization.
 
 Outputs go to `out/<cases>/` next to the script (`--out` to change it). They
 are not committed.
@@ -78,7 +80,7 @@ Both designs on a 3.3 mm density grid (thinnest member `min_feature` =
 | Motor movement, `vertical` | 0.096 mm (≤ 0.1) | 0.096 mm |
 | Motor movement, `fore_aft` | 0.027 mm | 0.038 mm |
 | Motor movement, `lateral` | 0.096 mm (≤ 0.1) | 0.268 mm (**fails**, 2.7×) |
-| Run time | 37 min (35 in `generate`), 260 iterations, one correction round | 14 min (11 in `generate`), 200 iterations |
+| Run time | 21 min (20 in `generate`), 260 iterations, one correction round | 11 min (10 in `generate`), 200 iterations |
 
 The mount designed for gravity alone is two flat A-frames, one at each side,
 from the bolt bosses up to the flange plate, with nothing between them. They
@@ -118,7 +120,7 @@ The same two shapes on other check grids:
   [generative bracket](../bracket_generative/)'s bolt bosses do the same).
   Treat the stress there as unresolved, and round that junction before
   relying on it. Checking at 1.5 mm inside `generate` would make the
-  correction rounds see it, at about 8 minutes per check on this machine.
+  correction rounds see it, at about 6 minutes per check on this machine.
 * The single-case design fails for a reason no grid changes: its lateral
   movement is 2.6 to 2.8 times the limit on every grid.
 

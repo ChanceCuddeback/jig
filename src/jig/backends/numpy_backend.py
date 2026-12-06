@@ -5,8 +5,11 @@ Gradients come from two hand-written pieces chained together:
 * geometry -> material fields: forward-mode dual numbers (``ad.py``) give
   the derivatives of the finite-cell fields with respect to the design
   parameters, cost O(params x sub-cell points);
-* material fields -> response: one adjoint solve per response, reusing the
-  forward LU factorization (SuperLU).
+* material fields -> response: an adjoint per response and load case,
+  reusing the forward factorization.  A response asks for its adjoint with
+  ``an.adjoint_term``; once every response has run, all their right-hand
+  sides go to the solver in one call, which costs much less per right-hand
+  side than one call each.  Without gradients no adjoint is solved.
 
 A model run produces three per-element fields, and every response is
 differentiated with respect to them (see ``Model``):
@@ -17,7 +20,8 @@ differentiated with respect to them (see ``Model``):
 
 Each response type has a small implementation function registered with
 ``@NumpyBackend.implements(ResponseType)``.  It returns
-``(value, {field: d value / d field}, peak or None)``.
+``(value, {field: d value / d field}, peak or None)``.  A partial that
+needs the adjoint is ``an.adjoint_term(dR_du, u)`` in place of an array.
 """
 
 from __future__ import annotations
@@ -49,6 +53,17 @@ class Model:
     ws: np.ndarray         # (Ne, S)
     DB: np.ndarray         # (S, 6, 24) stress at each sample point
     kind: str              # "shape" or "density"
+
+
+class AdjointTerm:
+    """A response's stiffness partial ``explicit - lam . (dK/d scale) u`` with
+    K lam = rhs (theory (7.4)), its adjoint to be solved together with every
+    other response's.  ``rhs`` and ``u`` are (c, ndof), one row per load case."""
+
+    __slots__ = ("rhs", "u", "explicit")
+
+    def __init__(self, rhs, u, explicit=None):
+        self.rhs, self.u, self.explicit = np.atleast_2d(rhs), np.atleast_2d(u), explicit
 
 
 @register_analysis
@@ -94,6 +109,31 @@ class NumpyAnalysis(Analysis):
     def sym_factor(self):
         return self.discretization.sym_factor
 
+    def adjoint_term(self, rhs: np.ndarray, u: np.ndarray, explicit=None) -> AdjointTerm:
+        """A response's ``"scale"`` partial ``explicit - lam . (dK/d scale) u``
+        with K lam = rhs = dR/du (theory (7.4)).  ``rhs`` and ``u``: (ndof,),
+        or (c, ndof) with one row per load case, the contractions summed
+        (7.4a).  The adjoint is solved later, with every other response's."""
+        return AdjointTerm(rhs, u, explicit)
+
+    def _solve_adjoints(self, out: dict, gradients: bool) -> dict:
+        """Replace every ``AdjointTerm`` in the responses' partials: all their
+        right-hand sides in one ``solve_rhs``, or none without gradients."""
+        fem = self.fem
+        terms = [x for _, g, _ in out.values() for x in g.values() if isinstance(x, AdjointTerm)]
+        done = {}
+        if gradients and terms:
+            lam = fem.solve_rhs(np.concatenate([t.rhs for t in terms]))
+            start = 0
+            for t in terms:
+                n = t.rhs.shape[0]
+                dK = fem.contract(lam[start:start + n], t.u)
+                done[id(t)] = -dK if t.explicit is None else t.explicit - dK
+                start += n
+        return {lab: (v, {k: done[id(x)] if isinstance(x, AdjointTerm) else x
+                          for k, x in g.items() if gradients or not isinstance(x, AdjointTerm)}, p)
+                for lab, (v, g, p) in out.items()}
+
     # -- material models ----------------------------------------------------------
     def shape_model(self, values: dict, design: list[str]):
         """Finite-cell fields of the geometry at ``values`` and their
@@ -122,9 +162,10 @@ class NumpyAnalysis(Analysis):
         return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density")
 
     # -- solve and respond ----------------------------------------------------------
-    def _physics(self, model: Model, values: dict):
+    def _physics(self, model: Model, values: dict, gradients: bool = True):
         """Solve every load case, then every response's value, field
-        gradients and peak.  ``fem.u`` is (C, ndof), one row per case."""
+        gradients (if ``gradients``) and peak.  ``fem.u`` is (C, ndof), one
+        row per case."""
         self.model = model
         self.rho = model.vol
         self.fem = fem = self._fems[model.kind]
@@ -140,6 +181,7 @@ class NumpyAnalysis(Analysis):
         out = {}
         for r in self.study.responses():
             out[r.label] = self.backend._impls[type(r)](self, r)
+        out = self._solve_adjoints(out, gradients)
         if model.kind == "shape":
             vm_cases = self.discretization.surface_von_mises(self.study.geometry, values, fem.u,
                                                                 model.vol)   # (C, Ne)
@@ -176,7 +218,7 @@ class NumpyAnalysis(Analysis):
         vals = self._values(values)
         design = [p.name for p in self.study.design_params()] if gradients else []
         model, dmodel = self.shape_model(vals, design)
-        out, vm_field = self._physics(model, vals)
+        out, vm_field = self._physics(model, vals, bool(design))
 
         def chain(g):
             if dmodel is None:
@@ -190,7 +232,7 @@ class NumpyAnalysis(Analysis):
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
         d = self.discretization
-        out, vm_field = self._physics(self.density_model(rho), {})
+        out, vm_field = self._physics(self.density_model(rho), {}, gradients)
         dscale = (1.0 - d.emin) * d.penal * rho ** (d.penal - 1.0)
 
         def chain(g):
@@ -238,8 +280,7 @@ def _displacement(an, r):
     fem, d = an.fem, an.discretization
     u = fem.u[d.response_cases(r)[0]]
     l = d.mean_displacement_vector(r.region, r.direction, r.point)
-    lam = fem.adjoint(l)
-    return l @ u, {"scale": -fem.contract(lam, u)}, None
+    return l @ u, {"scale": an.adjoint_term(l, u)}, None
 
 
 @NumpyBackend.implements(MaxVonMises)
@@ -270,5 +311,4 @@ def _max_stress(an, r):
                                  np.einsum("es,esa,sai->ei", coef[c], dvm[c], m.DB,
                                            optimize=True).ravel(), minlength=fem.ndof)
                      for c in range(len(k))])                      # (c, ndof)
-    lam = fem.adjoint(dSdu)
-    return S, {"ws": dws, "scale": -fem.contract(lam, fem.u[k])}, smax
+    return S, {"ws": dws, "scale": an.adjoint_term(dSdu, fem.u[k])}, smax

@@ -119,20 +119,25 @@ print(hashlib.sha256(f.solve(d["b"]).tobytes()).hexdigest())
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
-def test_solution_is_bitwise_independent_of_thread_count(solver, tmp_path):
+@pytest.mark.parametrize("columns", [1, 6])
+def test_solution_is_bitwise_independent_of_thread_count(solver, columns, tmp_path):
     """Optimization amplifies last-bit differences into different designs, so
-    a run must not depend on how many threads the solver got.  (PARDISO's
-    defaults fail this: 1 and 8 threads differ in the last bits.)"""
+    a run must not depend on how many threads the solver got, for one
+    right-hand side or a batch (the adjoints).  (PARDISO's defaults fail
+    this: 1 and 8 threads differ in the last bits.)"""
     m, rho = _beam(L=60.0)
     s, _ = m.stiffness_scale(rho)
+    b = m.F[m.free]
+    if columns > 1:
+        b = np.random.default_rng(5).standard_normal((len(b), columns))
     np.savez(tmp_path / "K.npz", edof=m.edof, free=m.free, ndof=m.ndof,
-             nodes=[n + 1 for n in m.grid.shape], b=m.F[m.free],
+             nodes=[n + 1 for n in m.grid.shape], b=b,
              sK=(m.E * (s.reshape(-1, 1) @ m.basis.reshape(1, -1))).ravel())
 
     # Here on the default thread count (all cores), there on one thread.
     f = sparse.make_factor(solver, m.edof, m.free, m.ndof, tuple(n + 1 for n in m.grid.shape))
     f.factor(np.load(tmp_path / "K.npz")["sK"])
-    here = hashlib.sha256(f.solve(m.F[m.free]).tobytes()).hexdigest()
+    here = hashlib.sha256(f.solve(b).tobytes()).hexdigest()
     env = {**os.environ, **{k: "1" for k in
            ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}}
     there = subprocess.run([sys.executable, "-c", _SOLVE_IN_A_FRESH_PROCESS, sparse.__file__,
@@ -153,3 +158,29 @@ def test_solver_choice(monkeypatch):
     with pytest.raises(ImportError, match="--extra pardiso"):
         sparse.resolve_solver("pardiso")
     assert sparse.resolve_solver("auto") == "superlu"
+
+
+def _solve_one(m, row):
+    x = np.zeros(m.ndof)
+    x[m.free] = m._factor.solve(row[m.free])
+    return x
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_batched_right_hand_sides_match_one_at_a_time(solver, monkeypatch):
+    """Several right-hand sides in batches (two per solver call here), rows
+    of zeros skipped: the same as solving each alone."""
+    from jig.physics import fem as fem_module
+    m, rho = _beam(solver=solver)
+    m.solve(rho)
+    rhs = np.random.default_rng(4).standard_normal((7, m.ndof))
+    rhs[3] = 0.0
+    monkeypatch.setattr(fem_module, "SOLVE_BATCH_BYTES", 2 * 8 * m.ndof)
+    calls = []
+    solve = m._factor.solve
+    monkeypatch.setattr(m._factor, "solve", lambda b: calls.append(b.shape) or solve(b))
+    x = m.solve_rhs(rhs)
+    assert len(calls) == 3, calls   # six non-zero rows, two per call
+    for row, xr in zip(rhs, x):
+        np.testing.assert_allclose(xr, _solve_one(m, row), rtol=1e-9, atol=1e-12 * np.abs(x).max())
+    assert not x[3].any()

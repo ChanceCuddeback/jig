@@ -29,9 +29,13 @@ analysis after the solve and returns `(value, {field: dR/dfield}, peak or None)`
   docstring and `docs/theory.md` §5.3. Return partials only for the fields
   the response depends on; the backend chains them to the design (shape
   parameters or densities).
-* Dependence on `u`: solve `lam = an.fem.adjoint(dR_du)` and return
-  `{"scale": dR_dscale_explicit - an.fem.contract(lam, an.fem.u)}`
-  (theory §7.4). One adjoint solve, reusing the factorization.
+* Dependence on `u`: return
+  `{"scale": an.adjoint_term(dR_du, u, explicit=dR_dscale_explicit)}`
+  (theory §7.4), with `dR_du` and `u` one row per load case the response
+  reads. Do not solve the adjoint yourself: the backend solves every
+  response's adjoints in one call after all have run (many right-hand
+  sides at once cost several times less each), and none when no gradients
+  are asked for.
 * Extensive quantities (mass, volume, compliance) multiply by
   `an.sym_factor`; regional means must count the mirror image (see
   `Discretization.mean_displacement_vector`).

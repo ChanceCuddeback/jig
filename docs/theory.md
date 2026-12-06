@@ -440,7 +440,8 @@ numerical reproducibility, `iparm(34)`). Gradient-based optimization is not
 stable to round-off: over hundreds of iterations, last-bit differences in
 $\mathbf u$ grow into a different design, so a solver whose rounding depends
 on thread scheduling would make runs unrepeatable. Every
-adjoint solve reuses the factors. The JAX backend offers the same direct path (host
+adjoint solve reuses the factors, all of them in one call (§7.4), and a
+block of right-hand sides is as deterministic as one. The JAX backend offers the same direct path (host
 callback), or Jacobi-preconditioned CG.
 
 ### 3.7 Load cases
@@ -745,8 +746,12 @@ $$
 $$
 
 The cost is one back-substitution per response with the existing factors.
-Responses are registered per backend (`@NumpyBackend.implements`); a new
-response needs only $R$ and its partials.
+Both backends solve every response's adjoint system in one solver call, as
+one block of right-hand sides $[\partial R_1/\partial\mathbf u, \dots]$: with
+PARDISO, a block of 64 costs 6 to 7 times less per right-hand side than 64
+separate calls (80k to 170k DOFs), and the result is the same to round-off.
+Without gradients no adjoint is solved. Responses are registered per backend
+(`@NumpyBackend.implements`); a new response needs only $R$ and its partials.
 
 A response of several load cases, $R(\{\mathbf u^{(\ell)}\}_{\ell\in\mathcal L_R}, \mathbf s, \boldsymbol\omega)$,
 has one adjoint per case, all with the same factors, and the contractions add:
@@ -1706,6 +1711,7 @@ Other tests cover:
 | $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
 | (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |
 | $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
+| (7.4), every response's $\boldsymbol\lambda$ in one solve | `NumpyAnalysis.adjoint_term`, `_solve_adjoints`; JAX `host_solve` (batched callback); `SOLVE_BATCH_BYTES` | `backends/numpy_backend.py`, `backends/jax_backend.py`, `physics/fem.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
