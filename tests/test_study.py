@@ -63,6 +63,23 @@ def test_optimizer_reduces_mass_and_meets_constraints(backend):
     assert res.feasible(tol=0.03)
 
 
+def test_a_violating_check_tightens_the_target_by_its_ratio():
+    """``optimize(check_voxel=...)``: a constraint the finer grid reads over
+    its limit is re-aimed at model x limit / check for the next pass, and the
+    report judges the design on the check grid."""
+    study = build_study(voxel=8.0)
+    study.constraints[0].limit = 60.0     # tight, so the 4 mm check reads it over
+    res = jig.optimize(study, rounds=1, maxiter=8, check_voxel=4.0, check_rounds=1, verbose=False)
+    first = res.checks[0]
+    lab = study.constraints[0].response.label
+    assert first["check"][lab] > 60.0 * 1.02, "test needs a violated first check"
+    assert len(res.checks) == 2
+    assert res.checks[1]["targets"][0] == pytest.approx(first["model"][lab] * 60.0 / first["check"][lab])
+    assert res.checked == res.checks[res.chosen_round]["check"]
+    assert "check grid" in res.report()
+    assert res.feasible() == res.checks[res.chosen_round]["feasible"]
+
+
 def test_realized_mesh_is_closed_and_matches_voxel_volume(study):
     vals = study.initial_values()
     mesh = jig.realize(study.geometry, vals, study.domain, resolution=1.0)
@@ -73,7 +90,8 @@ def test_realized_mesh_is_closed_and_matches_voxel_volume(study):
     assert np.all(counts == 2)
     fine = jig.verify(study, vals, voxel=2.0).responses["mass"]
     mass_mesh = mesh.volume() * study.material.density * 1e-9
-    assert mass_mesh == pytest.approx(fine, rel=0.03)
+    # The analysis reads the example's 8 mm blend light (theory §13.2 item 11).
+    assert mass_mesh == pytest.approx(fine, rel=0.04)
 
 
 def test_plots_render(study, tmp_path):

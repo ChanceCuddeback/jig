@@ -40,7 +40,7 @@ a generated design.
 ```python
 t_arm   = jig.Param("arm_thickness", 12.0, bounds=(6, 20))
 r_strut = jig.Param("strut_radius",   7.0, bounds=(4, 14))
-bracket = G.union(plate, arm, G.Capsule(a=foot, b=head, radius=r_strut), blend=4.0)
+bracket = G.union(plate, arm, G.Capsule(a=foot, b=head, radius=r_strut), blend=8.0)
 
 study = jig.Study(
     geometry=bracket, material=jig.materials.ALSI10MG_AM,
@@ -50,7 +50,8 @@ study = jig.Study(
     objective=jig.Minimize(jig.Mass()),
     constraints=[jig.MaxVonMises() <= 133, tip_deflection <= 0.6],
 )
-result = jig.optimize(study)                      # backend "auto": numpy + PARDISO if installed, else jax-cg
+result = jig.optimize(study, check_voxel=1.0)     # backend "auto": numpy + PARDISO if installed, else jax-cg
+print(result.report())                            # limits as checked at 1 mm, tightened if it read over
 jig.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
 ```
 
@@ -78,12 +79,12 @@ uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
-uv run examples/bracket/bracket.py                               # 1.5 mm grid, then a check at 1 mm, about 16 min (PARDISO)
+uv run examples/bracket/bracket.py                               # 1.5 mm grid, checked and corrected at 1 mm, about 8 min (PARDISO)
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, under a minute
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 279 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 284 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -497,7 +498,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). |
-| Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. `verify()` re-analyses a design on another grid. |
+| Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
@@ -699,19 +700,19 @@ deflection ≤ 0.6 mm, least mass.
 
 | | [Generative](examples/bracket_generative/), checked at 1 mm | [Parametric](examples/bracket/), checked at 1 mm |
 |---|---|---|
-| Mass | **75 g** | 120 g |
-| Peak surface von Mises | 124 MPa (≤ 133) | 132 MPa (≤ 133 here; 148-167 MPa on the 2, 1.5, 1.25 and 0.8 mm grids) |
-| Tip deflection | 0.284 mm (≤ 0.6) | 0.353 mm |
+| Mass | **75 g** | 114 g |
+| Peak surface von Mises | 124 MPa (≤ 133) | 131 MPa (≤ 133) |
+| Tip deflection | 0.284 mm (≤ 0.6) | 0.392 mm (≤ 0.6) |
 
 Neither peak stress is converged. The generated shape's peak sits on a sharp
 edge at its bolt bosses and climbs as the grid refines, 102 MPa at 2 mm to
 134 MPa at 0.8 mm. Each example's README has the grid study.
 
-The parametric design's peak is at its 4 mm blend, a concave fillet this
-model does not converge on: the optimized design reads 132-167 MPa on check
-grids from 2 mm to 0.8 mm, under the limit only at 1 mm, so it fails (its
-README has the table). Its optimum also moves with round-off: 120 to 142 g
-across versions that differ only in the last bits. The generative example's
+The parametric design's peak, on the underside of its strut, reads
+121-140 MPa on check grids from 2 mm to 0.8 mm: it passes at 1 mm and is
+4.6% over at 0.8 mm (its README has the table). Both examples check on a
+finer grid and correct their limits from it, so the parametric one lands
+within 1 g on backends whose round-off differs. The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 
@@ -739,6 +740,12 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
   about 1-2% light in volume and slightly soft. Leave a voxel of clearance
   where that matters. A face meant to sit on the boundary (a wall) is barely
   affected.
+* **Blends read light.** A smooth union's SDF is not a distance inside the
+  blend (its gradient is about 0.71 on a fillet), and the fill assumes it is.
+  On an L of two boxes at 1 mm the analysed volume falls below the mesh's by
+  1%, 3%, 4% and 5% for blends of 0, 4, 8 and 12 mm; the parametric
+  bracket's 8 mm blend reads it 2.2% light. Mass, and a stiffness that
+  depends on the blend, are that much low.
 * **Regions select grid nodes, not material.** A support or load region
   that reaches past the part (the grid can overshoot the part's edge by up
   to a voxel) also grabs void nodes, and load put on those does not reach

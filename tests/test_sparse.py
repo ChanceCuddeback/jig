@@ -160,6 +160,22 @@ def test_solver_choice(monkeypatch):
     assert sparse.resolve_solver("auto") == "superlu"
 
 
+@pytest.mark.skipif(not sparse.pardiso_available(), reason="pypardiso / MKL not installed")
+@pytest.mark.parametrize("code, cause", [(-2, "not enough memory"), (-4, "not positive definite")])
+def test_pardiso_errors_name_their_cause(code, cause, monkeypatch):
+    """Running out of memory is not reported as a singular matrix."""
+    import jig
+    m, rho = _beam(solver="pardiso")
+    m.solve(rho)
+    f = m._factor
+
+    def fail(A, b):
+        raise f._error(code)
+    monkeypatch.setattr(f._s, "_call_pardiso", fail)
+    with pytest.raises(jig.SolverError, match=cause):
+        f._call(22, np.zeros(f.pattern.n))
+
+
 def _solve_one(m, row):
     x = np.zeros(m.ndof)
     x[m.free] = m._factor.solve(row[m.free])

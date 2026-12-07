@@ -58,18 +58,17 @@ which the validation cases read stress within a few percent (README,
 
 | | Generated shape, checked at 1 mm | Parametric optimum, checked at 1 mm |
 |---|---|---|
-| Mass | **75 g** | 120 g |
-| Peak surface von Mises | 124 MPa (≤ 133) | 132 MPa (≤ 133 here; 148-167 MPa on the 2, 1.5, 1.25 and 0.8 mm grids) |
-| Tip deflection | 0.284 mm (≤ 0.6) | 0.353 mm |
+| Mass | **75 g** | 114 g |
+| Peak surface von Mises | 124 MPa (≤ 133) | 131 MPa (≤ 133) |
+| Tip deflection | 0.284 mm (≤ 0.6) | 0.392 mm (≤ 0.6) |
 
 The run renders this shape to `out/mass/bracket_generative.png` and writes it
 as `out/mass/bracket_generative.stl`.
 
 It found a truss on its own: a top chord from the upper bolts to the pad, a
 lower chord that turns into a long diagonal passing under the cable run, and
-an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 38%
-lighter than the sized parametric design, which passes the 1 mm check only
-narrowly and fails on every other grid (its README has the table). The holes in the exported STL are the exact
+an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 34%
+lighter than the sized parametric design, and both pass their 1 mm checks. The holes in the exported STL are the exact
 cylinders, not voxels.
 
 **Mass and deflection converge; peak stress does not.** The same shape on

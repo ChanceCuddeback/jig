@@ -36,7 +36,7 @@ from . import geometry as G
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
-from .optimize import verify
+from .optimize import retarget, verify
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
@@ -546,23 +546,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, rho, final, shape, level, converged, message)
 
-            # Re-aim the density model's targets using the model/shape ratio
-            # measured at the current design: the target becomes the model
-            # value that should put the shape on the limit.  Violated
-            # constraints move fully; near-binding ones with >10% slack on the
-            # shape move by the square root (damped: the ratio drifts as the
-            # design changes, so full loosening steps overshoot).
-            moved = []
-            for i, c in enumerate(part.constraints):
-                lab = c.response.label
-                ratio = c.limit / shape_vals[lab]
-                near = (model[lab] >= 0.8 * targets[i]) if c.sense == "<="                     else (model[lab] <= 1.25 * targets[i])
-                if viol[i] > check_tol:
-                    targets[i] = model[lab] * ratio
-                    moved.append(i)
-                elif viol[i] < -0.10 and near:
-                    targets[i] = model[lab] * np.sqrt(ratio)
-                    moved.append(i)
+            # Re-aim the density model's targets from the model/shape ratio.
+            moved = retarget(part.constraints, model, shape_vals, targets, check_tol)
             if not moved or rnd == check_rounds:
                 break
             state["round"] = rnd + 1

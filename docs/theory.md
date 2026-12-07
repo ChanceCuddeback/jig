@@ -1222,6 +1222,19 @@ run in `rounds`: $c$ is recalibrated with $\gamma = 1$ between rounds, so
 that within a round the constraint function is fixed and smooth, as SLSQP's
 line search assumes.
 
+With `check_voxel` $= h_c$, the optimum is analysed again with model A at
+$h_c$, and the targets are re-aimed by (12.2), with $g_i^B$ read as the
+optimization grid's value $g_i^{A,h}$ and $g_i^A$ as the check's
+$g_i^{A,h_c}$. Here $\mu_i$ (12.1) measures the discretization error of the
+optimization grid, a few percent for a resolved stress peak, rather than a
+change of model. Each re-aimed target starts another `rounds` SLSQP rounds
+from the current design; the returned design is the best one that passed a
+check, as in §12.2. An optimum sits on its active limits, so an error of a
+few percent in $g_i^{A,h}$ decides whether it passes: in the parametric
+bracket example, two backends whose round-off differs returned optima
+reading 131 and 139 MPa on the 1 mm check against a 133 MPa limit, before
+this correction.
+
 ### 10.3 Optimality criteria (generation, `optimizer="oc"`)
 
 This is the classic fixed-point update for least compliance under one
@@ -1486,7 +1499,8 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    $\beta$.
 
 The returned design is the best feasible round by objective. If no round was
-feasible, it is the last one.
+feasible, it is the last one. `optimize` applies the same update to its
+parametric designs (§10.2); both call `retarget`.
 
 ### 12.3 Interpretation and assumptions
 
@@ -1648,6 +1662,14 @@ Other tests cover:
    edges at every $h_m$ from 1 to 0.25 mm, and the count does not fall as
    the grid is refined (box: 4, 9, 15). At 2 mm the 1.5 mm wall has 89, and
    every method loses 37 to 65% of its volume.
+11. **Blends read light.** Inside a blended Boolean (4.1), $\phi$ is not a
+   distance: on the bisector of a 90° fillet $|\nabla\phi| \approx 0.71$.
+   The fill (§5) assumes $|\nabla\phi| = 1$ near the surface, and the
+   analysed volume falls below the mesh's as $k$ grows: on an L of two
+   boxes at $h = 1$ mm, by 0.95%, 3.1%, 4.0% and 4.9% for $k$ = 0, 4, 8 and
+   12 mm (the 0.95% is the boundary faces of item 2). The parametric
+   bracket's $k = 8$ mm reads 2.2% light at 1 mm. Renormalizing $\phi$ by
+   $|\nabla\phi|$ in the fill should remove it; that is not yet tried.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -1721,8 +1743,8 @@ Other tests cover:
 | $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
-| $\hat g_i$ | `targets` | `generate` |
-| $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks` |
+| $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |
+| $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
 | $\tau,\ \phi_{\text{gen}}$ | `level`, `_shape_at_level` | `density_to_shape` |
 | $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |

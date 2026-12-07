@@ -204,19 +204,20 @@ class RunView:
 
     # -- drawing -----------------------------------------------------------------
     def _build(self):
-        generate = self.kind == "generate"
+        # A check panel for generate, and for optimize runs with a check grid.
+        checked = self.kind == "generate" or bool(self.start.get("settings", {}).get("check_voxel"))
         pv = _pyvista()
-        p = pv.Plotter(shape=(1, 3) if generate else (1, 2), off_screen=self.off_screen,
+        p = pv.Plotter(shape=(1, 3) if checked else (1, 2), off_screen=self.off_screen,
                        window_size=self.window_size, border=False)
         p.set_background("white")
-        self.views = {"model": (0, 0), "check": (0, 1), "chart": (0, 2)} if generate else \
+        self.views = {"model": (0, 0), "check": (0, 1), "chart": (0, 2)} if checked else \
             {"model": (0, 0), "chart": (0, 1)}
         outline = domain_outline(self.grids["analysis"])
         for name in ("model", "check"):
             if name in self.views:
                 p.subplot(*self.views[name])
                 p.add_mesh(outline, color="#9aa5b1", name="outline")
-        if generate:
+        if checked:
             p.link_views([0, 1])
         p.subplot(*self.views["chart"])
         chart = pv.Chart2D(x_label="evaluation", y_label="value / limit")
@@ -278,7 +279,7 @@ class RunView:
             head = f"Design ({g['h']:.3g} mm)  evaluation {d['index'] + 1}  round {d['round'] + 1}"
             values = d["responses"]
         rows = [head] + self._response_lines(values, limits=self.kind != "generate")
-        if self.kind == "generate" and self.targets and ev.type != "run.finished":
+        if self.targets and ev.type != "run.finished":
             rows.append("targets: " + ", ".join(f"{k} {_fmt(v)}" for k, v in self.targets.items()))
         return "\n".join(rows)
 
@@ -288,7 +289,8 @@ class RunView:
         chosen = (self.finished.data.get("result") or {}).get("chosen_round") \
             if self.finished is not None else None
         returned = ", the returned design" if chosen == d["round"] else ""
-        return "\n".join([f"Shape check {d['round']}{returned} ({d['voxel']:g} mm): {verdict}"]
+        what = "Shape check" if self.kind == "generate" else "Check"
+        return "\n".join([f"{what} {d['round']}{returned} ({d['voxel']:g} mm): {verdict}"]
                          + self._response_lines(d["shape"]))
 
     def _update_chart(self):

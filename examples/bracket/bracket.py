@@ -11,7 +11,7 @@ steps, only a description of the part and what it must do.
 Outputs go to examples/bracket/out/ (or --out): study.json, result.json,
 STLs of the initial and optimized designs, and plots.
 
-Run:  uv run examples/bracket/bracket.py                   (1.5 mm grid, then a 1 mm check: about 16 minutes
+Run:  uv run examples/bracket/bracket.py                   (1.5 mm grid, checked and corrected at 1 mm: about 8 minutes
                                                             with PARDISO)
       uv run examples/bracket/bracket.py --quick           (coarse grid, under a minute)
       uv run examples/bracket/bracket.py --backend jax-cg  (same study on the JAX CG backend)
@@ -35,7 +35,7 @@ MATERIAL = jig.materials.ALSI10MG_AM
 SAFETY_FACTOR = 1.5
 
 
-def build_study(voxel: float = 10.0 / 3.0) -> jig.Study:
+def build_study(voxel: float = 10.0 / 3.0, blend: float = 8.0) -> jig.Study:
     # --- design parameters: value, bounds, meaning ---------------------------
     # Lower bounds stay >= 1.5 voxels so every feature is resolved by the FE grid.
     t_plate = jig.Param("plate_thickness", 8.0, (6.0, 16.0), description="wall plate thickness")
@@ -51,7 +51,9 @@ def build_study(voxel: float = 10.0 / 3.0) -> jig.Study:
     strut = G.Capsule(a=(t_plate * 0.5, W / 2, z_strut),
                       b=(x_strut, W / 2, H - t_arm * 0.5),
                       radius=r_strut)
-    bracket = G.union(plate, arm, strut, blend=4.0)
+    # An 8 mm blend: with 4 mm the peak sat in the concave blend at the arm
+    # root and scattered from 132 to 167 MPa between grids, never converging.
+    bracket = G.union(plate, arm, strut, blend=blend)
 
     # --- where it is held and loaded (regions are shapes, not faces) -------------
     # Four M6 bolts at y = W/2 +/- 12, z = 12 and 68: clamped pads on the back face.
@@ -98,23 +100,21 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
 
     # 1.5 mm puts 4 voxels through the thinnest member the bounds allow (6 mm)
-    # and 2.7 across the 4 mm blend, where the peak stress sits: the
-    # resolution at which the validation cases read within a few percent
-    # (README, "Analysis model").  The check at 1.0 mm puts 6 voxels through
-    # that member and 4 across the blend.
+    # and 5 across the 8 mm blend: the resolution at which the validation
+    # cases read within a few percent (README, "Analysis model").  The check
+    # at 1.0 mm puts 6 voxels through that member and 8 across the blend.
     study = build_study(voxel=4.0 if args.quick else 1.5)
     (out / "study.json").write_text(study.to_json(indent=2))
 
+    # Optimizers drive a design onto its limits, where the optimization
+    # grid's few percent of error decide pass or fail: check each optimum on a
+    # finer grid, and tighten any limit it reads over before optimizing on.
     backend = args.backend
     result = jig.optimize(study, rounds=1 if args.quick else 3,
                          maxiter=15 if args.quick else 40, verbose=True, backend=backend,
+                         check_voxel=2.5 if args.quick else 1.0, check_rounds=2,
                          on_event=jig.Recorder(args.record) if args.record else None)
     print(result.report())
-
-    # Independent check on a finer grid: optimizers exploit discretization error.
-    fine = jig.verify(study, result.values, voxel=2.5 if args.quick else 1.0, backend=backend)
-    print("\nVerification on a finer grid:")
-    print(fine.summary())
     (out / "result.json").write_text(json.dumps(result.to_dict(), indent=2))
 
     # Realize initial and optimized designs as watertight meshes.

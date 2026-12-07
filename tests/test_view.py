@@ -114,6 +114,15 @@ def test_optimize_view_has_no_check_panel(recorded):
     assert set(v.views) == {"model", "chart"}
 
 
+def test_optimize_with_a_check_draws_the_check(tmp_path):
+    jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=2, check_voxel=4.0, check_rounds=0,
+                 verbose=False, on_event=jig.Recorder(tmp_path))
+    v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
+    assert set(v.views) == {"model", "check", "chart"}
+    assert "check" in {n for r in v.plotter.renderers for n in r.actors}
+    assert v.check.data["round"] == 0 and v._check_title().startswith("Check 0, the returned")
+
+
 def test_drain_shows_reader_errors_instead_of_raising(recorded):
     _, runs = recorded
     q = queue.Queue()

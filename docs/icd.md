@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.2**
+**Schema:** `jig.events` version **1.3**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -21,7 +21,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.2: surface meshes, an HTTP or websocket API, and
+Out of scope for 1.3: surface meshes, an HTTP or websocket API, and
 authentication. §11 describes how those are meant to sit on top of this
 interface.
 
@@ -92,13 +92,13 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.2"` |
+| `version` | string | Schema version, `"1.3"` |
 | `kind` | string | `"optimize"` or `"generate"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
 | `name` | string | The study's or part's `name` |
 | `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
-| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. |
+| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. |
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |
 | `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
@@ -126,15 +126,18 @@ keep-outs, outside the envelope).
 ### 4.4 `round.started`
 
 Starts a round. In `optimize`, a round is one SLSQP run after the stress
-aggregates are recalibrated. In `generate`, round 0 is the main run and round
-*k* > 0 is the refinement after shape check *k* − 1 re-aimed the targets.
+aggregates are recalibrated; a pass is `rounds` of them. With `check_voxel`
+(1.3), each check *k* that re-aims a target starts another pass, so rounds
+*k*·`rounds` … carry on the numbering. In `generate`, round 0 is the main run
+and round *k* > 0 is the refinement after shape check *k* − 1 re-aimed the
+targets.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `round` | integer | Round index |
-| `rounds` | integer, *opt.* | `optimize`: number of rounds |
-| `targets` | object, *opt.* | `generate`: label → the limit the density model aims at in this round ([theory §12](theory.md)) |
-| `retargeted` | [string], *opt.* | `generate`: labels whose target changed for this round; `[]` in round 0 |
+| `rounds` | integer, *opt.* | `optimize`: number of rounds in a pass |
+| `targets` | object, *opt.* | `generate`, and `optimize` with `check_voxel` (1.3): label → the limit the analysis grid aims at in this round (the density model in `generate`; [theory §12](theory.md)) |
+| `retargeted` | [string], *opt.* | With `targets`: labels whose target changed for this round; `[]` when none did |
 
 ### 4.5 `evaluation`
 
@@ -161,20 +164,23 @@ Arrays: the fields `rho` and `von_mises` (§5.3).
 
 ### 4.6 `check`
 
-`generate` only: one re-analysis of the generated **shape** on a finer grid.
-These numbers, not the density model's, are what the design is judged on.
+One re-analysis of the design on a finer grid. These numbers, not the
+optimization grid's, are what the design is judged on. `generate` checks the
+generated **shape**; `optimize` (1.3, with `check_voxel`) checks the
+parametric design at its current values.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `round` | integer | Check index (check *k* ends round *k*) |
+| `round` | integer | Check index. In `generate`, check *k* ends round *k*; in `optimize`, it ends pass *k* (§4.4) |
 | `iterations` | integer | Evaluations so far |
 | `voxel` | number | Check grid's element size, mm |
 | `grid` | string | Check grid id |
-| `level` | number | Filtered-density level the shape was cut at |
-| `targets` | object | label → target the density model aimed at in this round |
-| `model` | object | label → the density model's value for each constraint |
-| `shape` | object | label → the shape's value, for every response |
-| `feasible` | boolean | Every constraint met on the shape within `check_tol` |
+| `level` | number, *opt.* | `generate`: filtered-density level the shape was cut at |
+| `values` | object, *opt.* | `optimize` (1.3): parameter name → value of the design checked |
+| `targets` | object | label → target the analysis grid aimed at in this round |
+| `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
+| `shape` | object | label → the design's value on the check grid, for every response |
+| `feasible` | boolean | Every constraint met on the check grid within `check_tol` |
 
 Arrays: `rho` and `von_mises` on the check grid (§5.3).
 
@@ -187,7 +193,7 @@ A message for people, with no fixed meaning to programs.
 | `text` | string | The message |
 | `level` | string, *opt.* | `"info"` or `"warning"` |
 
-Schema 1.2 drivers do not emit notes yet; consumers MUST accept them.
+Schema 1.3 drivers do not emit notes yet; consumers MUST accept them.
 
 ### 4.8 `run.finished`
 
@@ -378,6 +384,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.0 | First release. |
 | 1.1 | `generate`'s optimizer is pluggable: `run.started` `settings.optimizer`, and the optional `evaluation` field `optimizer` (§4.5). |
 | 1.2 | Load cases: with several, the `von_mises` field is the envelope over them (§5.3). Single-case runs are unchanged, so this defines the field for new input rather than changing it, and is minor. |
+| 1.3 | `optimize` can check its design on a finer grid (`check_voxel`): it emits `check` events, with the new optional field `values`, and `round.started` carries `targets` and `retargeted` (§4.4, §4.6). `check`'s `level` is optional, present for `generate` as before. |
 
 ## 11. Building on this interface (informative)
 
@@ -393,7 +400,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Surface meshes are not in schema 1.2. For a server-side mesh, the
+  WebGL. Surface meshes are not in schema 1.3. For a server-side mesh, the
   planned addition is a `mesh` event (vertices `<f4`, faces `<u4`, optional
   per-vertex stress) as a minor version, extracted from `rho` at 0.5 for
   evaluations and from the shape's SDF for checks. A client can also contour

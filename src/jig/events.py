@@ -39,7 +39,7 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.2"
+SCHEMA_VERSION = "1.3"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "note",
@@ -326,12 +326,15 @@ class ConsoleListener:
         obj = self.start.get("objective", {}).get("label")
         cons = self.start.get("constraints", [])
         if ev.type == "round.started":
-            if kind == "optimize":
-                self._print(f"round {d['round'] + 1}/{d['rounds']}")
-            elif d.get("retargeted"):
+            if d.get("retargeted"):
                 tg = d["targets"]
-                self._print("  new targets for the density model: " + ", ".join(
+                what = "the density model" if kind == "generate" else "the optimization grid"
+                self._print(f"  new targets for {what}: " + ", ".join(
                     f"{lab} {tg[lab]:.4g}" for lab in d["retargeted"]))
+            if kind == "optimize":   # rounds counts one pass; corrections add passes
+                k, n = d["round"], d["rounds"]
+                self._print(f"round {k + 1}/{n}" if k < n else
+                            f"round {k % n + 1}/{n} after check {k // n - 1}")
         elif ev.type == "evaluation":
             r = d["responses"]
             line = "  ".join(f"{c['label']}={_g(r.get(c['label']), '.4g')}" for c in cons)
@@ -341,10 +344,11 @@ class ConsoleListener:
                 self._print(f"  it {d['index']:3d}  beta {d['beta']:4.0f}  "
                             f"{obj}={_g(r.get(obj), '.5g')}  {line}  change {d['change']:.3f}")
         elif ev.type == "check":
-            s = d["shape"]
+            s = d["shape"]   # the design on the check grid, for both drivers
             desc = ", ".join(f"{c['label']} {_g(s.get(c['label']), '.4g')} (limit {c['limit']:g})"
                              for c in cons)
-            self._print(f"check {d['round']} on the shape at {d['voxel']:g} mm: {desc}")
+            self._print(f"check {d['round']} {'on the shape ' if kind == 'generate' else ''}"
+                        f"at {d['voxel']:g} mm: {desc}")
         elif ev.type == "note":
             self._print(d["text"])
 

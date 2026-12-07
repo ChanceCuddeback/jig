@@ -189,6 +189,15 @@ class SuperLUFactor:
         return x
 
 
+# What a PARDISO error code means for a jig model (MKL's codes).
+_PARDISO_NO_MEMORY = ("not enough memory for the factorization: use a coarser grid, close "
+                      "other programs, or run one analysis at a time")
+_PARDISO_SINGULAR = "the stiffness matrix is not positive definite; check supports and emin"
+_PARDISO_CAUSES = {-2: _PARDISO_NO_MEMORY, -9: _PARDISO_NO_MEMORY,
+                   -4: _PARDISO_SINGULAR, -7: _PARDISO_SINGULAR}
+_PARDISO_OTHER = "an internal solver error; try JIG_SPARSE_SOLVER=superlu to compare"
+
+
 class PardisoFactor:
     """MKL PARDISO, real symmetric positive definite (mtype 2), upper triangle."""
 
@@ -231,9 +240,8 @@ class PardisoFactor:
             return self._s._call_pardiso(self._A, b)
         except self._error as e:
             from ..errors import SolverError
-            raise SolverError(
-                f"PARDISO failed in phase {phase} ({e}): the stiffness matrix is not "
-                "positive definite; check supports and emin") from e
+            raise SolverError(f"PARDISO failed in phase {phase} ({e}): "
+                              f"{_PARDISO_CAUSES.get(getattr(e, 'value', None), _PARDISO_OTHER)}") from e
 
     def factor(self, entries: np.ndarray) -> None:
         self._A = self.pattern.csr(entries)

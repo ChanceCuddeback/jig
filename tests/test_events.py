@@ -87,6 +87,29 @@ def test_optimize_stream_follows_the_icd():
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.final.fields["rho"])
 
 
+def test_optimize_with_a_check_streams_checks_and_targets():
+    """1.3: ``optimize(check_voxel=...)`` emits a ``check`` per check, with the
+    design's values, and its rounds carry the targets they aim at."""
+    res, seen = run_optimize(check_voxel=4.0, check_rounds=1)
+    grids = check_stream(seen, res.history)
+    assert seen[0].data["settings"]["check_voxel"] == 4.0
+    checks = [e for e in seen if e.type == "check"]
+    assert len(checks) == len(res.checks) >= 1
+    for e, c in zip(checks, res.checks):
+        assert e.data["shape"] == pytest.approx(c["check"])
+        assert e.data["values"] == pytest.approx(c["values"])
+        assert "level" not in e.data and set(e.data["targets"]) == set(e.data["model"])
+        assert grids[e.data["grid"]]["role"] == "check" and grids[e.data["grid"]]["h"] == 4.0
+    rounds = [e.data for e in seen if e.type == "round.started"]
+    assert [r["round"] for r in rounds] == list(range(2 * len(checks)))   # two per pass
+    assert all("targets" in r for r in rounds) and rounds[0]["retargeted"] == []
+    assert res.checked == res.checks[res.chosen_round]["check"]
+    assert seen[-1].data["result"]["chosen_round"] == res.chosen_round
+    # Without a check the stream is as in 1.2: no targets in the rounds.
+    _, plain = run_optimize()
+    assert not any("targets" in e.data for e in plain if e.type == "round.started")
+
+
 def test_generate_stream_follows_the_icd(generated):
     res, seen = generated
     grids = check_stream(seen, res.history)
