@@ -10,7 +10,26 @@ that depends only on the pattern is done once:
 * **PARDISO** (``pypardiso``, the ``pardiso`` extra; Intel MKL, x86-64
   only): a multithreaded supernodal Cholesky.  Its analysis phase (METIS
   ordering and symbolic factorization) runs once per pattern; each new K
-  is a numeric factorization only.
+  is a numeric factorization only.  The factor's fill grows faster than
+  the grid (about N^(4/3) on a 3D grid), so on fine grids it, not K, is
+  what runs out of memory.  PARDISO therefore climbs a ladder of modes,
+  taking the first whose estimated peak (from the analysis phase) fits
+  the memory budget:
+
+  1. ``double``: the factor in double precision.
+  2. ``single``: the factor in single precision, half the memory; the
+     solution is brought back to double accuracy by conjugate gradients
+     on the double-precision K, preconditioned by that factor (2-4
+     iterations, each one SpMV and one triangular solve).
+  3. ``ooc``: single precision, with the factor held on disk (MKL's
+     out-of-core mode), in a fresh directory removed with the factor.
+     Disk-bound, so several times slower, but limited by disk space only.
+
+  ``JIG_PARDISO_MODE=auto|double|single|ooc`` forces a mode (default
+  ``auto``); ``JIG_PARDISO_MEMORY`` is the budget in GB (default 60% of
+  physical memory, leaving room for jig's own arrays); and
+  ``JIG_PARDISO_OOC_DIR`` is where out-of-core files go (default: the
+  system temporary directory).
 * **SuperLU** (SciPy, always available): an LU without pivoting, on the
   free block reordered by geometric nested dissection of the grid.  That
   ordering leaves 26-39% less fill than SuperLU's own minimum degree on
@@ -22,12 +41,20 @@ solve to round-off (relative residual ~1e-12); they differ only in speed.
 Both are deterministic: the same matrix gives bitwise the same solution on
 every run, however many threads MKL uses.  Optimization amplifies last-bit
 differences into different designs, so this is what makes a run repeatable.
+The one exception is PARDISO's ``ooc`` mode: MKL's out-of-core
+factorization does not honour its reproducibility setting, so its
+solutions agree across thread counts to ~1e-12, not bitwise.  It is the
+last resort, for checks too large for memory, not for long optimizations.
 """
 
 from __future__ import annotations
 
+import ctypes
 import functools
 import os
+import shutil
+import sys
+import tempfile
 import weakref
 
 import numpy as np
@@ -37,6 +64,54 @@ import scipy.sparse.linalg as spla
 SOLVERS = ("pardiso", "superlu")
 # PARDISO's results are bitwise independent of the thread count up to this.
 PARDISO_CNR_THREADS = 32
+PARDISO_MODES = ("double", "single", "ooc")
+# Default PARDISO memory budget, as a fraction of physical memory.  The rest
+# is for what PARDISO's estimate does not count: K's CSR arrays, the element
+# matrices and their assembly map, the fields and the right-hand sides.
+PARDISO_MEMORY_FRACTION = 0.6
+# Mixed-precision solves: conjugate-gradient stopping tolerance (relative
+# residual) and iteration cap.  Reached in 2-4 iterations in practice.
+REFINE_TOL = 1e-12
+REFINE_MAXITER = 50
+
+
+@functools.cache
+def physical_memory() -> int:
+    """Installed memory in bytes (0 if it cannot be read)."""
+    try:
+        if sys.platform == "win32":
+            class _Status(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            st = _Status()
+            st.dwLength = ctypes.sizeof(_Status)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return int(st.ullTotalPhys)
+        return int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+    except (AttributeError, OSError, ValueError):
+        return 0
+
+
+def pardiso_memory_budget() -> float:
+    """Bytes PARDISO may use before stepping down the mode ladder:
+    ``$JIG_PARDISO_MEMORY`` GB if set, else a fraction of physical memory
+    (unlimited if that cannot be read)."""
+    env = os.environ.get("JIG_PARDISO_MEMORY")
+    if env:
+        return float(env) * 1e9
+    return PARDISO_MEMORY_FRACTION * physical_memory() or float("inf")
+
+
+def pardiso_mode() -> str:
+    """``$JIG_PARDISO_MODE``: ``auto`` (default) or one of PARDISO_MODES."""
+    mode = os.environ.get("JIG_PARDISO_MODE", "auto") or "auto"
+    if mode != "auto" and mode not in PARDISO_MODES:
+        from ..errors import ModelError
+        raise ModelError(f"unknown JIG_PARDISO_MODE {mode!r}; known: auto, {', '.join(PARDISO_MODES)}")
+    return mode
 
 
 @functools.cache
@@ -190,20 +265,29 @@ class SuperLUFactor:
 
 
 # What a PARDISO error code means for a jig model (MKL's codes).
-_PARDISO_NO_MEMORY = ("not enough memory for the factorization: use a coarser grid, close "
-                      "other programs, or run one analysis at a time")
+_PARDISO_NO_MEMORY = ("not enough memory for the factorization: lower JIG_PARDISO_MEMORY "
+                      "(GB) so PARDISO switches to single precision or out-of-core sooner, "
+                      "set JIG_PARDISO_MODE=ooc, use a coarser grid, or close other programs")
 _PARDISO_SINGULAR = "the stiffness matrix is not positive definite; check supports and emin"
-_PARDISO_CAUSES = {-2: _PARDISO_NO_MEMORY, -9: _PARDISO_NO_MEMORY,
+_PARDISO_OOC_MEMORY = ("not enough memory for the out-of-core factorization's in-memory part: "
+                       "raise JIG_PARDISO_MEMORY (GB), which sets its size")
+_PARDISO_CAUSES = {-2: _PARDISO_NO_MEMORY, -9: _PARDISO_OOC_MEMORY,
                    -4: _PARDISO_SINGULAR, -7: _PARDISO_SINGULAR}
 _PARDISO_OTHER = "an internal solver error; try JIG_SPARSE_SOLVER=superlu to compare"
 
 
 class PardisoFactor:
-    """MKL PARDISO, real symmetric positive definite (mtype 2), upper triangle."""
+    """MKL PARDISO, real symmetric positive definite (mtype 2), upper triangle.
+
+    ``mode`` is one of PARDISO_MODES, or ``None`` for ``$JIG_PARDISO_MODE``
+    (``auto``: the first mode whose estimated peak memory fits the budget;
+    see the module docstring).  After the first ``factor`` call,
+    ``self.mode`` is the mode in use and ``self.peak_bytes`` PARDISO's
+    estimate of its peak memory in that mode."""
 
     name = "pardiso"
 
-    def __init__(self, edof, free, ndof, nodes=None):
+    def __init__(self, edof, free, ndof, nodes=None, mode: str | None = None):
         import pypardiso
 
         self.pattern = FreeBlockPattern(edof, free, ndof, upper=True)
@@ -226,47 +310,169 @@ class PardisoFactor:
                      }.items():
             s.set_iparm(i, v)
         self._s = s
-        self._A = None
-        self._analysed = False
+        self._A = None        # K's upper triangle, double precision
+        self._A32 = None      # the same in single precision (single and ooc modes)
+        self._diag = None
+        self.mode = None      # set by the analysis, on the first factor()
+        self.peak_bytes = None
+        self._mode_request = mode
+        self._ooc_dir = None
         self._error = pypardiso.pardiso_wrapper.PyPardisoError
-        # Release MKL's memory for this handle when the factor is collected.
-        weakref.finalize(self, _pardiso_release, s)
+        # Release MKL's memory (and any out-of-core files) when the factor
+        # is collected.
+        self._paths: list[str] = []
+        weakref.finalize(self, _pardiso_release, s, self._paths)
+
+    @property
+    def single(self) -> bool:
+        return self.mode in ("single", "ooc")
 
     def _call(self, phase: int, b: np.ndarray) -> np.ndarray:
-        # pypardiso's public solve() re-checks and re-hashes A on every call and
-        # always repeats the analysis; jig's pattern is fixed, so call phases.
+        # pypardiso's public solve() re-checks and re-hashes A on every call,
+        # always repeats the analysis and accepts only float64; jig's pattern
+        # is fixed, so call phases.  The arrays go to MKL as raw pointers:
+        # with iparm(28) = 1 (single precision) A, b and x must be float32.
+        if self._ooc_dir:
+            # MKL reads where to put the factor from the environment, when it
+            # analyses; per factor, so two out-of-core factors never share files.
+            os.environ["MKL_PARDISO_OOC_PATH"] = os.path.join(self._ooc_dir, "")
+            os.environ["MKL_PARDISO_OOC_MAX_CORE_SIZE"] = str(max(1, int(pardiso_memory_budget() / 2**20)))
+            os.environ["MKL_PARDISO_OOC_KEEP_FILE"] = "0"
         self._s.set_phase(phase)
         try:
-            return self._s._call_pardiso(self._A, b)
+            return self._s._call_pardiso(self._A32 if self.single else self._A, b)
         except self._error as e:
             from ..errors import SolverError
             raise SolverError(f"PARDISO failed in phase {phase} ({e}): "
                               f"{_PARDISO_CAUSES.get(getattr(e, 'value', None), _PARDISO_OTHER)}") from e
 
+    def _peak(self) -> int:
+        """PARDISO's estimate of its peak memory (bytes), after the analysis:
+        max(symbolic peak, permanent + numerical factorization), MKL's iparm
+        15-17 in KiB."""
+        ip = lambda i: int(self._s.get_iparm(i))
+        return 1024 * max(ip(15), ip(16) + ip(17))
+
+    def _set_mode(self, mode: str) -> None:
+        self.mode = mode
+        self._s.set_iparm(28, 1 if self.single else 0)     # precision of the factor
+        self._s.set_iparm(60, 2 if mode == "ooc" else 0)   # factor on disk
+        if mode == "ooc" and not self._ooc_dir:
+            self._ooc_dir = tempfile.mkdtemp(prefix="jig-pardiso-", dir=os.environ.get("JIG_PARDISO_OOC_DIR"))
+            self._paths.append(self._ooc_dir)
+        if self.single and self._A32 is None:
+            self._A32 = self._as_single(self._A)
+
+    def _as_single(self, A) -> sp.csr_matrix:
+        return sp.csr_matrix((A.data.astype(np.float32), A.indices, A.indptr), shape=A.shape)
+
+    def _analyse(self) -> None:
+        """Ordering and symbolic factorization, once per pattern, in the first
+        mode on the ladder whose estimated peak fits the budget."""
+        request = self._mode_request or pardiso_mode()
+        ladder = PARDISO_MODES if request == "auto" else (request,)
+        budget = pardiso_memory_budget()
+        for mode in ladder:
+            self._set_mode(mode)
+            self._call(11, np.zeros(self.pattern.n, np.float32 if self.single else float))
+            self.peak_bytes = self._peak()
+            if self.peak_bytes <= budget or mode == ladder[-1]:
+                break
+            self._s.free_memory(everything=True)
+
     def factor(self, entries: np.ndarray) -> None:
         self._A = self.pattern.csr(entries)
-        b = np.zeros(self.pattern.n)
-        if not self._analysed:
-            self._call(11, b)   # ordering + symbolic factorization, once per pattern
-            self._analysed = True
-        self._call(22, b)       # numeric factorization
+        self._A32 = self._as_single(self._A) if self.single else None
+        if self.mode is None:
+            self._analyse()
+        self._diag = self._A.diagonal() if self.single else None   # for K x in (3.6a)
+        z = np.zeros(self.pattern.n, np.float32 if self.single else float)
+        self._call(22, z)       # numeric factorization
+
+    def _solve_factor(self, b: np.ndarray) -> np.ndarray:
+        """Solve with the factor alone, in its own precision."""
+        dtype = np.float32 if self.single else float
+        b = np.asarray(b, dtype=dtype)
+        return self._call(33, np.ascontiguousarray(b) if b.ndim == 1 else np.asfortranarray(b))
+
+    def _matvec(self, x: np.ndarray) -> np.ndarray:
+        """K x from the stored upper triangle, in double precision."""
+        A, d = self._A, self._diag
+        return A @ x + A.T @ x - (d[:, None] * x if x.ndim == 2 else d * x)
 
     def solve(self, b: np.ndarray) -> np.ndarray:
         """``b`` (n,) or (n, k): PARDISO reads several right-hand sides
         column by column, so a 2-D ``b`` goes in Fortran order."""
-        b = np.asarray(b, dtype=float)
-        return self._call(33, np.ascontiguousarray(b) if b.ndim == 1 else np.asfortranarray(b))
+        if not self.single:
+            return self._solve_factor(b)
+        return self._solve_refined(np.asarray(b, dtype=float))
+
+    def _solve_refined(self, b: np.ndarray) -> np.ndarray:
+        """Mixed precision: conjugate gradients on K in double precision,
+        preconditioned by the single-precision factor, each column of ``b``
+        to a relative residual of REFINE_TOL.  The factor's error (~1e-3
+        relative) is far below 1, so CG converges in a few iterations.  Every
+        reduction is NumPy's (not BLAS's) and the in-core preconditioner
+        solves one column at a time, so the result is the same on any number
+        of threads (out of core: see the module docstring)."""
+        B = b[:, None] if b.ndim == 1 else b
+        x = np.zeros_like(B)
+        nb = np.sqrt((B * B).sum(axis=0))
+        act = np.flatnonzero(nb > 0)
+        if not act.size:            # every column zero (PARDISO rejects nrhs = 0)
+            return x[:, 0] if b.ndim == 1 else x
+        r = B[:, act].copy()
+        z = self._precondition(r)
+        p = z.copy()
+        rz = (r * z).sum(axis=0)
+        for _ in range(REFINE_MAXITER):
+            q = self._matvec(p)
+            alpha = rz / (p * q).sum(axis=0)
+            x[:, act] += alpha * p
+            r -= alpha * q
+            done = np.sqrt((r * r).sum(axis=0)) <= REFINE_TOL * nb[act]
+            if done.all():
+                break
+            if done.any():
+                keep = ~done
+                act, r, p, rz = act[keep], r[:, keep], p[:, keep], rz[keep]
+            z = self._precondition(r)
+            rz_new = (r * z).sum(axis=0)
+            p = z + (rz_new / rz) * p
+            rz = rz_new
+        else:
+            from ..errors import SolverError
+            raise SolverError(f"PARDISO's single-precision factor did not converge to a relative "
+                              f"residual of {REFINE_TOL:g} in {REFINE_MAXITER} iterations; "
+                              f"set JIG_PARDISO_MODE=double (needs about twice the memory)")
+        return x[:, 0] if b.ndim == 1 else x
+
+    def _precondition(self, r: np.ndarray) -> np.ndarray:
+        """The factor's solve of each column of ``r`` (n, k), in double.
+
+        In core, one column per call: MKL's conditional numerical
+        reproducibility covers single-precision solves of one right-hand
+        side only (several at once differ in the last bits with the thread
+        count).  Out of core, every call reads the factor from disk, so the
+        columns go together; that mode is not bitwise reproducible anyway,
+        because its factorization is not."""
+        if self.mode == "ooc" or r.shape[1] == 1:
+            return np.asarray(self._solve_factor(r), dtype=float).reshape(r.shape)
+        return np.stack([self._solve_factor(r[:, j]) for j in range(r.shape[1])], axis=1).astype(float)
 
     @property
     def factor_nnz(self) -> int:
-        return int(self._s.get_iparm(18))
+        # MKL reports it in a 32-bit integer: modulo 2**32 past 4.3e9 entries.
+        return int(self._s.get_iparm(18)) % 2**32
 
 
-def _pardiso_release(s) -> None:
+def _pardiso_release(s, paths) -> None:
     try:
         s.free_memory(everything=True)
     except Exception:  # interpreter shutdown, MKL already unloaded
         pass
+    for p in paths:
+        shutil.rmtree(p, ignore_errors=True)
 
 
 def make_factor(solver: str, edof, free, ndof, nodes):

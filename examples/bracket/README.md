@@ -70,19 +70,23 @@ whose round-off differs, the first optimum read 139 MPa on the 1 mm check,
 at 1 mm (41 evaluations, two checks, 8.5 minutes). The two optima differ by
 1 g.
 
-| Check grid | 2 mm | 1.5 mm | 1.25 mm | 1 mm | 0.8 mm |
-|---|---|---|---|---|---|
-| Peak von Mises (`numpy` optimum) | 121 MPa | 131 MPa | 125 MPa | 131 MPa | **140 MPa** |
-| Tip deflection | 0.405 mm | 0.405 mm | 0.401 mm | 0.392 mm | 0.400 mm |
+| Check grid | 2 mm | 1.5 mm | 1.25 mm | 1 mm | 0.8 mm | 0.7 mm |
+|---|---|---|---|---|---|---|
+| Peak von Mises (`numpy` optimum) | 121 MPa | 131 MPa | 125 MPa | 131 MPa | **140 MPa** | 132 MPa |
+| Tip deflection | 0.405 mm | 0.405 mm | 0.401 mm | 0.392 mm | 0.400 mm | 0.400 mm |
 
-**The peak still climbs slowly with the grid.** It sits on the underside
-of the strut near its head (x ≈ 102-106 mm, z ≈ 63-66 mm, on the mirror
-plane), where the strut bends: a convex surface, which should converge,
-but at 0.8 mm it reads 140 MPa, 4.6% over the limit (the `jax` optimum:
-135.5 MPa, 1.6% over). A 0.7 mm check does not fit in 32 GB. So the 1 mm
-check passes the part, but a finer one would not quite: for margin, check at
-0.8 mm (`check_voxel=0.8` in the script, about 4 minutes per check) or lower
-the limit by 5%.
+**The peak scatters with the grid; it does not climb.** It sits on the
+underside of the strut near its head (x ≈ 102-106 mm, z ≈ 63-66 mm, on the
+mirror plane), where the strut bends: a convex surface, which should
+converge. From 1.5 to 0.7 mm it reads 125 to 140 MPa with no trend. The
+0.8 mm grid samples the strut's surface worst: 140 MPa, 4.6% over the limit
+(the `jax` optimum: 135.5 MPa, 1.6% over). At 0.7 mm the same design reads
+131.6 MPa, 115 g and 0.400 mm, within the limit. That check (1.8 million
+unknowns) did not fit in 32 GB until PARDISO learned to factor in single
+precision when double does not fit (README, "Accuracy and limits"); it
+takes 6-7 minutes. Treat the scatter, −5% to +6% about the mean of
+132 MPa on this strut, as the check's resolution: for margin, lower the
+limit by 5%.
 
 ### What changed, and why
 

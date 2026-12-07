@@ -75,6 +75,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $N_\Gamma,\ \bar{\mathbf x}_\Gamma,\ \mathbf r_a,\ \mathbf J_\Gamma$ | A load region's node count, node centroid, node offsets from it, and polar inertia tensor (3.4a) |
 | $\bar{\mathbf u}_\Gamma,\ \boldsymbol\vartheta_\Gamma$ | A region's mean displacement and least-squares rotation (7.3a) |
 | $\mathbf K$ | Global stiffness matrix (free-free block after constraints) |
+| $\mathbf L,\ \hat{\mathbf L}$ | Cholesky factor of $\mathbf K_{ff}$, in double and in single precision (§3.6) |
 | $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Elasticity matrix (Voigt, grid axes), $E_0$ reference modulus, $\hat{\mathbf D}$ unit elasticity |
 | $\nu$ | Poisson's ratio of an isotropic material |
 | $E_k,\ \nu_{kl},\ G_{kl}$ | Orthotropic moduli and Poisson's ratios in material axes $k, l \in \{1,2,3\}$ (§3.1) |
@@ -443,6 +444,53 @@ on thread scheduling would make runs unrepeatable. Every
 adjoint solve reuses the factors, all of them in one call (§7.4), and a
 block of right-hand sides is as deterministic as one. The JAX backend offers the same direct path (host
 callback), or Jacobi-preconditioned CG.
+
+**Memory: single precision and out of core.** The factor fills in faster
+than the grid grows (nested dissection on a 3D grid: $O(n^{4/3})$ entries for
+$n$ unknowns), so on fine grids $\mathbf L$, not $\mathbf K_{ff}$, is what
+exhausts memory. On the bracket $\mathbf L$ has 0.83, 2.06 and 3.67 billion
+entries at $h$ = 1, 0.8 and 0.7 mm, and PARDISO's estimate of its peak
+memory at 0.7 mm is 30.7 GiB in double precision. Its analysis phase makes
+that estimate before any numeric work, and the solver takes the first of
+three modes whose estimate fits a budget (60% of physical memory by
+default; the rest is for $\mathbf K_{ff}$, the element matrices and the
+fields):
+
+1. `double`: $\mathbf L$ in double precision, as above.
+2. `single`: $\hat{\mathbf L}$, the Cholesky factor computed in single
+   precision, half the memory. Alone it solves to a relative residual of
+   about $10^{-3}$, so it serves instead as the preconditioner of conjugate
+   gradients on $\mathbf K_{ff}$ in double precision:
+
+   $$
+   \mathbf z_k = \big(\hat{\mathbf L}\hat{\mathbf L}^{\mathsf T}\big)^{-1}\mathbf r_k,
+   \qquad \mathbf r_k = \mathbf f - \mathbf K_{ff}\mathbf u_k,
+   \qquad \text{until } \lVert\mathbf r_k\rVert \le 10^{-12}\lVert\mathbf f\rVert.
+   \tag{3.6a}
+   $$
+
+   The preconditioned operator
+   $(\hat{\mathbf L}\hat{\mathbf L}^{\mathsf T})^{-1}\mathbf K_{ff}$ differs
+   from the identity by about the factor's error, so CG converges in 2 to 4
+   iterations, each one product with $\mathbf K_{ff}$ (from its stored upper
+   triangle) and one pair of triangular solves. The result matches the
+   double-precision factor to its own round-off (relative difference
+   $10^{-12}$ in $\mathbf u$ on the bracket at 2 mm). This is mixed-precision
+   iterative refinement for SPD systems (Higham & Pranesh 2021), with CG
+   itself as the outer iteration rather than refinement steps. Plain
+   refinement also converges on the bracket (to $4\times10^{-12}$ in three
+   steps at 2 mm); CG costs the same per step and tolerates a poorer
+   factor, which matters as $E_{\min}$ voids worsen the conditioning.
+3. `ooc`: $\hat{\mathbf L}$ in single precision, held on disk (MKL's
+   out-of-core mode), solved as in (3.6a). Its size is then limited by disk,
+   not memory.
+
+Modes 1 and 2 are bitwise reproducible on any number of threads: in mode 2
+every reduction in (3.6a) is NumPy's, and the preconditioner solves one
+right-hand side at a time, because MKL's reproducible mode covers
+single-precision solves only one column at a time. Mode 3 is not: MKL's
+out-of-core factorization ignores `iparm(34)`, and its solutions differ
+across thread counts at about $10^{-12}$.
 
 ### 3.7 Load cases
 
@@ -1729,6 +1777,7 @@ Other tests cover:
 | $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
 | $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
 | $\varsigma$ | `sym_factor` | `Discretization` |
+| $\hat{\mathbf L}$, (3.6a); the mode ladder | `PardisoFactor` (`mode`, `_analyse`, `_solve_refined`); `PARDISO_MODES`, `pardiso_memory_budget` | `physics/sparse.py` |
 | $\mathbf f^{(\ell)}$, $n_\ell$; (3.7) | `Discretization.F[l]`, `.cases`; `LinearElastic.solve_rhs` | `physics/discretize.py`, `physics/fem.py` |
 | $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
 | (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |
@@ -1767,6 +1816,7 @@ Other tests cover:
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
+- Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.

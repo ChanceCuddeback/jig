@@ -13,9 +13,18 @@ import scipy.sparse.linalg as spla
 from jig.physics import sparse
 from jig.physics.fem import LinearElastic, VoxelGrid
 
-SOLVERS = [pytest.param("pardiso", marks=pytest.mark.skipif(
-               not sparse.pardiso_available(), reason="pypardiso / MKL not installed")),
-           "superlu"]
+needs_pardiso = pytest.mark.skipif(not sparse.pardiso_available(), reason="pypardiso / MKL not installed")
+# "pardiso:<mode>" runs PARDISO in that mode (JIG_PARDISO_MODE); see the
+# ``solver`` fixture.
+SOLVERS = [pytest.param(f"pardiso:{mode}", marks=needs_pardiso) for mode in sparse.PARDISO_MODES] + ["superlu"]
+
+
+@pytest.fixture
+def solver(request, monkeypatch):
+    """The solver name, with JIG_PARDISO_MODE set for "pardiso:<mode>"."""
+    name, _, mode = request.param.partition(":")
+    monkeypatch.setenv("JIG_PARDISO_MODE", mode or "auto")
+    return name
 
 
 @pytest.mark.parametrize("nodes", [(2, 2, 2), (13, 5, 9), (31, 3, 4), (1, 1, 7)])
@@ -71,7 +80,7 @@ def test_pattern_assembles_the_free_block(upper, ordered):
     assert p.nnz >= sp.csr_matrix(ref).nnz
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", SOLVERS, indirect=True)
 def test_solver_matches_reference_and_refactors(solver):
     m, rho = _beam(solver=solver)
     assert m.solver == solver
@@ -86,7 +95,7 @@ def test_solver_matches_reference_and_refactors(solver):
     np.testing.assert_allclose(m.adjoint(rhs), _reference(m, rho2, rhs), rtol=1e-8, atol=1e-12)
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", SOLVERS, indirect=True)
 def test_new_supports_rebuild_the_pattern(solver):
     m, rho = _beam(solver=solver)
     m.solve(rho)
@@ -118,13 +127,14 @@ print(hashlib.sha256(f.solve(d["b"]).tobytes()).hexdigest())
 """
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", [s for s in SOLVERS if "ooc" not in str(s)], indirect=True)
 @pytest.mark.parametrize("columns", [1, 6])
 def test_solution_is_bitwise_independent_of_thread_count(solver, columns, tmp_path):
     """Optimization amplifies last-bit differences into different designs, so
     a run must not depend on how many threads the solver got, for one
     right-hand side or a batch (the adjoints).  (PARDISO's defaults fail
-    this: 1 and 8 threads differ in the last bits.)"""
+    this: 1 and 8 threads differ in the last bits.  So does its out-of-core
+    mode, whatever the settings: excluded, and documented in sparse.py.)"""
     m, rho = _beam(L=60.0)
     s, _ = m.stiffness_scale(rho)
     b = m.F[m.free]
@@ -161,7 +171,8 @@ def test_solver_choice(monkeypatch):
 
 
 @pytest.mark.skipif(not sparse.pardiso_available(), reason="pypardiso / MKL not installed")
-@pytest.mark.parametrize("code, cause", [(-2, "not enough memory"), (-4, "not positive definite")])
+@pytest.mark.parametrize("code, cause", [(-2, "not enough memory"), (-4, "not positive definite"),
+                                         (-9, "raise JIG_PARDISO_MEMORY")])
 def test_pardiso_errors_name_their_cause(code, cause, monkeypatch):
     """Running out of memory is not reported as a singular matrix."""
     import jig
@@ -182,7 +193,7 @@ def _solve_one(m, row):
     return x
 
 
-@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("solver", SOLVERS, indirect=True)
 def test_batched_right_hand_sides_match_one_at_a_time(solver, monkeypatch):
     """Several right-hand sides in batches (two per solver call here), rows
     of zeros skipped: the same as solving each alone."""
@@ -200,3 +211,65 @@ def test_batched_right_hand_sides_match_one_at_a_time(solver, monkeypatch):
     for row, xr in zip(rhs, x):
         np.testing.assert_allclose(xr, _solve_one(m, row), rtol=1e-9, atol=1e-12 * np.abs(x).max())
     assert not x[3].any()
+
+
+def _pardiso_beam(monkeypatch, mode, budget_gb=None):
+    monkeypatch.setenv("JIG_PARDISO_MODE", mode)
+    if budget_gb is None:
+        monkeypatch.delenv("JIG_PARDISO_MEMORY", raising=False)
+    else:
+        monkeypatch.setenv("JIG_PARDISO_MEMORY", str(budget_gb))
+    m, rho = _beam(solver="pardiso")
+    return m, m.solve(rho)
+
+
+@needs_pardiso
+def test_pardiso_steps_down_to_the_first_mode_that_fits(monkeypatch):
+    """``auto`` factors in double precision when PARDISO's estimate fits the
+    budget, in single precision when only that fits, and out of core
+    otherwise; every mode gives the same solution to solver tolerance."""
+    peak, u = {}, {}
+    for mode in sparse.PARDISO_MODES:
+        m, u[mode] = _pardiso_beam(monkeypatch, mode)
+        assert m._factor.mode == mode
+        peak[mode] = m._factor.peak_bytes
+    assert peak["single"] < peak["double"]     # a fixed overhead dominates on a model this small
+    for mode in ("single", "ooc"):
+        np.testing.assert_allclose(u[mode], u["double"], rtol=1e-9, atol=1e-12 * np.abs(u["double"]).max())
+
+    m, _ = _pardiso_beam(monkeypatch, "auto")
+    assert m._factor.mode == "double"          # the default budget: plenty for this beam
+    m, _ = _pardiso_beam(monkeypatch, "auto", (peak["single"] + peak["double"]) / 2e9)
+    assert m._factor.mode == "single"
+    with pytest.raises(ValueError, match="unknown JIG_PARDISO_MODE"):
+        _pardiso_beam(monkeypatch, "quad")
+
+
+@needs_pardiso
+def test_single_precision_reaches_double_accuracy(monkeypatch):
+    """The single-precision factor alone is ~1e-3 off; conjugate gradients
+    on the double-precision K bring the residual down to the double
+    factor's."""
+    m, u = _pardiso_beam(monkeypatch, "single")
+    f = m._factor
+    b = m.F[m.free]
+    rough = f._precondition(b[:, None])[:, 0]
+    residual = lambda x: np.linalg.norm(f._matvec(x) - b) / np.linalg.norm(b)
+    assert residual(rough) > 1e-6
+    assert residual(u[m.free]) < 1e-11
+
+
+@needs_pardiso
+def test_out_of_core_files_go_with_the_factor(monkeypatch, tmp_path):
+    import gc
+    monkeypatch.setenv("JIG_PARDISO_OOC_DIR", str(tmp_path))
+    m, _ = _pardiso_beam(monkeypatch, "ooc")
+    (d,) = tmp_path.iterdir()
+    assert d.name.startswith("jig-pardiso-")
+    del m
+    gc.collect()
+    assert not any(tmp_path.iterdir())
+
+
+def test_physical_memory_is_read():
+    assert sparse.physical_memory() > 2**30

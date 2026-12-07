@@ -84,7 +84,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 284 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 297 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -704,13 +704,14 @@ deflection ≤ 0.6 mm, least mass.
 | Peak surface von Mises | 124 MPa (≤ 133) | 131 MPa (≤ 133) |
 | Tip deflection | 0.284 mm (≤ 0.6) | 0.392 mm (≤ 0.6) |
 
-Neither peak stress is converged. The generated shape's peak sits on a sharp
-edge at its bolt bosses and climbs as the grid refines, 102 MPa at 2 mm to
-134 MPa at 0.8 mm. Each example's README has the grid study.
+The generated shape's peak is not converged: it sits on a sharp edge at its
+bolt bosses and climbs as the grid refines, 102 MPa at 2 mm to 134 MPa at
+0.8 mm. Each example's README has the grid study.
 
-The parametric design's peak, on the underside of its strut, reads
-121-140 MPa on check grids from 2 mm to 0.8 mm: it passes at 1 mm and is
-4.6% over at 0.8 mm (its README has the table). Both examples check on a
+The parametric design's peak, on the underside of its strut, scatters
+without a trend: 121-140 MPa on check grids from 2 mm to 0.7 mm. It passes
+at 1 mm and 0.7 mm (132 MPa) and is 4.6% over at 0.8 mm (its README has
+the table). Both examples check on a
 finer grid and correct their limits from it, so the parametric one lands
 within 1 g on backends whose round-off differs. The generative example's
 README also explains how `generate` constrains stress: regional p-norm
@@ -786,6 +787,39 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
   | 2.0 mm | 80k | 0.5 s (+0.23 s once) | 8.9 s | 31 s |
 
   `JIG_SPARSE_SOLVER=superlu` (or `pardiso`) forces a solver.
+* **Grids too fine for memory.** The factor, not K, is what fills memory:
+  it grows faster than the grid (3.67 billion entries for the bracket at
+  0.7 mm, 30.7 GiB at PARDISO's peak in double precision). PARDISO's
+  analysis phase estimates that peak before factoring, and jig takes the
+  first mode that fits a budget, 60% of physical memory by default:
+  `double`; then `single`, a single-precision factor (half the memory) used
+  to precondition conjugate gradients in double precision, which converge
+  in 2-4 iterations to the same accuracy as `double`; then `ooc`, the
+  single-precision factor kept on disk. On a 32 GB machine this takes the
+  bracket's check from 0.8 mm (1.2 million unknowns, the finest that fitted)
+  to 0.7 mm (1.8 million, `single`, 16.6 GiB estimated peak, 6-7 minutes,
+  19.1 GiB peak working set). On the 1 mm check, forced into each mode, all
+  three read the same mass, stress and deflection:
+
+  | Mode (bracket check at 1 mm, 607k unknowns) | Analysis + factor | Whole check | Peak working set |
+  |---|---|---|---|
+  | `double` | 65 s | 98 s | 9.6 GiB |
+  | `single` | 33 s | 67 s | 6.6 GiB |
+  | `ooc` | 88 s | 145 s | 6.6 GiB |
+
+  `single` is also faster: the factorization moves half the data. `auto`
+  still starts at `double`, so results on grids that fit are unchanged to
+  the last bit. `ooc` holds in memory as much of the factor as the budget
+  allows (here all of it, so its working set matches `single`); it pays
+  off only for grids whose single-precision factor exceeds the budget.
+  `JIG_PARDISO_MODE=double|single|ooc` forces a mode, `JIG_PARDISO_MEMORY`
+  sets the budget in GB, and `JIG_PARDISO_OOC_DIR` the directory for
+  out-of-core files (default: the system temporary directory; the files
+  are deleted with the factor and need about as much disk as `single`
+  needs memory). `ooc` is not bitwise repeatable across thread counts (MKL's
+  out-of-core factorization ignores its reproducible mode; solutions agree
+  to about 1e-12), so it is meant for checks, not long optimizations.
+  ([theory §3.6](docs/theory.md))
 * **Printed materials are homogenized.** `OrthotropicMaterial` treats a
   print as a solid with one set of constants. It does not model perimeters,
   sparse infill, local bond quality, creep or softening near the glass
