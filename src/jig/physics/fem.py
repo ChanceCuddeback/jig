@@ -272,6 +272,7 @@ class LinearElastic:
         if self.fixed.size == 0:
             raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
+        self.scale = scale
         Q = self.basis.shape[0]
         sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
         if self._factor is None:
@@ -308,6 +309,13 @@ class LinearElastic:
             else:
                 x[np.ix_(r, self.free)] = self._factor.solve(b[r].T).T
         return x
+
+    def apply(self, v: np.ndarray) -> np.ndarray:
+        """K v with the full K of the last ``factorize``, supports not
+        applied: K u - F is then the reaction at the held DOFs."""
+        ve = np.asarray(v)[self.edof]                                       # (Ne, 24)
+        fe = self.E * np.einsum("eq,qij,ej->ei", self.scale, self.basis, ve, optimize=True)
+        return np.bincount(self.edof.ravel(), fe.ravel(), minlength=self.ndof)
 
     def adjoint(self, rhs: np.ndarray) -> np.ndarray:
         """Solve K lam = rhs (K symmetric) with homogeneous BCs at fixed DOFs."""

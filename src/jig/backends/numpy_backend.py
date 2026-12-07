@@ -37,7 +37,7 @@ from ..ops import NUMPY_OPS
 from ..physics.discretize import Discretization
 from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
-                         StressResponse, Volume)
+                         ReactionForce, ReactionMoment, StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 # fn(analysis, response) -> (value, {field: gradient}, peak or None)
@@ -281,6 +281,20 @@ def _displacement(an, r):
     u = fem.u[d.response_cases(r)[0]]
     l = d.mean_displacement_vector(r.region, r.direction, r.point)
     return l @ u, {"scale": an.adjoint_term(l, u)}, None
+
+
+@NumpyBackend.implements(ReactionForce)
+@NumpyBackend.implements(ReactionMoment)
+def _reaction(an, r):
+    """R = l . (F - K u) on the held DOFs (theory (7.5)).  F - K u vanishes
+    at the free DOFs for every design, so with K_ff lam = -(K l)_f,
+    dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a)."""
+    fem, d = an.fem, an.discretization
+    c = d.response_cases(r)[0]
+    u = fem.u[c]
+    l = d.reaction_vector(r.region, r.direction, getattr(r, "about", None))
+    value = l @ (fem.F[c] - fem.apply(u))
+    return value, {"scale": an.adjoint_term(-fem.apply(l), u, explicit=-fem.contract(l, u))}, None
 
 
 @NumpyBackend.implements(MaxVonMises)

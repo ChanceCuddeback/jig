@@ -175,6 +175,61 @@ class Displacement(Response):
 
 
 @dataclass(eq=False)
+class Reaction(Response):
+    """Base of ``ReactionForce`` and ``ReactionMoment``: what the supported
+    nodes of ``region`` pass to their supports, F - K u at those nodes
+    (theory manual (7.5)).
+
+    ``region`` is usually a support's own region (a bolt face, an insert's
+    bore); it may cover several supports, or part of one.  Only its held
+    degrees of freedom count, so it must contain some.  The value is what
+    the *part* pushes on the support; the support pushes back with its
+    negative.  With a symmetry plane it is the reaction of the full region,
+    mirror image included.  One load case, as for ``Displacement``."""
+
+    region: Region = None
+    direction: tuple = (0.0, 0.0, 1.0)
+    name: str = ""
+    case: str = ""
+
+    def __post_init__(self):
+        self.direction = tuple(float(v) for v in self.direction)
+        if len(self.direction) != 3 or not any(self.direction):
+            raise ModelError(f"{self.kind}: direction must be a nonzero 3-vector, got {self.direction}")
+
+
+@dataclass(eq=False)
+class ReactionForce(Reaction):
+    """Force (N) the part puts on the supports in ``region``, along
+    ``direction``: a bolt's or insert's pull-out, the clamp force on a face.
+    See ``Reaction``."""
+
+    unit: ClassVar[str] = "N"
+
+    def __post_init__(self):
+        super().__post_init__()
+        if not self.name:
+            self.name = _case_label(self, f"reaction_force[{self.region.name}]")
+
+
+@dataclass(eq=False)
+class ReactionMoment(Reaction):
+    """Moment (N*mm) the part puts on the supports in ``region``, about the
+    axis through ``about`` along ``direction``, right-handed: an insert's
+    torque-out about its own axis, or the prying moment on a bolt pattern.
+    See ``Reaction``."""
+
+    unit: ClassVar[str] = "N*mm"
+    about: tuple = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.about = tuple(float(v) for v in self.about)
+        if not self.name:
+            self.name = _case_label(self, f"reaction_moment[{self.region.name}]")
+
+
+@dataclass(eq=False)
 class StressResponse(Response):
     """Smooth estimate of the peak of a stress measure: the base of
     ``MaxVonMises`` and ``MaxFailureIndex``, which differ only in the

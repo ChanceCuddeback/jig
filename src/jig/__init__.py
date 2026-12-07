@@ -30,8 +30,8 @@ from .optimizers import (GCMMAOptimizer, MMAOptimizer, OCOptimizer, Optimizer,
                          available_optimizers, get_optimizer, register_optimizer)
 from .recorder import Recorder, RunReader, list_runs
 from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass, Maximize,
-                        MaxFailureIndex, MaxVonMises, Minimize, Region, RemoteLoad, StressResponse,
-                        Volume)
+                        MaxFailureIndex, MaxVonMises, Minimize, Reaction, ReactionForce,
+                        ReactionMoment, Region, RemoteLoad, StressResponse, Volume)
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 from .sweep import SweepResult, sweep
@@ -42,7 +42,8 @@ __all__ = [
     "Param", "Const", "EvalContext", "from_dict", "load", "geometry", "materials",
     "Study", "Domain", "Settings", "Region", "Fixed", "Force", "RemoteLoad",
     "Material", "ElasticMaterial", "OrthotropicMaterial",
-    "Mass", "Volume", "Compliance", "Displacement", "MaxVonMises", "MaxFailureIndex",
+    "Mass", "Volume", "Compliance", "Displacement", "ReactionForce", "ReactionMoment", "Reaction",
+    "MaxVonMises", "MaxFailureIndex",
     "StressResponse",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",

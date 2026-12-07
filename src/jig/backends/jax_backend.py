@@ -27,6 +27,7 @@ stiffness ratio of 1e-6 makes float32 solves unreliable.
 from __future__ import annotations
 
 import hashlib
+import threading
 from typing import Callable
 
 import numpy as np
@@ -36,8 +37,8 @@ from ..expr import EvalContext
 from ..ops import Ops
 from ..physics.discretize import Discretization
 from ..physics.fem import VON_MISES, LinearElastic
-from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
-                         StressResponse, Volume)
+from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises, Reaction,
+                         ReactionForce, ReactionMoment, StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 try:  # optional dependency
@@ -154,12 +155,16 @@ class JaxAnalysis(Analysis):
         self.free_mask = jnp.asarray(free)
         self.disp_vectors = {r.label: jnp.asarray(d.mean_displacement_vector(r.region, r.direction, r.point))
                              for r in self.responses if isinstance(r, Displacement)}
+        self.reaction_vectors = {r.label: jnp.asarray(d.reaction_vector(r.region, r.direction,
+                                                                        getattr(r, "about", None)))
+                                 for r in self.responses if isinstance(r, Reaction)}
         # Load cases each response reads (indices into the rows of F and u).
         self.case_idx = {r.label: d.response_cases(r) for r in self.responses if hasattr(r, "case")}
         # The two material models: stiffness basis and stress sample matrices.
         self.models = {"shape": (d.K_sub, jnp.asarray(d.DB_sub)),
                        "density": (d.K_el, jnp.asarray(d.DB_el))}
         self._solves = {k: self._make_solve(basis) for k, (basis, _) in self.models.items()}
+        self.bases = {k: jnp.asarray(basis) for k, (basis, _) in self.models.items()}
 
         wrap = jax.jit if backend.jit else (lambda f: f)
         self._fwd = wrap(self._forward)
@@ -183,8 +188,17 @@ class JaxAnalysis(Analysis):
             fem = LinearElastic(d.grid, E, d.D_hat, d.penal, d.emin, basis=basis_np)
             fem.set_bcs(d.fixed, d.F)
             cache = {"key": None}
+            # XLA may run the forward and the adjoint callbacks at once when
+            # the adjoint's right-hand side does not wait on u (a reaction's,
+            # -K l, does not).  They share one factorization, and PARDISO
+            # corrupts memory when called on it from two threads: one at a time.
+            lock = threading.RLock()
 
             def host_solve(scale, rhs):
+                with lock:
+                    return _host_solve(scale, rhs)
+
+            def _host_solve(scale, rhs):
                 # Under jacrev the backward pass is vmapped over the responses:
                 # rhs arrives as (R, C, ndof) with scale (1, Ne, Q), and every
                 # response's adjoints go to the solver in one call.
@@ -273,7 +287,7 @@ class JaxAnalysis(Analysis):
         measures = {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
                     for label, m in self.stress_measures.items()}
         state = {"rho": vol, "vol": vol, "ws": ws, "u": u, "vm": vm, "measures": measures,
-                 "analysis": self}
+                 "scale": scale, "kind": kind, "analysis": self}
         vals, peaks = [], []
         for i, r in enumerate(self.responses):
             v, peak = self.backend._impls[type(r)](state, r, scales[i])
@@ -363,6 +377,19 @@ def _compliance(state, r, scale):
 def _displacement(state, r, scale):
     an = state["analysis"]
     return an.disp_vectors[r.label] @ state["u"][an.case_idx[r.label][0]], None
+
+
+@JaxBackend.implements(ReactionForce)
+@JaxBackend.implements(ReactionMoment)
+def _reaction(state, r, scale):
+    """l . (F - K u), with K assembled from the run's weights (theory (7.5))."""
+    an = state["analysis"]
+    c = an.case_idx[r.label][0]
+    basis = an.bases[state["kind"]]
+    u = state["u"][c]
+    fe = an.discretization.E0 * jnp.einsum("eq,qij,ej->ei", state["scale"], basis, u[an.edof])
+    Ku = jnp.zeros(an.discretization.ndof).at[an.edof].add(fe)
+    return an.reaction_vectors[r.label] @ (an.F[c] - Ku), None
 
 
 @JaxBackend.implements(MaxVonMises)

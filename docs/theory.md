@@ -74,6 +74,10 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$ | A load's total force, moment and point of application (§3.4) |
 | $N_\Gamma,\ \bar{\mathbf x}_\Gamma,\ \mathbf r_a,\ \mathbf J_\Gamma$ | A load region's node count, node centroid, node offsets from it, and polar inertia tensor (3.4a) |
 | $\bar{\mathbf u}_\Gamma,\ \boldsymbol\vartheta_\Gamma$ | A region's mean displacement and least-squares rotation (7.3a) |
+| $T_\Gamma,\ \boldsymbol\gamma,\ \mathbf x_c$ | Reaction a region's supports take (force or moment), its DOF weights, and the moment axis's point (7.5) |
+| $\tilde{\mathbf K},\ \mathcal H$ | Full stiffness matrix with no supports applied, and the set of held DOFs (7.5) |
+| $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$ | A bolt's clearance hole, head, bearing (head or washer) and tool diameters (§9.1) |
+| $t_{\text{boss}},\ t_{\text{seat}}$ | Boss wall round the clearance hole, and least margin round the bearing face (§9.1) |
 | $\mathbf K$ | Global stiffness matrix (free-free block after constraints) |
 | $\mathbf L,\ \hat{\mathbf L}$ | Cholesky factor of $\mathbf K_{ff}$, in double and in single precision (§3.6) |
 | $\mathbf D_0 = E_0 \hat{\mathbf D}$ | Elasticity matrix (Voigt, grid axes), $E_0$ reference modulus, $\hat{\mathbf D}$ unit elasticity |
@@ -417,6 +421,8 @@ problem then holds:
   $\varsigma = 2$.
 - **Mean displacements** (§7.3) average over the full region; a mirrored
   node contributes its mirror displacement, with the sign of $u_y$ reversed.
+- **Reactions** (§7.5) are the full region's: a mirrored node's reaction is
+  the mirror of its source's, and the plane's own normal reaction is left out.
 
 ### 3.6 Linear solve
 
@@ -816,6 +822,63 @@ them ($\partial R/\partial\omega_{ek}$ in (8.4), say) also sums over the cases.
 (7.4a) is exact. The loads do not depend on the design, so no
 $\partial\mathbf f/\partial\mathbf s$ term appears.
 
+### 7.5 Reaction at a support
+
+What a part puts on a support: a bolt's or insert's pull-out, the clamp
+force on a mating face, the torque on an insert. Let $\tilde{\mathbf K}$ be
+the full stiffness matrix with no supports applied, and $\mathcal H$ the
+held DOFs (§3.4). At a held DOF, $\tilde{\mathbf K}\mathbf u - \mathbf f$ is
+the force the support puts on the part; at a free DOF it is zero
+(equilibrium). The part puts the opposite on the support, so
+
+$$
+T_\Gamma = \boldsymbol\gamma^{\mathsf T}\big(\mathbf f^{(\ell)} - \tilde{\mathbf K}\mathbf u^{(\ell)}\big),
+\qquad
+\boldsymbol\gamma_a =
+\begin{cases}
+\mathbf d & \text{force along } \mathbf d\ \ [\text{N}],\\
+\mathbf d\times(\mathbf x_a - \mathbf x_c) & \text{moment about the axis through } \mathbf x_c \text{ along } \mathbf d\ \ [\text{N·mm}],
+\end{cases}
+\tag{7.5}
+$$
+
+for the nodes $a$ of the region $\Gamma$, restricted to $\mathcal H$
+($\boldsymbol\gamma$ is zero at every other DOF). The moment form follows
+from $\mathbf d\cdot\big((\mathbf x_a - \mathbf x_c)\times\mathbf R_a\big) = \mathbf R_a\cdot\big(\mathbf d\times(\mathbf x_a - \mathbf x_c)\big)$.
+$\ell$ is the response's one load case, as for (7.3).
+
+**Sensitivity.** The supports hold $\mathbf u_{\mathcal H} = \mathbf 0$ for every design, and
+$(\tilde{\mathbf K}\mathbf u - \mathbf f)_f = \mathbf 0$ gives
+$\mathbf K_{ff}\,\partial\mathbf u_f/\partial s_{ek} = -\big(\partial\tilde{\mathbf K}/\partial s_{ek}\,\mathbf u\big)_f$. Then
+
+$$
+\frac{\mathrm dT_\Gamma}{\mathrm ds_{ek}}
+= -E_0\,\boldsymbol\gamma_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e - E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e,
+\qquad
+\mathbf K_{ff}\boldsymbol\lambda_f = -\big(\tilde{\mathbf K}\boldsymbol\gamma\big)_f,\quad \boldsymbol\lambda_{\mathcal H} = \mathbf 0 .
+\tag{7.5a}
+$$
+
+This is (7.4) with an explicit partial ($-\boldsymbol\gamma^{\mathsf T}\partial\tilde{\mathbf K}\mathbf u$)
+and the adjoint load $-\tilde{\mathbf K}\boldsymbol\gamma$, which is nonzero
+only at the free DOFs next to the region. It is exact. With one support the
+reaction is fixed by statics and the gradient is zero; with several
+supports, or a support and a symmetry plane, it says how the stiffness moves
+load between them.
+
+**Symmetry.** The reaction at a node's mirror image is the mirror of its
+own. So an image at $\mathbf x_a'$ adds $\operatorname{diag}(1,-1,1)\,\boldsymbol\gamma(\mathbf x_a')$
+to node $a$'s weight (for `symmetry="y"`; the reversed component is the
+plane's normal). A node on the plane is its own image. The half model carries
+half of its in-plane reaction, which therefore counts twice. Its normal
+reaction is left out: in the full part it is zero by symmetry, and in the
+half model it belongs to the plane's constraint, not to a support.
+
+The adjoint load $-\tilde{\mathbf K}\boldsymbol\gamma$ does not depend on
+$\mathbf u$, so JAX may run the forward and adjoint host solves at the same
+time, on different threads. They share one factorization, and the host
+solve takes a lock to keep them one at a time (§14).
+
 ---
 
 ## 8. Stress: aggregation, relaxation, normalization, recovery
@@ -1094,7 +1157,20 @@ physical $\bar{\boldsymbol\rho}$.
 Each interface compiles to a solid region, a void region, and boundary
 conditions:
 
-- **`BoltHole`:** boss solid, bore and head access void, mating annulus clamped.
+- **`BoltHole`:** boss solid, bore and head access void, mating annulus
+  clamped. The `Fastener` sizes them. The boss radius is
+  $\max(d_{\text{cl}}/2 + t_{\text{boss}},\ d_{\text{bear}}/2 + t_{\text{seat}})$,
+  with $d_{\text{cl}}$ the clearance hole, $d_{\text{bear}}$ the head's or
+  washer's outside diameter and $t_{\text{seat}}$ the seat margin (1 mm), so
+  what bears on the seat always has material under it. The access void
+  starts at the seat with diameter
+  $\max(d_{\text{bear}},\ d_{\text{head}},\ d_{\text{tool}}) + 2$ mm, where a
+  hex head's tool is a drive socket and a key-driven head's fits inside it.
+  It runs on without end, or for the head height plus the tool's reach. A
+  countersunk head sinks into the seat: the void adds a 90° cone from
+  $d_{\text{head}}$ at the seat to $d_{\text{cl}}$ at depth
+  $(d_{\text{head}} - d_{\text{cl}})/2$, and the boss must be at least
+  $t_{\text{seat}}$ deeper than that.
 - **`LoadPad`:** pad solid, face loaded.
 - **`KeepOut`:** void.
 - **`KeepIn`:** solid.
@@ -1389,8 +1465,14 @@ exported, re-analysed with model A, and composed with exact interfaces.
    \qquad k = h/2,
    \tag{11.2}
    $$
-   then intersected with the envelope if there is one. Solids are blended
-   in; voids are cut sharply, so bores are exact cylinders.
+   then intersected with the domain box $D$ and with the envelope if there
+   is one. Solids are blended in; voids are cut sharply, so bores are exact
+   cylinders. The zero padding of step 1 puts the $\tau$ iso-surface of a
+   field that is full at a wall up to $(\tfrac12 - \tau)h$ *outside* the
+   wall when $\tau < \tfrac12$. Without the cut, a mating face on a wall
+   would have material proud of its plane. The analysis has no sub-cells
+   outside $D$, so the cut changes the exported shape but not its analysed
+   response.
 4. **Level by volume matching.** Choose $\tau$ so that the shape holds the
    same material as the density model:
    $$
@@ -1672,6 +1754,14 @@ Other tests cover:
   the point's motion to $10^{-10}$, on the full and the half model; half and
   full models agree to $10^{-9}$ under load; its gradient matches finite
   differences on both material models, and JAX matches NumPy.
+- **Reactions** (7.5) (`tests/test_reactions.py`): on a clamped cantilever
+  they equal the load and its moment about the wall to $10^{-6}$; on a beam
+  clamped at both ends the two clamps' forces add up to the load; half and
+  full models agree to $10^{-6}$. (7.5a) matches central finite
+  differences on model A (that beam, full and half, and the bracket's two
+  bolt rows) and on model B. JAX (direct and CG) matches NumPy.
+- **Generated shapes stay inside $D$** (§11): cut at $\tau = 0.3$, a field
+  full to the walls has no material past any wall.
 - **Plain element:** against Timoshenko beam theory.
 
 ### 13.2 Known limitations
@@ -1784,12 +1874,15 @@ Other tests cover:
 | $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
 | (7.4), every response's $\boldsymbol\lambda$ in one solve | `NumpyAnalysis.adjoint_term`, `_solve_adjoints`; JAX `host_solve` (batched callback); `SOLVE_BATCH_BYTES` | `backends/numpy_backend.py`, `backends/jax_backend.py`, `physics/fem.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
+| $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$ | `ReactionForce`, `ReactionMoment(about=...)`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
+| $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction` (both backends); the lock in JAX `host_solve` | `physics/fem.py`, `backends/` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
 | $\sigma^\star$ | `Evaluation.peaks`, `surface_stress` | `Discretization` |
 | $\boldsymbol\rho,\ \tilde{\boldsymbol\rho},\ \bar{\boldsymbol\rho}$ | `z`, `xt` / `filtered(z)`, `rho` | `topology.py` `DesignMap` |
 | $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
+| $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$; $t_{\text{boss}},\ t_{\text{seat}}$ (§9.1) | `Fastener.clearance`, `.head_diameter`, `.bearing_diameter`, `.tool`, `.access_diameter`; `BoltHole.boss`, `.seat`, `.outer_radius` | `fasteners.py`, `interfaces.py` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
 | $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |

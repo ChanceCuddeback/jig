@@ -154,10 +154,10 @@ class Discretization:
                 raise ModelError(f"response {response.label!r} asks for load case {case!r}; the "
                                  f"study's cases are {self.cases}")
             return [self.cases.index(case)]
-        from ..responses import Displacement
-        if isinstance(response, Displacement) and len(self.cases) > 1:
+        from ..responses import Displacement, Reaction
+        if isinstance(response, (Displacement, Reaction)) and len(self.cases) > 1:
             raise ModelError(f"response {response.label!r}: the study has load cases {self.cases}; "
-                             "give case=... (one Displacement per case to limit all of them)")
+                             f"give case=... (one {response.kind} per case to limit all of them)")
         return list(range(len(self.cases)))
 
     def inside(self, phi: np.ndarray, shift: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
@@ -305,6 +305,47 @@ class Discretization:
             sign = -1.0 if i == a else 1.0   # the mirror image moves the other way along the axis
             l[3 * np.arange(self.grid.n_nodes) + i] = d[i] * (half + sign * mirror) / n_full
         return l
+
+    def reaction_vector(self, region: "Region", direction, about=None) -> np.ndarray:
+        """``l`` such that ``l @ (F - K u)`` is the reaction the part puts on
+        the supports in ``region``: the force along ``direction``, or with
+        ``about`` the moment about the axis through it along ``direction``
+        (theory manual (7.5)).  ``l`` is zero off the held DOFs.
+
+        Each node's weight is the unit vector ``d`` for a force, and
+        ``d x (x - about)`` for a moment, since d . ((x - about) x R) =
+        R . (d x (x - about)).  With a symmetry plane the reaction at a
+        node's mirror image is the mirror of its own, so an image at x'
+        adds ``flip(w(x'))``.  A node on the plane is its own image: its
+        in-plane reaction (half of it in the analysed model) counts twice,
+        and its normal one is left out: by symmetry the full part's is zero,
+        and the analysed half's belongs to the plane's constraint."""
+        d = np.asarray(direction, float)
+        d = d / np.linalg.norm(d)
+
+        def weights(x):
+            if about is None:
+                return np.broadcast_to(d, x.shape)
+            return np.cross(d, x - np.asarray(about, float))
+
+        l = np.zeros((self.grid.n_nodes, 3))
+        here = self._select(region)
+        l[here] += weights(self.nodes[here])
+        a = self.symmetry_axis
+        if a is not None:
+            there = self._select(region, mirrored=True)
+            flip = np.ones(3)
+            flip[a] = -1.0
+            l[there] += flip * weights(self._mirrored_nodes()[there])
+            here = here | there
+        held = np.zeros(self.ndof, bool)
+        held[self.fixed] = True
+        if a is not None:   # the plane's own normal constraint is not a support
+            held[3 * np.flatnonzero(self._on_plane()) + a] = False
+        if not held.reshape(-1, 3)[here].any():
+            raise ModelError(f"region {region.name!r} holds no supported nodes, so it carries no "
+                             "reaction; give it a support's region")
+        return l.ravel() * held
 
     def _on_plane(self) -> np.ndarray:
         a = self.symmetry_axis
