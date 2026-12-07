@@ -145,21 +145,38 @@ class NumpyAnalysis(Analysis):
         phi = self.study.geometry.sdf(ctx, tuple(ad.Dual(pts[:, i]) for i in range(3)))
         a, da_dphi = d.inside(phi.v)          # fill of each sub-cell
         ws, dws_dphi = d.inside(phi.v, shift=1.0)   # stress samples: on the surface counts fully
+        # Inclusions (theory (5.6)): the part's material is only what lies
+        # outside them, min(a, 1 - beta), and they add their own stiffness.
+        # In an insert's hole a is already 1 - beta; where the part is solid
+        # under an inclusion, the inclusion replaces it.
+        da_dphi_part, dws_dphi_part = da_dphi, dws_dphi
+        if d.incl_fill is not None:
+            room = (1.0 - d.incl_fill).ravel()
+            da_dphi_part = np.where(a < room, da_dphi, 0.0)
+            dws_dphi_part = np.where(ws < room, dws_dphi, 0.0)
+            a, ws = np.minimum(a, room), np.minimum(ws, room)
         ws = np.maximum(ws, 1e-9)
         scale = d.emin + (1.0 - d.emin) * a
+        if d.incl_fill is not None:
+            scale = scale + (d.incl_fill * d.incl_scale).ravel()
         model = Model(a.reshape(Ne, Q).mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q),
                       d.DB_sub, "shape")
         if not P:
             return model, None
         dphi = ad.stack_grad(phi, P)              # (P, Ne*Q)
-        da = (dphi * da_dphi).reshape(P, Ne, Q)
-        dws = (dphi * dws_dphi).reshape(P, Ne, Q)
+        da = (dphi * da_dphi_part).reshape(P, Ne, Q)
+        dws = (dphi * dws_dphi_part).reshape(P, Ne, Q)
         return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws}
 
     def density_model(self, rho: np.ndarray) -> Model:
         d = self.discretization
         scale = d.emin + (1.0 - d.emin) * rho ** d.penal
-        return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density")
+        if d.incl_fill_el is None:
+            return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density")
+        keep = 1.0 - d.incl_fill_el                     # theory (6.3): the inclusions' share
+        scale = keep * scale + d.incl_fill_el * d.incl_scale_el
+        vol = rho * keep
+        return Model(vol, scale[:, None], np.maximum(vol, 1e-9)[:, None], d.DB_el, "density")
 
     # -- solve and respond ----------------------------------------------------------
     def _physics(self, model: Model, values: dict, gradients: bool = True):
@@ -233,18 +250,19 @@ class NumpyAnalysis(Analysis):
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
         d = self.discretization
         out, vm_field = self._physics(self.density_model(rho), {}, gradients)
-        dscale = (1.0 - d.emin) * d.penal * rho ** (d.penal - 1.0)
+        keep = 1.0 if d.incl_fill_el is None else 1.0 - d.incl_fill_el
+        dscale = keep * (1.0 - d.emin) * d.penal * rho ** (d.penal - 1.0)
 
         def chain(g):
             if not gradients:
                 return np.zeros(0)
             total = np.zeros_like(rho)
             if "vol" in g:
-                total += g["vol"]
+                total += g["vol"] * keep
             if "scale" in g:
                 total += g["scale"][:, 0] * dscale
             if "ws" in g:
-                total += g["ws"][:, 0]
+                total += g["ws"][:, 0] * keep
             return total
         return self._evaluation(out, vm_field, chain, {}, [], "density")
 

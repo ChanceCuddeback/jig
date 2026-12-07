@@ -27,7 +27,7 @@ from .expr import Node
 from .fasteners import Fastener
 from .geometry import Shape
 from .materials import ElasticMaterial
-from .responses import Fixed, Force, Region, RemoteLoad
+from .responses import Fixed, Force, Inclusion, ReactionForce, ReactionMoment, Region, RemoteLoad
 from .study import Domain, Settings, Study
 
 _FAR = 1_000.0  # "through everything" length for clearance volumes, mm
@@ -76,6 +76,10 @@ class Interface(Node):
         return []
 
     def loads(self) -> list:
+        return []
+
+    def inclusions(self) -> list:
+        """Bodies of other material it puts in the part (``Inclusion``)."""
         return []
 
 
@@ -173,6 +177,180 @@ class BoltHole(Interface):
 
     def supports(self):
         return [Fixed(self.region)] if self.fixed else []
+
+
+@dataclass(eq=False)
+class HeatSetInsert(Interface):
+    """A threaded insert melted into the part (brass, by default), and the
+    screw in it.
+
+    ``at`` is the centre of the insert's top, flush with the mating face,
+    and ``axis`` the face's outward normal.  ``diameter`` and ``length`` are
+    the insert's, from its datasheet; the pilot hole runs ``extra`` deeper,
+    and the boss keeps ``wall`` of the part round it and ``floor`` under it.
+
+    The insert is an ``Inclusion`` (theory manual §5.5), modelled solid:
+    the screw fills its bore.  Two regions read and carry its loads:
+    ``screw`` (the nodes inside the thread's diameter, along the insert)
+    and ``face`` (the mating annulus round it).
+
+    * ``fixed=True``: the screw holds the part (a mount): ``screw`` is held,
+      and with ``clamp_face`` the face too (bonded: the linear stand-in for
+      contact, sound while the face stays in compression).
+    * ``fixed=False``: the screw carries ``force`` and ``moment`` (one
+      vector, or a dict per load case) into the part, acting at ``about``
+      (default: ``at``), spread over ``screw`` as a ``RemoteLoad``.
+
+    ``preload`` (N, or a dict per load case) is the screw's tension: it
+    pulls the insert out along ``axis`` and the mating part pushes ``face``
+    in, a pair that balances itself.  On a fixed insert the screw is the
+    support, so it supplies the pull and only the face's push is a load.
+    With both ``screw`` and ``face`` held the preload would act on held
+    nodes only, so that is refused.
+
+    ``pull_out()`` and ``torque_out()`` are the responses to limit against
+    the insert's rated pull-out force and torque: what the plastic puts on
+    the insert, against the screw (fixed inserts only)."""
+
+    name: str
+    at: tuple
+    axis: str = "+z"
+    size: str = "M3"             # thread; the screw's nominal diameter
+    diameter: float = 0.0        # insert's outside diameter, mm (datasheet)
+    length: float = 0.0          # insert's length, mm (datasheet)
+    wall: float = 2.0            # part round the insert, mm
+    extra: float = 1.0           # pilot hole past the insert, mm
+    floor: float = 1.0           # part under the pilot hole, mm
+    material: object = None      # default: brass C36000
+    fixed: bool = True
+    clamp_face: bool = True
+    preload: float | dict = 0.0
+    force: tuple | dict = (0.0, 0.0, 0.0)
+    moment: tuple | dict = (0.0, 0.0, 0.0)
+    about: tuple | None = None
+
+    def __post_init__(self):
+        self.at = tuple(float(v) for v in self.at)
+        _axis(self.axis)
+        if not (self.diameter > 0 and self.length > 0):
+            raise ModelError(f"HeatSetInsert {self.name!r}: give the insert's diameter and length "
+                             "(mm) from its datasheet")
+        if self.thread >= self.diameter:
+            raise ModelError(f"HeatSetInsert {self.name!r}: a {self.size} thread does not fit in a "
+                             f"{self.diameter} mm insert")
+        for f in ("wall", "extra", "floor"):
+            if getattr(self, f) < 0:
+                raise ModelError(f"HeatSetInsert {self.name!r}: {f} must not be negative")
+        if self.material is None:
+            from .materials import BRASS_C36000
+            self.material = BRASS_C36000
+        self.force, self.moment = _per_case(self.force), _per_case(self.moment)
+        if not isinstance(self.preload, dict):
+            self.preload = float(self.preload)
+        else:
+            self.preload = {str(k): float(v) for k, v in self.preload.items()}
+        if self.about is not None:
+            self.about = tuple(float(v) for v in self.about)
+        carries = any(self.force) if not isinstance(self.force, dict) else bool(self.force)
+        carries |= any(self.moment) if not isinstance(self.moment, dict) else bool(self.moment)
+        if self.fixed and carries:
+            raise ModelError(f"HeatSetInsert {self.name!r}: a fixed insert holds the part; give "
+                             "force or moment only with fixed=False")
+        if self.fixed and self.clamp_face and self._has_preload():
+            raise ModelError(f"HeatSetInsert {self.name!r}: with the screw and the face both held, "
+                             "preload acts on held nodes only and does nothing; set "
+                             "clamp_face=False to model it")
+
+    def _has_preload(self) -> bool:
+        return any(self.preload.values()) if isinstance(self.preload, dict) else bool(self.preload)
+
+    @property
+    def thread(self) -> float:
+        try:
+            return float(self.size.lstrip("Mm"))
+        except ValueError:
+            raise ModelError(f"HeatSetInsert {self.name!r}: size must be a metric thread like "
+                             f"'M3', got {self.size!r}") from None
+
+    @property
+    def outer_radius(self) -> float:
+        return self.diameter / 2 + self.wall
+
+    def _along(self, radius, start, length) -> G.Cylinder:
+        """Cylinder of ``radius`` from ``start`` mm below the face, ``length`` deep."""
+        letter, n = _axis(self.axis)
+        return _cyl(np.asarray(self.at) - n * start, -n, letter, radius, length)
+
+    def solid(self):
+        return self._along(self.outer_radius, 0.0, self.length + self.extra + self.floor)
+
+    def void(self):
+        # The pilot hole, from 1 mm proud of the face so the cut opens cleanly.
+        return self._along(self.diameter / 2, -1.0, self.length + self.extra + 1.0)
+
+    def inclusions(self):
+        return [Inclusion(self.name, self._along(self.diameter / 2, 0.0, self.length), self.material)]
+
+    @property
+    def screw(self) -> Region:
+        """The screw in the insert: nodes inside the thread's diameter."""
+        return Region(f"{self.name}.screw", self._along(self.thread / 2, 0.0, self.length))
+
+    @property
+    def face(self) -> Region:
+        """The mating annulus round the insert."""
+        letter, _ = _axis(self.axis)
+        disk = G.Cylinder(self.at, self.outer_radius, 1.0, letter)
+        hole = G.Cylinder(self.at, self.diameter / 2, 2.0, letter)
+        return Region(f"{self.name}.face", G.Difference(disk, hole))
+
+    def supports(self):
+        if not self.fixed:
+            return []
+        return [Fixed(self.screw)] + ([Fixed(self.face)] if self.clamp_face else [])
+
+    def pull_out(self, case: str = "") -> "ReactionForce":
+        """Force (N) pulling the insert out of the part: what the part puts
+        on the screw, along -axis (theory manual (7.5))."""
+        self._check_fixed("pull_out")
+        _, n = _axis(self.axis)
+        return ReactionForce(self.screw, tuple(-n), name=f"pull_out[{self.name}]", case=case)
+
+    def torque_out(self, case: str = "") -> "ReactionMoment":
+        """Torque (N*mm) about the insert's axis that the part puts on the
+        screw, right-handed about ``axis``."""
+        self._check_fixed("torque_out")
+        _, n = _axis(self.axis)
+        return ReactionMoment(self.screw, tuple(n), about=self.at, name=f"torque_out[{self.name}]",
+                              case=case)
+
+    def _check_fixed(self, what):
+        if not self.fixed:
+            raise ModelError(f"HeatSetInsert {self.name!r}: {what} reads the screw's reaction, so the "
+                             "insert must be fixed=True")
+
+    def loads(self):
+        _, n = _axis(self.axis)
+        out = []
+        pre = self.preload if isinstance(self.preload, dict) else {"": self.preload}
+        for case, p in pre.items():
+            if p:
+                if not self.fixed:       # a fixed screw is the support: it supplies the pull
+                    out.append(Force(self.screw, tuple(n * p), case))
+                out.append(Force(self.face, tuple(-n * p), case))
+        if not self.fixed:
+            if isinstance(self.force, dict) or isinstance(self.moment, dict):
+                forces = self.force if isinstance(self.force, dict) else {}
+                moments = self.moment if isinstance(self.moment, dict) else {}
+                cases = list(dict.fromkeys([*forces, *moments]))
+            else:
+                forces, moments, cases = {"": self.force}, {"": self.moment}, [""]
+            zero = (0.0, 0.0, 0.0)
+            for case in cases:
+                f, m = forces.get(case, zero), moments.get(case, zero)
+                if any(f) or any(m):
+                    out.append(RemoteLoad(self.screw, self.about or self.at, f, m, case))
+        return out
 
 
 @dataclass(eq=False)
@@ -300,4 +478,5 @@ class Part(Node):
             supports=[s for i in self.interfaces for s in i.supports()],
             loads=[ld for i in self.interfaces for ld in i.loads()],
             objective=self.objective, constraints=list(self.constraints),
-            settings=self.settings, name=self.name, monitor=list(self.monitor))
+            settings=self.settings, name=self.name, monitor=list(self.monitor),
+            inclusions=[c for i in self.interfaces for c in i.inclusions()])

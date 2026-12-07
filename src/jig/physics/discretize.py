@@ -133,6 +133,8 @@ class Discretization:
         # Density model (topology optimization).
         self.K_el = self.ke[None]                                              # (1, 24, 24)
         self.DB_el = (self.D0 @ self.B0)[None]                                 # (1, 6, 24)
+        self.incl_fill, self.incl_scale, self.incl_fill_el, self.incl_scale_el = \
+            self._inclusion_fields(study.inclusions)
         self._region_cache: dict[int, np.ndarray] = {}
         # Load cases: names in order of first use; F is one load vector per case.
         self.cases = load_case_names(study.loads)
@@ -180,6 +182,38 @@ class Discretization:
         u = np.clip(shift - phi / w, -1.0, 1.0)
         H = np.where(u < 0, 0.5 * (1 + u) ** 2, 1 - 0.5 * (1 - u) ** 2)
         return H, -(1.0 - np.abs(u)) / w
+
+    def _inclusion_fields(self, inclusions):
+        """Fill ``beta`` (Ne, Q) of the inclusions at the sub-cells and the
+        stiffness weight ``m`` (Ne, Q) they put there, E_incl / E0 (theory
+        (5.6)); and their element means for the density model, ``beta_e``
+        and ``m_e`` (the fill-weighted mean modulus ratio).  Where
+        inclusions overlap the stiffer one wins.  Without inclusions all
+        four are None, and the models are unchanged."""
+        if not inclusions:
+            return None, None, None, None
+        Ne, Q = self.grid.n_elements, self.xi_sub.shape[0]
+        beta, m = np.zeros(Ne * Q), np.zeros(Ne * Q)
+        names = set()
+        for inc in sorted(inclusions, key=lambda i: i.modulus()):     # stiffest last: it wins
+            if inc.name in names:
+                raise ModelError(f"two inclusions are both named {inc.name!r}")
+            names.add(inc.name)
+            # The part's smoothed fill (5.2), not a sharp inside test.  In an
+            # insert's hole the two fills then add up to one across the wall,
+            # so the bond has no soft layer; and a face through sub-cell
+            # centres (a round-number tie) does not jump a whole sub-cell.
+            b, _ = self.inside(inc.shape.evaluate(self.sub_points))
+            ratio = inc.modulus() / self.E0
+            m = np.where(b > 0, ratio, m)
+            beta = np.maximum(beta, b)
+        if not beta.any():
+            names = ", ".join(sorted(names))
+            raise ModelError(f"inclusions {names} lie outside the analysed domain")
+        beta, m = beta.reshape(Ne, Q), m.reshape(Ne, Q)
+        beta_e = beta.mean(1)
+        m_e = np.where(beta_e > 0, (beta * m).sum(1) / np.maximum(beta.sum(1), 1e-300), 0.0)
+        return beta, m, beta_e, m_e
 
     # -- regions ---------------------------------------------------------------
     def _select(self, region: "Region", mirrored: bool = False) -> np.ndarray:

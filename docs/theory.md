@@ -75,6 +75,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $N_\Gamma,\ \bar{\mathbf x}_\Gamma,\ \mathbf r_a,\ \mathbf J_\Gamma$ | A load region's node count, node centroid, node offsets from it, and polar inertia tensor (3.4a) |
 | $\bar{\mathbf u}_\Gamma,\ \boldsymbol\vartheta_\Gamma$ | A region's mean displacement and least-squares rotation (7.3a) |
 | $T_\Gamma,\ \boldsymbol\gamma,\ \mathbf x_c$ | Reaction a region's supports take (force or moment), its DOF weights, and the moment axis's point (7.5) |
+| $F_{\text{pre}},\ \hat{\mathbf n}$ | A heat-set insert's screw preload and its axis (§9.1) |
 | $\tilde{\mathbf K},\ \mathcal H$ | Full stiffness matrix with no supports applied, and the set of held DOFs (7.5) |
 | $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$ | A bolt's clearance hole, head, bearing (head or washer) and tool diameters (§9.1) |
 | $t_{\text{boss}},\ t_{\text{seat}}$ | Boss wall round the clearance hole, and least margin round the bearing face (§9.1) |
@@ -97,6 +98,8 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $n_c$ | Finite-cell sub-cells per voxel edge; $Q = n_c^3$ sub-cells per element |
 | $k \in \{1,\dots,Q\}$ | Sub-cell index; $\boldsymbol\xi_k$ sub-cell centre, $\mathbf x_{ek}$ its position in element $e$ |
 | $\alpha_{ek}$ | Fill (inside-ness) of sub-cell $k$ of element $e$ |
+| $\phi_I,\ \beta_{ek},\ m$; $\beta_e,\ m_e$ | An inclusion's SDF, fill and stiffness weight $E_I/E_0$; their element means (§5.5, (6.3)) |
+| $\alpha^{\text{p}}_{ek}$ | The part's fill outside the inclusions, $\min(\alpha_{ek}, 1-\beta_{ek})$ (5.6) |
 | $\boldsymbol\rho \in [0,1]^{n}$ | Design variables, one per free voxel (generation) |
 | $\tilde{\boldsymbol\rho}$ | Filtered density |
 | $\bar{\boldsymbol\rho}$ | Physical (projected) density |
@@ -684,6 +687,67 @@ $$
 This separation of geometry (fields) from physics (field partials) is the
 architectural core: the physics never sees $\boldsymbol\theta$.
 
+### 5.5 Inclusions
+
+An inclusion is a fixed body of another material inside the part: a
+heat-set insert, a pressed-in bushing (`Inclusion`, in `Study.inclusions`).
+It has no design parameters. Its fill $\beta_{ek} = H\big(-\phi_I(\mathbf x_{ek})/w\big)$
+uses the part's ramp (5.2), and its stiffness weight is
+$m = E_I/E_0$, its modulus over the part's reference modulus (the
+stiffest wins where inclusions overlap). The part's own material is what
+lies outside the inclusion, and the fields (5.3) become
+
+$$
+\alpha^{\text{p}}_{ek} = \min(\alpha_{ek},\ 1-\beta_{ek}),
+\qquad
+v_e = \frac1Q\sum_k\alpha^{\text{p}}_{ek},
+\qquad
+s_{ek} = \epsilon + (1-\epsilon)\,\alpha^{\text{p}}_{ek} + \beta_{ek}\,m,
+\qquad
+\omega_{ek} = \max\!\big(\min(\omega^0_{ek},\ 1-\beta_{ek}),\ 10^{-9}\big),
+\tag{5.6}
+$$
+
+with $\omega^0$ the weight of (5.3). An insert sits in a hole of the part,
+so at the hole's wall $\alpha = 1-\beta$ (the hat ramps of the hole and of
+the inclusion are complementary). Then $\alpha^{\text{p}} = \alpha$, and the
+two fills add up to one: there is no soft layer between them. An insert of
+the part's own material gives back the solid part, to $\epsilon\beta$. Where
+the part is solid under an inclusion ($\alpha = 1$), the inclusion replaces
+it. The inclusion's mass and stress are not the part's, so $v$ and $\omega$
+leave it out.
+
+**Derivatives.** $\partial\alpha^{\text{p}}/\partial\boldsymbol\theta = \partial\alpha/\partial\boldsymbol\theta$
+where $\alpha < 1-\beta$ and 0 elsewhere, and likewise for $\omega$; (5.4)
+and (5.5) are otherwise unchanged. The min has a kink where
+$\alpha = 1-\beta$, which happens where the part's surface coincides with
+the inclusion's: the wall of an insert's hole. That hole comes from an
+interface, not a parameter, so no gradient crosses the kink. A
+parametrized face moving through an inclusion would see a one-sided
+derivative there.
+
+**Approximations.**
+
+1. The inclusion's elasticity is $m E_0\hat{\mathbf D}$, the part's own
+   scaled. This is exact for an isotropic part with the inclusion's
+   Poisson's ratio. Otherwise the inclusion takes the part's anisotropy.
+   That matters little when it is many times stiffer (brass in a print:
+   $m \approx 28$), since it then deforms little.
+2. In the one sub-cell layer either side of an inclusion's face, the
+   stiffnesses add in proportion to the fills. That is exact for load
+   along the face and too stiff for load across it, and the difference
+   grows with $m$. On a bar in series (§13.1) it is 1.4–3.4% of the brass
+   segment's effect at $h = 2$ mm (five voxels across) and 0.1% at
+   $h = 1$ mm. A sharp inside test removes it for faces between sub-cells,
+   but it jumps a whole sub-cell when a face passes through sub-cell
+   centres (17% in the same test), and it leaves a $\tfrac78$-stiff layer
+   round an insert. The smoothed fill is used.
+3. Where an inclusion's face lies on the part's outer face (an insert
+   flush with a mating face), both ramps are there: the outermost
+   sub-cells keep $\tfrac18$ of the part's stiffness next to the
+   inclusion's. That adds at most $\tfrac18 E_0$ in one sub-cell layer of
+   that face, small beside $m E_0$.
+
 ---
 
 ## 6. Material model B: SIMP for density fields
@@ -707,6 +771,24 @@ $$
 \frac{\mathrm dR}{\mathrm d\bar\rho_e} = \frac{\partial R}{\partial v_e} + (1-\epsilon)\,p\,\bar\rho_e^{\,p-1}\frac{\partial R}{\partial s_{e1}} + \frac{\partial R}{\partial \omega_{e1}} .
 \tag{6.2}
 $$
+
+**Inclusions** (§5.5) enter at element level, with $\beta_e$ the element
+mean of $\beta_{ek}$ and $m_e$ its fill-weighted mean modulus ratio. Here
+$\bar\rho_e$ is the density of the element's volume outside the inclusion:
+
+$$
+s_{e1} = (1-\beta_e)\big(\epsilon + (1-\epsilon)\,\bar\rho_e^{\,p}\big) + \beta_e\,m_e,
+\qquad
+v_e = (1-\beta_e)\,\bar\rho_e,
+\qquad
+\omega_{e1} = \max(v_e,\ 10^{-9}),
+\tag{6.3}
+$$
+
+and each term of (6.2) takes a factor $1-\beta_e$. There is no hole ramp in
+a density field to double-count, so no min is needed. An insert's hole is a
+void interface, so $\bar\rho_e = 0$ there and the element is the
+inclusion's.
 
 Penalization is correct for *design*: it makes intermediate densities
 uneconomical and drives the design toward 0/1. It is wrong for *analysing* a
@@ -1171,6 +1253,21 @@ conditions:
   $d_{\text{head}}$ at the seat to $d_{\text{cl}}$ at depth
   $(d_{\text{head}} - d_{\text{cl}})/2$, and the boss must be at least
   $t_{\text{seat}}$ deeper than that.
+- **`HeatSetInsert`:** boss solid (the insert's radius plus a wall, its
+  length plus the pilot hole's extra depth plus a floor), pilot hole void,
+  and the insert itself an inclusion (§5.5) filling the hole to the
+  insert's length. It is modelled solid: the screw fills its bore. Two
+  regions carry its loads, the screw (nodes within the thread's radius,
+  along the insert) and the face (the mating annulus round it). As a mount
+  (`fixed=True`) the screw is held, and the face too unless
+  `clamp_face=False`. As a load (`fixed=False`) the screw's force and moment
+  reach the part as a `RemoteLoad` over the screw region. A preload $F_{\text{pre}}$ is
+  the pair $F_{\text{pre}}\hat{\mathbf n}$ on the screw and $-F_{\text{pre}}\hat{\mathbf n}$ on the
+  face; on a held screw the support supplies the first half, so only the
+  face's push is applied. `pull_out()` and `torque_out()` are reactions
+  (§7.5) on the screw region, to hold below the insert's rated pull-out
+  force and torque. They are a bonded insert's: the model has no slip or
+  thread contact.
 - **`LoadPad`:** pad solid, face loaded.
 - **`KeepOut`:** void.
 - **`KeepIn`:** solid.
@@ -1760,6 +1857,16 @@ Other tests cover:
   full models agree to $10^{-6}$. (7.5a) matches central finite
   differences on model A (that beam, full and half, and the bracket's two
   bolt rows) and on model B. JAX (direct and CG) matches NumPy.
+- **Inclusions** (§5.5, `tests/test_inclusions.py`): a 60 × 10 × 10 mm
+  plastic bar ($E = 3500$ MPa, the brass's $\nu$) in tension, a brass
+  segment filling a gap mid-bar. Lengthening it from 10 to 20 mm changes
+  the stretch by $\tfrac FA\,10\,(1/E_b - 1/E_p)$, with every end effect
+  cancelled. Errors are +3.4% aligned and −1.4% cut at $h = 2$ mm, and
+  −0.1% for both at $h = 1$ mm. An insert of the part's own material
+  embedded in a cantilever gives back the solid cantilever to $10^{-6}$.
+  Gradients match central differences on model A (thickness and width)
+  and model B, including elements shared by part and brass. JAX matches
+  NumPy on both models, and the half model the full one.
 - **Generated shapes stay inside $D$** (§11): cut at $\tau = 0.3$, a field
   full to the walls has no material past any wall.
 - **Plain element:** against Timoshenko beam theory.
@@ -1792,7 +1899,11 @@ Other tests cover:
    `compressive_strength` the index is symmetric, which reads compression
    conservatively for a print.
 9. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
-10. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
+10. **Inclusions are bonded and take the part's elasticity, scaled** (§5.5).
+   There is no slip or contact at the bond, and no knurl. An anisotropic
+   part gives its anisotropy to the inclusion. The sub-cell layer at an
+   inclusion's faces is a little too stiff across them.
+11. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
    edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
    contouring brings it to about $0.05\,h_m$. But on the rotated box, plate
@@ -1864,6 +1975,8 @@ Other tests cover:
 | $n_c,\ w$ | `Settings.cells`, `projection_width` | `study.py`, `Discretization` |
 | $H,\ \Lambda$ | `Discretization.inside(phi, shift)` | `physics/discretize.py` |
 | $v_e,\ s_{ek},\ \omega_{ek}$ | `Model.vol`, `Model.scale`, `Model.ws` | `backends/numpy_backend.py` |
+| $\beta_{ek},\ m$; $\beta_e,\ m_e$ (5.6), (6.3) | `incl_fill`, `incl_scale`; `incl_fill_el`, `incl_scale_el` (`_inclusion_fields`); `Inclusion`, `Study.inclusions` | `Discretization`, `responses.py`, `study.py` |
+| $\alpha^{\text{p}}_{ek}$ (5.6) | `room`, `np.minimum(a, room)` in `shape_model`; JAX `_forward` | `backends/numpy_backend.py`, `backends/jax_backend.py` |
 | $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
 | $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
 | $\varsigma$ | `sym_factor` | `Discretization` |
@@ -1883,6 +1996,7 @@ Other tests cover:
 | $\boldsymbol\rho,\ \tilde{\boldsymbol\rho},\ \bar{\boldsymbol\rho}$ | `z`, `xt` / `filtered(z)`, `rho` | `topology.py` `DesignMap` |
 | $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
 | $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$; $t_{\text{boss}},\ t_{\text{seat}}$ (§9.1) | `Fastener.clearance`, `.head_diameter`, `.bearing_diameter`, `.tool`, `.access_diameter`; `BoltHole.boss`, `.seat`, `.outer_radius` | `fasteners.py`, `interfaces.py` |
+| $F_{\text{pre}}$, screw and face regions (§9.1) | `HeatSetInsert.preload`, `.screw`, `.face`, `.pull_out()`, `.torque_out()` | `interfaces.py` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
 | $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |

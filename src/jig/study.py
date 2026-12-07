@@ -90,6 +90,7 @@ class Study(Node):
     settings: Settings = field(default_factory=Settings)
     name: str = "study"
     monitor: list = field(default_factory=list)   # responses reported, not constrained
+    inclusions: list = field(default_factory=list)  # Inclusion: other material inside the domain
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:

@@ -194,6 +194,9 @@ ALSI10MG_AM = Material("AlSi10Mg (LPBF, stress relieved)", E=70_000.0, nu=0.33, 
 TI6AL4V_AM = Material("Ti-6Al-4V (LPBF, annealed)", E=110_000.0, nu=0.34, density=4_430.0,
                       yield_strength=880.0)
 SS316L_AM = Material("316L (LPBF)", E=193_000.0, nu=0.30, density=7_990.0, yield_strength=450.0)
+# C36000 free-cutting brass, the usual heat-set insert alloy (Copper
+# Development Association data).  Yield is the soft temper's, the lowest listed.
+BRASS_C36000 = Material("Brass C36000", E=97_000.0, nu=0.31, density=8_500.0, yield_strength=124.0)
 
 # PLA, planar FFF print with every layer's rasters in one direction (axis 1),
 # solid infill.  PROVISIONAL: meant to follow Song et al. (2017), "Measurements

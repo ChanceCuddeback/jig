@@ -85,6 +85,30 @@ class RemoteLoad(Node):
         self.moment = tuple(float(v) for v in self.moment)
 
 
+@dataclass(eq=False)
+class Inclusion(Node):
+    """A body of another, stiffer material in the part: a heat-set insert,
+    a pressed-in bushing, a moulded-in nut.  Fixed, not designed.
+
+    Inside ``shape`` the stiffness is the part's elasticity scaled by
+    ``material``'s modulus over the part's reference modulus, whatever the
+    part's own geometry says there (an insert usually sits in a hole of the
+    part).  That is exact for an isotropic part with the inclusion's
+    Poisson's ratio; otherwise the inclusion takes the part's anisotropy,
+    which matters little when it is many times stiffer (theory manual
+    §5.5).  The inclusion's mass and stress are not the part's: ``Mass``,
+    ``Volume`` and the stress responses leave it out."""
+
+    name: str
+    shape: Shape
+    material: object = None      # an ElasticMaterial; its modulus is what is used
+
+    def modulus(self) -> float:
+        if self.material is None:
+            raise ModelError(f"Inclusion {self.name!r} needs a material")
+        return float(self.material.elasticity()[0])
+
+
 def _case_label(response, base: str) -> str:
     """``base[case]`` when the response is restricted to one load case."""
     return f"{base}[{response.case}]" if response.case else base

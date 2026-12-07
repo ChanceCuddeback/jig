@@ -269,15 +269,24 @@ class JaxAnalysis(Analysis):
             return jnp.where(u < 0, 0.5 * (1 + u) ** 2, 1 - 0.5 * (1 - u) ** 2)
         r = phi / d.projection_width
         a = fill(-r).reshape(Ne, Q)
-        ws = jnp.maximum(fill(1.0 - r), 1e-9).reshape(Ne, Q)
+        ws = fill(1.0 - r).reshape(Ne, Q)
         scale = d.emin + (1.0 - d.emin) * a
-        return self._respond("shape", a.mean(1), scale, ws, scales)
+        if d.incl_fill is not None:          # theory (5.6), as NumpyAnalysis.shape_model
+            room = 1.0 - d.incl_fill
+            a, ws = jnp.minimum(a, room), jnp.minimum(ws, room)
+            scale = d.emin + (1.0 - d.emin) * a + d.incl_fill * d.incl_scale
+        return self._respond("shape", a.mean(1), scale, jnp.maximum(ws, 1e-9), scales)
 
     def _physics(self, rho, scales):
         """Density model: element densities -> (responses, aux)."""
         d = self.discretization
         scale = d.emin + (1.0 - d.emin) * rho ** d.penal
-        return self._respond("density", rho, scale[:, None], rho[:, None], scales)
+        if d.incl_fill_el is None:
+            return self._respond("density", rho, scale[:, None], rho[:, None], scales)
+        keep = 1.0 - d.incl_fill_el
+        scale = keep * scale + d.incl_fill_el * d.incl_scale_el
+        vol = rho * keep
+        return self._respond("density", vol, scale[:, None], jnp.maximum(vol, 1e-9)[:, None], scales)
 
     def _respond(self, kind, vol, scale, ws, scales):
         u = self._solves[kind](scale)                                    # (C, ndof)
