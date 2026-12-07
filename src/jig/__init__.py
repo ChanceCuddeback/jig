@@ -21,6 +21,7 @@ from .backends import (AnalysisBackend, Evaluation, JaxBackend, NumpyBackend, Re
 from .errors import JigError, ModelError, SolverError
 from .events import CancelRun, ConsoleListener, Event
 from .expr import Const, EvalContext, Param, from_dict, load
+from .fasteners import Fastener
 from .interfaces import BoltHole, Interface, KeepIn, KeepOut, LoadPad, Part, Process
 from . import optimizers
 from .materials import ElasticMaterial, Material, OrthotropicMaterial
@@ -46,7 +47,7 @@ __all__ = [
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
-    "get_realization_backend", "Part", "Interface", "BoltHole", "LoadPad", "KeepOut", "KeepIn", "Process",
+    "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult", "sweep", "SweepResult",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",

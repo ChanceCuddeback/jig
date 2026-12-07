@@ -138,6 +138,37 @@ class Cylinder(Shape):
 
 
 @dataclass(eq=False)
+class Cone(Shape):
+    """Capped cone (a frustum) aligned with a coordinate axis: radius
+    ``r1`` at ``center - height/2`` along the axis, ``r2`` at ``center +
+    height/2``, linear between (a countersink, a draft boss).
+
+    The distance is the larger of the distances to the slanted side and to
+    the end caps.  Its sign is exact everywhere and its value exact near
+    the faces; past an edge it underestimates, as a box's does inside."""
+
+    center: Vec3
+    r1: Expr
+    r2: Expr
+    height: Expr
+    axis: str = "z"
+
+    def __post_init__(self):
+        self.center = _vec3(self.center)
+        self.r1, self.r2, self.height = as_expr(self.r1), as_expr(self.r2), as_expr(self.height)
+
+    def sdf(self, ctx, p):
+        q = _sub(p, self.center, ctx)
+        a = _AXES[self.axis]
+        radial = ctx.ops.length(*[q[i] for i in range(3) if i != a])
+        r1, r2, h = (evaluate(v, ctx) for v in (self.r1, self.r2, self.height))
+        slope = (r2 - r1) / h                                 # d(radius)/d(axial)
+        side = (radial - (r1 + r2) * 0.5 - slope * q[a]) / ctx.ops.sqrt(slope * slope + 1.0)
+        cap = ctx.ops.abs_(q[a]) - h * 0.5
+        return ctx.ops.maximum(side, cap)
+
+
+@dataclass(eq=False)
 class Capsule(Shape):
     """Line segment a-b swept by a sphere: the workhorse for struts and ribs."""
 

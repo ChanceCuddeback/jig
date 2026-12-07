@@ -17,21 +17,19 @@ direction from the part toward whatever it mates with.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .errors import ModelError
 from . import geometry as G
 from .expr import Node
+from .fasteners import Fastener
 from .geometry import Shape
 from .materials import ElasticMaterial
 from .responses import Fixed, Force, Region, RemoteLoad
 from .study import Domain, Settings, Study
 
-# ISO 273 medium clearance holes and ISO 4762 socket-head diameters (mm).
-CLEARANCE = {"M3": 3.4, "M4": 4.5, "M5": 5.5, "M6": 6.6, "M8": 9.0, "M10": 11.0, "M12": 13.5}
-HEAD = {"M3": 5.5, "M4": 7.0, "M5": 8.5, "M6": 10.0, "M8": 13.0, "M10": 16.0, "M12": 18.0}
 _FAR = 1_000.0  # "through everything" length for clearance volumes, mm
 
 
@@ -86,34 +84,58 @@ class BoltHole(Interface):
     """A clearance hole for a bolt, with a boss of material round it.
 
     ``at`` is the hole centre on the mating face and ``axis`` the face's
-    outward normal.  The boss runs ``depth`` into the part; the bolt head
-    sits on its inner end, and a clear path for the head and tool runs on
-    from there.  With ``fixed`` the mating face (an annulus) is clamped.
+    outward normal.  The boss runs ``depth`` into the part; its inner end is
+    the seat the head (or washer) bears on, and a clear path for the head
+    and its tool runs on from there.  A countersunk head sinks into the
+    seat instead, its top flush with the boss's end.  With ``fixed`` the
+    mating face (an annulus) is clamped.
+
+    ``fastener`` says which bolt: head type, washer, tool
+    (``jig.Fastener``).  ``size="M6"`` alone is short for
+    ``fastener=jig.Fastener("M6")``, a socket-head cap screw.  The boss is
+    at least ``seat`` wider all round than what bears on it, and for a
+    countersunk head at least ``seat`` longer than the countersink.
     """
 
     name: str
     at: tuple
     axis: str = "-x"
-    size: str = "M6"
+    size: str | None = None      # short for fastener=Fastener(size); default M6
     boss: float = 4.0            # wall thickness round the clearance hole, mm
     depth: float = 8.0           # boss length into the part, mm
     fixed: bool = True
     head_access: bool = True
-    diameter: float = 0.0        # clearance diameter; 0 = from ``size``
+    diameter: float = 0.0        # clearance diameter; 0 = from the fastener
+    fastener: Fastener | None = None
+    seat: float = 1.0            # least boss margin round the bearing face, mm
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
         _axis(self.axis)
-        if not self.diameter and self.size not in CLEARANCE:
-            raise ModelError(f"unknown bolt size {self.size!r}; give diameter= instead")
+        if self.fastener is None:
+            self.fastener = Fastener(self.size or "M6", diameter=self.diameter)
+        elif self.size not in (None, self.fastener.size):
+            raise ModelError(f"BoltHole {self.name!r}: size {self.size!r} disagrees with its "
+                             f"fastener's {self.fastener.size!r}; give one or the other")
+        elif self.diameter and self.diameter != self.fastener.diameter:
+            self.fastener = replace(self.fastener, diameter=self.diameter)
+        self.size = self.fastener.size
+        if self.seat < 0:
+            raise ModelError(f"BoltHole {self.name!r}: seat must not be negative, got {self.seat}")
+        if self.fastener.countersunk and self.depth < self.fastener.countersink_depth + self.seat:
+            raise ModelError(
+                f"BoltHole {self.name!r}: a {self.size} countersunk head needs a boss at least "
+                f"{self.fastener.countersink_depth + self.seat:.2f} mm deep "
+                f"(countersink {self.fastener.countersink_depth:.2f} + seat {self.seat}), "
+                f"got depth={self.depth}")
 
     @property
     def clearance(self) -> float:
-        return self.diameter or CLEARANCE[self.size]
+        return self.fastener.clearance
 
     @property
     def outer_radius(self) -> float:
-        return self.clearance / 2 + self.boss
+        return max(self.clearance / 2 + self.boss, self.fastener.bearing_diameter / 2 + self.seat)
 
     def solid(self):
         letter, n = _axis(self.axis)
@@ -122,12 +144,24 @@ class BoltHole(Interface):
     def void(self):
         letter, n = _axis(self.axis)
         at = np.asarray(self.at)
-        bore = _cyl(at + n, -n, letter, self.clearance / 2, self.depth + 2.0)
-        if not self.head_access:
-            return bore
-        head = HEAD.get(self.size, 1.6 * self.clearance) + 2.0
-        access = _cyl(at - n * self.depth, -n, letter, head / 2, _FAR)
-        return G.union(bore, access)
+        f = self.fastener
+        seat = at - n * self.depth                     # the boss's inner end
+        parts = [_cyl(at + n, -n, letter, self.clearance / 2, self.depth + 2.0)]   # the bore
+        if f.countersunk:
+            # 90 degree cone: the head's diameter at the seat, the bore's
+            # at countersink_depth below it; run on 1 mm past the seat so
+            # the cut opens cleanly.
+            c = f.countersink_depth
+            centre = seat + n * (c - 1.0) / 2
+            wide, narrow = f.head_diameter / 2 + 1.0, f.clearance / 2
+            # Cone's r1 is at the low end of the axis: the wide end if n points up it.
+            r1, r2 = (wide, narrow) if n.sum() > 0 else (narrow, wide)
+            parts.append(G.Cone(tuple(centre), r1, r2, c + 1.0, letter))
+        if self.head_access:
+            stand = 0.0 if f.countersunk else f.head_height
+            length = stand + f.tool_length if f.tool_length else _FAR
+            parts.append(_cyl(seat, -n, letter, f.access_diameter / 2, length))
+        return parts[0] if len(parts) == 1 else G.union(*parts)
 
     @property
     def region(self) -> Region:

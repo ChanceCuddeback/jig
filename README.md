@@ -499,7 +499,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |
-| Interfaces | `interfaces.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
+| Interfaces | `interfaces.py`, `fasteners.py` | `Part`, `BoltHole`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `BoltHole` sizes its boss, seat and clear path from a `Fastener`: ISO socket, button, countersunk (a 90° cone, head flush with the seat) or hex head, an optional ISO 7089 washer, and the tool's diameter and reach (a hex head clears a drive socket, not just the head). `size="M6"` alone is a socket-head screw. Generated shapes are cut to the domain box, so faces on its walls (mating faces) come out flat. A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
@@ -852,7 +852,8 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
    AM filter), trapped-powder volume, build envelope. Minimum feature size
    already comes from the density filter radius.
 5. **More interfaces:** arbitrary hole axes, bolted joints that transmit
-   load, bearing seats, mating faces with flatness, supports that differ
+   load, threaded holes, heat-set inserts and captive nuts, bearing seats,
+   relieved mating faces with machining stock, supports that differ
    between load cases.
 6. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.

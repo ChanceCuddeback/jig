@@ -131,6 +131,10 @@ def _shape_at_level(part, field_values, origin, h, radius, level, blend):
     voids = part.voids()
     if voids:
         body = G.Difference(body, G.Union(voids))
+    # The zero padding round the field puts its surface up to half a voxel
+    # past the domain's faces, depending on the level: cut it back, so faces
+    # on the domain's walls (mating faces) come out flat and in their plane.
+    body = G.Intersection(body, G.box_between(part.domain.lo, part.domain.hi))
     if part.envelope is not None:
         body = G.Intersection(body, part.envelope)
     return body
