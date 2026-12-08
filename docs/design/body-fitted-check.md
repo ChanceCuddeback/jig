@@ -250,7 +250,7 @@ Estimated validation: 1 to 4 minutes, comparable to today's 1 mm check.
    and envelope error within their bounds; no inverted elements.
 5. **It catches the known failure.** The shape stage's cantilever (item 10
    of the shape-stage note) must validate at about 628 MPa, not 152.
-6. **Today's designs.** The generative bracket (76.1 g, 124.5 MPa on the
+6. **Today's designs.** The generative bracket (74.9 g, 124.5 MPa on the
    voxel check at 1 mm) and the parametric bracket, validated: the numbers
    go into their READMEs, with the voxel check beside them.
 7. **Independent solver**, once: one closed-form case and the bracket in

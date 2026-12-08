@@ -145,7 +145,7 @@ default where it fits.
 2. **Continuation.** On the 2.5 mm bracket, continuing at 2.5 mm from its
    own result changes nothing (fixed point); continued at 1 mm, the design
    keeps the coarse topology.
-3. **The bracket at 1 mm**, against today's 76.1 g at 124.5 MPa on the
+3. **The bracket at 1 mm**, against today's 74.9 g at 124.5 MPa on the
    1 mm check: passes in round 0 or 1; mass no higher; $\mu_\sigma$ closer
    to 1 than at 2.5 mm; tilted-face angle error under 2° RMS (the staircase
    scales with $h$: 4.6° × 1/2.5 ≈ 1.8°, *estimate*); a render beside

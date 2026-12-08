@@ -2206,7 +2206,8 @@ Other tests cover:
   Sigmund 2011). This guarantees minimum solid and void sizes, and that
   would also bound $\mu$.
 - **P3. Joint models.** Replace clamped faces and nodal loads with
-  distributed coupling (RBE3-like) or bolt springs. This removes
+  distributed coupling (RBE3-like) or contact. Bolt springs (§9.1) model
+  the bolt, but its face is still clamped. Removing the clamp removes
   $\delta_{\text{bc}}$ as a tuning parameter (§8.5).
 - **P4. Consistent stress sensitivities.** Differentiate the normalization,
   or use an aggregate that needs none (for example a lower-bound KS function
@@ -2225,6 +2226,18 @@ Other tests cover:
   $\mathbf Y$ and $\mathbf w$, which couples normal stress and shear, so §3.5's mirror
   plane must be refused unless the rotation keeps it. (c) Overhang and
   minimum-feature constraints tied to the build direction.
+- **P8. Fillets at fixed features.** (11.2) blends each fixed solid into
+  $\phi_{\text{gen}}$ with $k = h/2$, so as $h \to 0$ the join tends to a
+  sharp re-entrant edge, whose elastic stress is unbounded. The checked
+  peak at a bolt boss therefore grows under refinement (§13.2). Give the
+  blend a length $k_j$ in mm, per interface or from `Process`, so that the
+  join has a fixed fillet radius and $\sigma^\star$ converges with $h$.
+  The same applies to the run-out round a mating face and a washer's
+  contact patch. Open: an smin whose blend radius matches a circular
+  fillet of radius $r$ (the polynomial smin's is not circular), its
+  derivative with respect to $\phi_{\text{gen}}$ near the join for the
+  shape stage (§11.2), and whether the fillet's material should count as
+  designed or fixed.
 
 ---
 

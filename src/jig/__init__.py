@@ -39,7 +39,7 @@ from .topology import GenerationResult, generate
 from .refine import refine
 from .sweep import SweepResult, sweep
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "Param", "Const", "EvalContext", "from_dict", "load", "geometry", "materials",

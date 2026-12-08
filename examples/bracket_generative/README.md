@@ -167,12 +167,13 @@ By default the four bolt faces are rigid clamps. `--mount` changes that:
   / 1.5; use your insert's).
 
 The model analyses half the bracket, so the limits are on the two fixings
-in that half (`lr` lower, `ur` upper). The shapes checked at 1 mm, against
-the clamped runs on the same machine:
+in that half (`lr` lower, `ur` upper). Every number is the returned shape's,
+checked at 1 mm. The clamped AlSi10Mg column is a re-run on the same machine
+as the bolted one; the clamped PLA column is from "Printed in PLA" below.
 
 | | Clamped (AlSi10Mg) | `--mount bolts` (AlSi10Mg) | Clamped (PLA) | `--mount inserts` (PLA) |
 |---|---|---|---|---|
-| Mass | 76.1 g | 72.3 g | 33.2 g | 27.3 g |
+| Mass | 75 g | 71 g | 33 g | 27 g |
 | Stress | 124.8 MPa | 129.5 MPa (≤ 133) | index 0.500 | index 0.644 (≤ 0.667) |
 | Tip deflection | 0.284 mm | 0.301 mm | 0.589 mm | 0.603 mm |
 | Fixings, upper | — | tension 6.13 kN (≤ 7.78), clamp 3.77 kN (≥ 1) | — | pull-out 191 N (≤ 1000) |
@@ -183,8 +184,9 @@ None of the fixing limits binds: stress and deflection size this bracket.
 The 3 kN at the tip pulls the upper bolts by only 0.13 kN over their
 preload and takes 2.23 kN off the upper faces' clamp: a load factor
 $\Phi$ = 0.13 / (0.13 + 2.23) = 0.055. The
-inserts see 190 N each. The bolted version comes out lighter because a
-bolt holding the seat is a second support beside the clamped face; the
+inserts see 190 N each. The bolted version comes out 4.8% lighter
+(71.3 g against 74.9 g) because a bolt holding the seat is a second
+support beside the clamped face; the
 PLA version with inserts, because the brass stiffens the bosses and its
 last check round landed closer to the stress limit. Bolt springs cost 15%
 per solve, and the four reaction limits another 13%.

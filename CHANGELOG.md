@@ -1,0 +1,197 @@
+# Changelog
+
+## 0.3.0 (2026-12-07)
+
+Since v0.2 (`e54bafa`, 2026-12-04): 42 commits. jig can now model how a
+part is fastened (bolts with their own stiffness and preload, heat-set
+inserts, springs) and limit what its fixings carry. Parts can be printed,
+anisotropic materials, judged by a failure index. Designs can be checked
+under several load cases at once. A bracket evaluation is 7 times
+faster on PARDISO, and repeatable bit for bit. Every run streams events that a
+viewer, a recorder and a sweep can follow.
+
+Every result below is from the shape check (the generated or optimized
+shape re-analysed on a finer grid), not from the density model, unless it
+says otherwise.
+
+### Upgrading from 0.2
+
+These changes can break code or change results written for 0.2:
+
+* **The package is now `jig`**, not `formwork`: `import jig`, and
+  `pip install jig`. The code behaves the same.
+* **`backend` defaults to `"auto"`**, not `"numpy"`, in `evaluate`,
+  `analysis`, `optimize`, `verify` and `generate`. `auto` is `numpy` when
+  PARDISO is installed, `jax-cg` when only JAX is, and `numpy` with SuperLU
+  otherwise; `$JIG_BACKEND` overrides it. Pass `backend="numpy"` to keep
+  0.2's behaviour on a machine without PARDISO.
+* **Supports that leave a part free to move are refused** with a
+  `ModelError` that names the free motion ("free to slide along y").
+  0.2 solved such models with SuperLU and returned wrong numbers. A
+  40 × 10 × 4 mm plate held in z at one end read 51.4 MPa, against
+  216 MPa fully held.
+* **Errors have types.** `jig.ModelError` (a `ValueError`) is bad input
+  and `jig.SolverError` (a `LinAlgError`) a solver failure; both derive
+  from `jig.JigError`. Declarations check their values when built.
+  `from_dict` raises `ModelError` for an unknown node type or field,
+  where 0.2 raised `KeyError` or `TypeError`.
+* **New core dependencies:** PyVista (imported only by the viewer) and
+  threadpoolctl. The `view` extra is gone.
+* **Examples moved** to `examples/<name>/<name>.py`, each with a README.
+  They write to `out/` beside themselves, and outputs are no longer
+  committed.
+* **Generated shapes are cut to the domain box.** A mating face on a
+  domain wall now comes out flat, where 0.2 let the surface bulge up to
+  half a voxel past it. The analysis never counted that material, so no
+  result moves, but exported meshes differ.
+* **NumPy's OpenBLAS runs on one thread** inside `optimize`, `generate`,
+  `verify` and `Study.evaluate`, and is restored afterwards. Results
+  changed in their last bits with the core count otherwise.
+* **Interface responses for one load case carry it in their label**
+  (`pull_out[ins][a]`), so one per case no longer collide.
+
+### Fasteners and joints
+
+* **`Fastener`** sizes a `BoltHole`: ISO 4762 socket, ISO 7380 button,
+  ISO 10642 countersunk or ISO 4017 hex head, an optional ISO 7089 washer,
+  and the tool's diameter and reach. The boss is at least `seat` (1 mm)
+  wider than what bears on it, washer included. A countersunk head is cut
+  as a 90° cone flush with the seat, and a hex head's path clears a drive
+  socket. `size="M6"` alone is a socket-head screw, with the same
+  geometry as 0.2.
+* **Bolts as springs.** `BoltHole(stiffness=, preload=)` models the bolt
+  as a spring under its head, the face held against the wall.
+  `tension()` and `clamp()` are the bolt's tension and the face's
+  remaining clamp force, preload included. `Fastener` gives
+  `axial_stiffness(grip)` (VDI 2230; 273 kN/mm for an M6 over 8 mm),
+  `stress_area` and `proof_load(grade)` (ISO 898-1, 11.7 kN for M6 8.8).
+  On a test block pulled off the wall, tension minus clamp equals the pull
+  to 1e-9, and the bolt takes Φ = 0.059 of it.
+* **Heat-set inserts.** `HeatSetInsert` cuts the pilot hole, puts the
+  brass insert in it, and either holds the part at its screw or carries a
+  force and moment in through it. `preload` adds the screw's tension.
+  `pull_out()` and `torque_out()` are the responses to limit against the
+  insert's rating.
+* **Inclusions.** `Study(inclusions=[Inclusion(name, shape, material)])`
+  bonds bodies of a stiffer material into the part, left out of its mass
+  and stress (theory §5.5). A plastic bar with a brass segment matches the
+  closed form within 4% at 2 mm and 0.5% at 1 mm. `jig.materials` gains
+  `BRASS_C36000`.
+* **Reactions.** `ReactionForce(region, direction)` and
+  `ReactionMoment(region, direction, about=)` read what the supports in a
+  region carry, with exact gradients (theory §7.5).
+* **Springs.** `Spring(region, stiffness)` holds a region on springs of a
+  total stiffness in N/mm along each axis. A part on soft springs sinks by
+  the closed form to 1e-5, and a cantilever propped on a tip spring shares
+  its load as predicted to 4e-8.
+* **Generative bracket `--mount`:** `clamped` (default), `bolts` or
+  `inserts` (PLA). With bolts it is 71 g (clamped: 75 g), the upper bolt
+  at 6.13 kN of 7.78 kN allowed and its clamp at 3.77 kN of at least
+  1 kN. In PLA with inserts it is 27 g (clamped: 33 g), with 191 N pull-out
+  of 1000 N allowed. No fixing limit binds on this bracket.
+
+### Loads and responses
+
+* **Load cases.** Loads and responses take `case=`. One factorization
+  serves every case. `Compliance` sums them, a stress limit covers the
+  worst, and a `Displacement` names its case. Three cases cost 1.44 s
+  against 1.37 s for one (generative bracket, 2.5 mm).
+* **Remote loads.** `RemoteLoad` applies a force and moment at a point off
+  the part, spread over a region as Nastran's RBE3 does.
+  `LoadPad(about=, moment=)` uses it, and `Displacement(point=)` reads the
+  motion of a point, rotation included.
+* **Motor mount example:** a 10 kg servo under four cases. Designed for all
+  four it is 158 g and meets every limit. Designed for the vertical case
+  alone it is 149 g and fails two: lateral motion is 2.7 times its limit
+  and torque stress 2.2 times.
+
+### Materials
+
+* **Printed (orthotropic) materials.** `OrthotropicMaterial` takes nine
+  elastic constants and six strengths, and `oriented(raster, build)`
+  places them for an FFF print.
+* **`MaxFailureIndex`** limits stress against strength in each
+  direction, with an optional compressive strength (Tsai-Wu). For an
+  isotropic material it equals von Mises over yield. A four-point beam
+  reads within 1.9% at 1.25 mm.
+* `PLA_FFF_UNIDIRECTIONAL` is **provisional**. Its values come from
+  secondary sources until checked against Song et al. (2017).
+* **Generative bracket `--material pla`:** 33 g at failure index 0.500
+  (limit 0.667) and 0.589 mm deflection.
+
+### Optimization and generation
+
+* **`optimize` checks its optimum on a finer grid** (`check_voxel`),
+  re-aims any limit the shape reads over, and returns the best design that
+  passed, as `generate` already did. The parametric bracket, with an 8 mm
+  blend, is 115 g at 131 MPa and 0.392 mm on the 1 mm check.
+* **Pluggable optimizers for `generate`:** `"mma"` (default), `"gcmma"`
+  (Svanberg's globally convergent MMA) and `"oc"` (optimality criteria,
+  for least compliance under one volume or mass limit).
+  `benchmarks/optimizers.py` compares them. GCMMA's bracket was 15%
+  lighter at 3 to 5 times the analyses, but on the stress cantilever only
+  MMA's design passed, so MMA stays the default.
+* **`jig.sweep`** (and `jig-run --sweep NAME=V1,V2`) runs a part at every
+  combination of settings, one process per point. Points are cached and
+  judged on their shape check.
+* **Experimental shape stage**: `generate(shape_stage=True)` or
+  `jig.refine(result)` optimizes a smooth B-spline surface with the shape
+  model. It is off by default and **not yet usable**: its results can be
+  wrong (README and `docs/design/shape-stage.md`).
+
+### Solver and speed
+
+* **PARDISO** (the `pardiso` extra, x86-64) replaces SuperLU as the
+  default sparse solver. A bracket evaluation with gradients at 2.5 mm
+  takes 1.7 s (0.2: 12 s). Without PARDISO, SuperLU with a nested
+  dissection ordering takes 4.8 s.
+* **Repeatable to the bit** on any number of threads, in double and single
+  precision (not out of core). Before, two runs of the same code had given
+  generative brackets reading 130.0 and 124.6 MPa on a 2 mm check.
+* **All adjoints in one solve.** Adjoint solves are batched into one solver
+  call, and runs without gradients solve none. The generative bracket's
+  run dropped from 13 to 6 min.
+* **Finer grids fit in memory.** PARDISO steps down to a single-precision
+  factor, then out of core, when the double one would not fit 60% of
+  memory. The bracket's 0.7 mm check (1.8M unknowns) now runs in 6 min on
+  a 32 GB machine. Shape checks start in single precision: 55 s instead of
+  85 s for the bracket at 1 mm.
+
+### Run events, viewer and tools
+
+* **Run events.** `optimize` and `generate` report every step to
+  `on_event` listeners, and `Recorder` writes them to disk. The
+  `jig.events` schema is at 1.4, specified in `docs/icd.md`.
+* **`jig-view`** follows a recorded run live in 3D: design, latest shape
+  check, and constraints per iteration.
+* **`jig-run`** runs a `part.json`, a `study.json` or a script, records it,
+  and with `--view` watches it.
+* `realize(method=)` adds surface nets, dual contouring and marching-cubes
+  variants, and `mesh_topology()` checks a mesh is closed and manifold.
+  Marching cubes stays the default, because dual contouring leaves
+  non-manifold edges.
+
+### Documentation, tests and CI
+
+* The theory manual covers every new model, with its derivation,
+  verification (§13.1), known limits (§13.2) and open problems (§13.3).
+* Design notes in `docs/design/` cover the shape stage, a body-fitted
+  check and generating at 1 mm.
+* 417 tests: 416 pass and 1 is skipped, because it opens a window.
+  `scripts/test_report.py` writes a local report.
+* GitHub Actions runs the smoke tests on `dev` and on pull requests, and
+  the full suite with coverage and a wheel build on `main`.
+
+### Known limitations
+
+* **Bolt-boss stress doesn't converge.** The generative bracket's peak
+  stress sits where generated material meets a bolt boss, and it climbs
+  as the check grid refines. The blend there is half a voxel wide, so it
+  shrinks with the grid. A fillet of fixed size is on the roadmap (item 6,
+  theory P8).
+* **Joints are linear.** Springs pull as well as they push, and a bolted
+  face is glued to the wall, so a joint is right only while `clamp()`
+  stays positive. The preload's squeeze of the boss is not analysed.
+* **The density model reads stress low** against the shape, so `generate`
+  needs check rounds to correct it.
+* **The shape stage is experimental** and can return wrong results.

@@ -328,7 +328,7 @@ this, because it reads the same field (design note §17, item 10).
 On the generative bracket the slope stayed near 1 (median 0.89), and the
 solid inside the surface agrees with the check (125 against 117 MPa; mass
 and deflection within 0.1%). There it does not pay off either. At its defaults (1.5 mm stage grid, checked at 1 mm) the best
-passing design weighed 80 g at 117 MPa on the shape at 1 mm, against 76 g at
+passing design weighed 80 g at 117 MPa on the shape at 1 mm, against 75 g at
 124.5 MPa from the density stage alone. The 1 mm peaks sit where generated
 material meets the load pad and the bolt bosses, re-entrant corners that a
 1.5 mm grid does not resolve: the stage saw 71–85 MPa where the check found
@@ -764,7 +764,7 @@ torque case reads 292 MPa (2.2×). The four-case mount's own torque peak, at
 a strut's junction with the flange plate, is not converged either: 130 MPa
 at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
 
-## Accuracy and limits (v0.2)
+## Accuracy and limits (v0.3)
 
 * **Validated:** shape analysis against closed-form bending and a stress
   concentration (see "Analysis model"); the plain element against
@@ -907,9 +907,9 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
    to read stress faithfully. Finer grids need item 3.
 2. **Stress fidelity:** surface stress recovery for shapes is done (v0.2).
    Next: the same for the density model, so the generative model reads
-   stress closer to its shape; and bolt springs or distributed coupling
-   instead of clamped faces (today `ignore_near_bcs` steps around their
-   singularity).
+   stress closer to its shape; and distributed coupling instead of clamped
+   faces (bolt springs are done, but the face is still clamped, and
+   `ignore_near_bcs` steps around its edge's singularity).
 3. **Speed:** a multigrid preconditioner for the JAX `cg` solver. Jacobi
    CG needs more iterations as grids grow: from 2.5 mm to 1 mm the bracket
    has 16 times the elements and a gradient-free run takes 27 times as long
@@ -923,18 +923,31 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
    joint can open), threaded holes and captive nuts, bearing seats,
    relieved mating faces with machining stock, supports that differ
    between load cases.
-6. **Generate, then refine:** fit capsules and plates to a generated layout
+6. **Smooth joins at fixed features:** a fillet where generated material
+   meets a bolt boss, a load pad or an insert's boss, and a smooth run-out
+   round the mating face and the washer's contact patch. Today the
+   composition of theory (11.2) blends the fixed solids in over half a
+   voxel ($k = h/2$), so the fillet shrinks with the grid and the join
+   tends to a sharp re-entrant edge. The generative bracket's peak stress
+   sits there and climbs each time the check grid is refined, and the
+   shape stage's last rounds fail there. A fillet radius in mm, per
+   interface or from `Process`, would give these corners a finite stress
+   the check can resolve (theory §13.3, P8). Blurring the finished
+   surface was tried and shelved (branch `shelved-smoothing`): the
+   exported shape was then not the one optimized, and a strong blur
+   thinned a strut.
+7. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.
-7. **More physics:** steady heat conduction, coupled thermal-mechanical,
+8. **More physics:** steady heat conduction, coupled thermal-mechanical,
    modal (first frequency).
-8. **Field-driven geometry:** lattices and TPMS whose thickness follows the
+9. **Field-driven geometry:** lattices and TPMS whose thickness follows the
    stress field. PicoGK is strong here.
-9. **Optimizers:** CMA-ES or Bayesian optimization for discrete choices,
+10. **Optimizers:** CMA-ES or Bayesian optimization for discrete choices,
    NSGA-II for Pareto fronts.
-10. **Live viewer and job service** on the run events: a browser viewer
+11. **Live viewer and job service** on the run events: a browser viewer
     (WebGL) fed by a job API that streams `encode`d events over websockets
     ([docs/icd.md](docs/icd.md) §11).
-11. **Units** via `pint` and a schema for the JSON format, so other tools
+12. **Units** via `pint` and a schema for the JSON format, so other tools
     (or LLMs) can author parts and studies.
 
 License: Apache-2.0, matching PicoGK.

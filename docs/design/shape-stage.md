@@ -293,7 +293,7 @@ at 1 mm may not fit, so its memory per worker needs measuring.
    $d(x) = \sqrt{6P(L - x)/(b\,\sigma_{\text{allow}})}$. Away from the tip
    (where shear dominates) and the root (the clamp's singularity), the
    stage's depth should be within 5% of it at 1.25 mm.
-4. **The generative bracket**, against today's 76.1 g, which passed at
+4. **The generative bracket**, against today's 74.9 g, which passed at
    124.5 MPa after one check round (*measured*). The targets: the check
    passes in round 0; $\mu_\sigma$ is within $1 \pm 0.1$; mass no higher
    than today's; no chevron ribs, in a render and by the face-angle metric.
@@ -415,7 +415,7 @@ stage and check both at 1 mm unless stated.
    | 3 | 120 | 86 g | 71.5 MPa | 169.9 MPa (fails) | 2.38 |
 
    The returned design, 81 g by the model and 80 g on the 1 mm shape, is
-   heavier than the density stage alone (76.1 g at 124.5 MPa, today's
+   heavier than the density stage alone (74.9 g on the 1 mm shape, 76.1 g by the model, at 124.5 MPa, today's
    example). Tip deflection agrees to 2%, so the stiffness is right and
    the stress is not. The top 1 mm samples sit in every round at
    x ≈ 111–114 mm (where generated material meets the load pad, x = 114)
