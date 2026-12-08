@@ -27,7 +27,8 @@ from .expr import Node
 from .fasteners import Fastener
 from .geometry import Shape
 from .materials import ElasticMaterial
-from .responses import Fixed, Force, Inclusion, ReactionForce, ReactionMoment, Region, RemoteLoad
+from .responses import (Fixed, Force, Inclusion, ReactionForce, ReactionMoment, Region, RemoteLoad,
+                        Spring)
 from .study import Domain, Settings, Study
 
 _FAR = 1_000.0  # "through everything" length for clearance volumes, mm
@@ -46,6 +47,11 @@ def _per_case(v):
     if isinstance(v, dict):
         return {str(k): tuple(float(x) for x in vec) for k, vec in v.items()}
     return tuple(float(x) for x in v)
+
+
+def _case(case: str) -> str:
+    """Label suffix for a response restricted to one load case."""
+    return f"[{case}]" if case else ""
 
 
 def _cyl(start, n, letter, radius, length) -> G.Cylinder:
@@ -99,6 +105,20 @@ class BoltHole(Interface):
     ``fastener=jig.Fastener("M6")``, a socket-head cap screw.  The boss is
     at least ``seat`` wider all round than what bears on it, and for a
     countersunk head at least ``seat`` longer than the countersink.
+
+    The bolt itself: with ``stiffness`` (N/mm, the bolt's axial stiffness,
+    e.g. ``fastener.axial_stiffness(grip)``) the head holds the seat to the
+    wall by a ``Spring`` along the axis, while the clamped face bears on the
+    wall (held: the linear stand-in for contact, sound while the face stays
+    in compression).  A load on the part then splits between more bolt
+    tension and less clamp force as their stiffnesses say (the joint
+    diagram).  ``preload`` (N, or a dict per load case) is the bolt's
+    tension once tightened.  The joint is linear, so the tightened state
+    adds to the loaded one: the preload adds to ``tension()``, the bolt's
+    tension, to hold under its proof load, and to ``clamp()``, the force
+    the face still presses on the wall with, to keep above zero (or a
+    margin) so the joint does not open.  It is not a load in the analysis:
+    the boss's own squeeze under the head is left out (theory manual §9.1).
     """
 
     name: str
@@ -112,10 +132,22 @@ class BoltHole(Interface):
     diameter: float = 0.0        # clearance diameter; 0 = from the fastener
     fastener: Fastener | None = None
     seat: float = 1.0            # least boss margin round the bearing face, mm
+    stiffness: float = 0.0       # bolt's axial stiffness, N/mm; 0 = no bolt spring
+    preload: float | dict = 0.0  # bolt tension, N (or per load case)
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
         _axis(self.axis)
+        self.stiffness = float(self.stiffness)
+        self.preload = ({str(k): float(v) for k, v in self.preload.items()}
+                        if isinstance(self.preload, dict) else float(self.preload))
+        pre = self.preload.values() if isinstance(self.preload, dict) else [self.preload]
+        if self.stiffness < 0 or min(pre) < 0:
+            raise ModelError(f"BoltHole {self.name!r}: stiffness and preload must not be negative")
+        bolt = self.stiffness > 0 or any(pre)
+        if bolt and not self.fixed:
+            raise ModelError(f"BoltHole {self.name!r}: stiffness and preload model the bolt "
+                             "clamping the face to the wall, so the hole must be fixed=True")
         if self.fastener is None:
             self.fastener = Fastener(self.size or "M6", diameter=self.diameter)
         elif self.size not in (None, self.fastener.size):
@@ -132,6 +164,9 @@ class BoltHole(Interface):
                 f"{self.fastener.countersink_depth + self.seat:.2f} mm deep "
                 f"(countersink {self.fastener.countersink_depth:.2f} + seat {self.seat}), "
                 f"got depth={self.depth}")
+        if bolt and self.fastener.countersunk:
+            raise ModelError(f"BoltHole {self.name!r}: a countersunk head bears on its cone, not "
+                             "a flat seat; stiffness and preload are not modelled for it yet")
 
     @property
     def clearance(self) -> float:
@@ -175,8 +210,55 @@ class BoltHole(Interface):
         hole = G.Cylinder(self.at, self.clearance / 2, 2.0, letter)
         return Region(self.name, G.Difference(disk, hole))
 
+    @property
+    def seat_region(self) -> Region:
+        """The seat the head (or washer) bears on: an annulus at the boss's
+        inner end, from the bore to the bearing diameter."""
+        letter, n = _axis(self.axis)
+        c = tuple(np.asarray(self.at) - n * self.depth)
+        disk = G.Cylinder(c, self.fastener.bearing_diameter / 2, 1.0, letter)
+        hole = G.Cylinder(c, self.clearance / 2, 2.0, letter)
+        return Region(f"{self.name}.seat", G.Difference(disk, hole))
+
+    @property
+    def grip(self) -> float:
+        """The bolt's clamp length: the boss, and the washer under the head."""
+        from .fasteners import WASHER
+        return self.depth + (WASHER[self.size][1] if self.fastener.washer else 0.0)
+
     def supports(self):
-        return [Fixed(self.region)] if self.fixed else []
+        if not self.fixed:
+            return []
+        if not self.stiffness:
+            return [Fixed(self.region)]
+        letter, _ = _axis(self.axis)
+        k = tuple(self.stiffness if a == letter else 0.0 for a in "xyz")
+        return [Fixed(self.region), Spring(self.seat_region, k)]
+
+    def _preload(self, case: str) -> float:
+        return self.preload.get(case, 0.0) if isinstance(self.preload, dict) else self.preload
+
+    def tension(self, case: str = "") -> ReactionForce:
+        """The bolt's tension (N): its preload plus what the part stretches
+        it by, a reaction on the seat's spring (theory manual (7.5)).  Needs
+        ``stiffness``."""
+        if not self.stiffness:
+            raise ModelError(f"BoltHole {self.name!r}: tension() needs the bolt's stiffness; "
+                             "give stiffness= (e.g. fastener.axial_stiffness(grip))")
+        _, n = _axis(self.axis)
+        return ReactionForce(self.seat_region, tuple(-n), name=f"tension[{self.name}]" + _case(case),
+                             case=case, offset=self._preload(case))
+
+    def clamp(self, case: str = "") -> ReactionForce:
+        """The force (N) the face presses on the wall with: the preload, less
+        what the load takes off it (a reaction on the face, (7.5)).  Below
+        zero, the joint would open."""
+        if not self.fixed:
+            raise ModelError(f"BoltHole {self.name!r}: clamp() reads the face's reaction, so the "
+                             "hole must be fixed=True")
+        _, n = _axis(self.axis)
+        return ReactionForce(self.region, tuple(n), name=f"clamp[{self.name}]" + _case(case),
+                             case=case, offset=self._preload(case))
 
 
 @dataclass(eq=False)
@@ -314,15 +396,15 @@ class HeatSetInsert(Interface):
         on the screw, along -axis (theory manual (7.5))."""
         self._check_fixed("pull_out")
         _, n = _axis(self.axis)
-        return ReactionForce(self.screw, tuple(-n), name=f"pull_out[{self.name}]", case=case)
+        return ReactionForce(self.screw, tuple(-n), name=f"pull_out[{self.name}]" + _case(case), case=case)
 
     def torque_out(self, case: str = "") -> "ReactionMoment":
         """Torque (N*mm) about the insert's axis that the part puts on the
         screw, right-handed about ``axis``."""
         self._check_fixed("torque_out")
         _, n = _axis(self.axis)
-        return ReactionMoment(self.screw, tuple(n), about=self.at, name=f"torque_out[{self.name}]",
-                              case=case)
+        return ReactionMoment(self.screw, tuple(n), about=self.at,
+                              name=f"torque_out[{self.name}]" + _case(case), case=case)
 
     def _check_fixed(self, what):
         if not self.fixed:

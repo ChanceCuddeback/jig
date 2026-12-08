@@ -102,7 +102,7 @@ class NumpyAnalysis(Analysis):
                                      basis=disc.K_el),
         }
         for fem in self._fems.values():
-            fem.set_bcs(disc.fixed, disc.F)
+            fem.set_bcs(disc.fixed, disc.F, disc.springs)
 
     # Exposed for response implementations.
     @property
@@ -304,14 +304,15 @@ def _displacement(an, r):
 @NumpyBackend.implements(ReactionForce)
 @NumpyBackend.implements(ReactionMoment)
 def _reaction(an, r):
-    """R = l . (F - K u) on the held DOFs (theory (7.5)).  F - K u vanishes
-    at the free DOFs for every design, so with K_ff lam = -(K l)_f,
+    """R = l . (F - K u) + offset on the held and spring DOFs (theory
+    (7.5)), K without the springs.  The springs do not depend on the design,
+    so with K_ff lam = -(K l)_f (K_ff with them),
     dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a)."""
     fem, d = an.fem, an.discretization
     c = d.response_cases(r)[0]
     u = fem.u[c]
     l = d.reaction_vector(r.region, r.direction, getattr(r, "about", None))
-    value = l @ (fem.F[c] - fem.apply(u))
+    value = l @ (fem.F[c] - fem.apply(u)) + r.offset
     return value, {"scale": an.adjoint_term(-fem.apply(l), u, explicit=-fem.contract(l, u))}, None
 
 

@@ -183,10 +183,11 @@ class JaxAnalysis(Analysis):
         Q = basis_np.shape[0]
         edof, F, mask = self.edof, self.F, self.free_mask
         ndof = d.ndof
+        springs = jnp.zeros(ndof) if d.springs is None else jnp.asarray(d.springs)
 
         if be.solver == "direct":
             fem = LinearElastic(d.grid, E, d.D_hat, d.penal, d.emin, basis=basis_np)
-            fem.set_bcs(d.fixed, d.F)
+            fem.set_bcs(d.fixed, d.F, d.springs)
             cache = {"key": None}
             # XLA may run the forward and the adjoint callbacks at once when
             # the adjoint's right-hand side does not wait on u (a reaction's,
@@ -226,8 +227,8 @@ class JaxAnalysis(Analysis):
 
                 def K(x):
                     fe = jnp.einsum("ei,eij->ej", (x * mask)[edof], Ke)
-                    return mask * jnp.zeros(ndof).at[edof].add(fe) + (1.0 - mask) * x
-                diag = jnp.zeros(ndof).at[edof].add(E * (scale @ diag_basis))
+                    return mask * (jnp.zeros(ndof).at[edof].add(fe) + springs * x) + (1.0 - mask) * x
+                diag = jnp.zeros(ndof).at[edof].add(E * (scale @ diag_basis)) + springs
                 inv = jnp.where(mask > 0, 1.0 / jnp.where(diag > 0, diag, 1.0), 1.0)
 
                 def one(b):
@@ -391,14 +392,15 @@ def _displacement(state, r, scale):
 @JaxBackend.implements(ReactionForce)
 @JaxBackend.implements(ReactionMoment)
 def _reaction(state, r, scale):
-    """l . (F - K u), with K assembled from the run's weights (theory (7.5))."""
+    """l . (F - K u) + offset, with K assembled from the run's weights and
+    without the springs (theory (7.5))."""
     an = state["analysis"]
     c = an.case_idx[r.label][0]
     basis = an.bases[state["kind"]]
     u = state["u"][c]
     fe = an.discretization.E0 * jnp.einsum("eq,qij,ej->ei", state["scale"], basis, u[an.edof])
     Ku = jnp.zeros(an.discretization.ndof).at[an.edof].add(fe)
-    return an.reaction_vectors[r.label] @ (an.F[c] - Ku), None
+    return an.reaction_vectors[r.label] @ (an.F[c] - Ku) + r.offset, None
 
 
 @JaxBackend.implements(MaxVonMises)

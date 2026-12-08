@@ -138,7 +138,8 @@ class Discretization:
         self._region_cache: dict[int, np.ndarray] = {}
         # Load cases: names in order of first use; F is one load vector per case.
         self.cases = load_case_names(study.loads)
-        self.fixed, self.F = self._boundary_conditions()                       # F: (C, ndof)
+        # springs: each DOF's spring stiffness (N/mm), None without Spring supports
+        self.fixed, self.F, self.springs = self._boundary_conditions()         # F: (C, ndof)
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
@@ -374,6 +375,8 @@ class Discretization:
             here = here | there
         held = np.zeros(self.ndof, bool)
         held[self.fixed] = True
+        if self.springs is not None:   # a spring's force is F - K u at its node too
+            held |= self.springs > 0
         if a is not None:   # the plane's own normal constraint is not a support
             held[3 * np.flatnonzero(self._on_plane()) + a] = False
         if not held.reshape(-1, 3)[here].any():
@@ -459,17 +462,23 @@ class Discretization:
         a = self.symmetry_axis
         if a is not None:
             self._check_symmetric()
-        fixed = []
-        F = np.zeros(self.ndof)
+        fixed = [np.zeros(0, int)]
+        springs = np.zeros(self.ndof)
         for s in self.study.supports:
+            if hasattr(s, "stiffness"):   # Spring: an even share of the stiffness per node
+                nodes, w = self.region_weights(s.region)
+                for i, k in enumerate(s.stiffness):
+                    springs[3 * nodes + i] += k * w
+                continue
             nodes = self.region_nodes(s.region, allow_mirrored=True)
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
-        if not any(f.size for f in fixed):
+        if not any(f.size for f in fixed) and not springs.any():
             raise ModelError("no supports: the structure is free to move")
         if a is not None:  # mirror plane: no normal displacement
             fixed.append(3 * np.flatnonzero(self._on_plane()) + a)
-        self._check_held(np.unique(np.concatenate(fixed)))
+        held = np.unique(np.concatenate(fixed))
+        self._check_held(np.union1d(held, np.flatnonzero(springs)))
         on_plane = self._on_plane() if a is not None else None
         F = np.zeros((len(self.cases), self.ndof))
         for ld in self.study.loads:
@@ -484,7 +493,7 @@ class Discretization:
                 f_here = f_here * np.where(on_plane[here], 0.5, 1.0)[:, None]
             for i in range(3):
                 F[k, 3 * here + i] += f_here[:, i]
-        return np.unique(np.concatenate(fixed)), F
+        return held, F, (springs if springs.any() else None)
 
     def _check_held(self, fixed: np.ndarray) -> None:
         """Refuse supports that leave the part free to move as a rigid body.
@@ -567,11 +576,23 @@ class Discretization:
                 which = f"the loads of case {case!r}" if case else "the loads"
                 raise ModelError(f"{hint}; {which} ({names}) are not.  Add the mirror image of "
                                  "each one-sided load, or analyse the full part (symmetry=None)")
+        springs = [s for s in self.study.supports if hasattr(s, "stiffness")]
+        here, there = np.zeros((self.grid.n_nodes, 3)), np.zeros((self.grid.n_nodes, 3))
+        for s in springs:   # a node's stiffness against its image's (stiffness does not flip)
+            h_ids, t_ids, pts = self._region_points(s.region)
+            k = np.asarray(s.stiffness) / len(pts)
+            here[h_ids] += k
+            there[t_ids] += k
+            there[h_ids[on_plane[h_ids]]] += k
+        if np.abs(here - there).max(initial=0.0) > 1e-9 * max(np.abs(here).max(initial=0.0), 1e-30):
+            names = ", ".join(s.region.name for s in springs)
+            raise ModelError(f"{hint}; the springs ({names}) are not.  Add the mirror image of "
+                             "each one-sided spring, or analyse the full part")
         for ax in "xyz":
             h_sel = np.zeros(self.grid.n_nodes, bool)
             m_sel = np.zeros(self.grid.n_nodes, bool)
             for s in self.study.supports:
-                if ax in s.dofs:
+                if ax in s.dofs and not hasattr(s, "stiffness"):
                     h_sel |= self._select(s.region)
                     m_sel |= self._select(s.region, mirrored=True)
             if not np.array_equal(h_sel, m_sel):

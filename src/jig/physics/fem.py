@@ -246,13 +246,17 @@ class LinearElastic:
         self.edof = grid.element_dofs()
         self.ndof = 3 * grid.n_nodes
         self.fixed = np.zeros(0, int)
+        self.springs = None
         self.F = np.zeros(self.ndof)
         self.u = None
 
     # -- boundary conditions --------------------------------------------------
-    def set_bcs(self, fixed_dofs: np.ndarray, F: np.ndarray):
+    def set_bcs(self, fixed_dofs: np.ndarray, F: np.ndarray, springs: np.ndarray | None = None):
+        """Held DOFs, loads, and ``springs``: each DOF's stiffness to the
+        ground (N/mm, (ndof,)), added to K's diagonal; None for none."""
         self.fixed = np.unique(np.asarray(fixed_dofs, int))
         self.F = np.asarray(F, float)
+        self.springs = None if springs is None else np.asarray(springs, float)
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
@@ -269,7 +273,7 @@ class LinearElastic:
         shape (Ne,) or (Ne, Q), and factor its free block.  ``adjoint`` and
         ``solve_rhs`` reuse the factors.  The block's pattern (and PARDISO's
         symbolic analysis) is computed on the first call after ``set_bcs``."""
-        if self.fixed.size == 0:
+        if self.fixed.size == 0 and self.springs is None:
             raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         self.scale = scale
@@ -278,7 +282,7 @@ class LinearElastic:
         if self._factor is None:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
             self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes)
-        self._factor.factor(sK)
+        self._factor.factor(sK, self.springs)
 
     def solve(self, rho: np.ndarray) -> np.ndarray:
         self.rho = rho
@@ -311,8 +315,9 @@ class LinearElastic:
         return x
 
     def apply(self, v: np.ndarray) -> np.ndarray:
-        """K v with the full K of the last ``factorize``, supports not
-        applied: K u - F is then the reaction at the held DOFs."""
+        """K v with the full K of the last ``factorize``, supports (and
+        springs) not applied: K u - F is then the reaction at the held DOFs,
+        and at a spring's DOF the force on the spring, negated."""
         ve = np.asarray(v)[self.edof]                                       # (Ne, 24)
         fe = self.E * np.einsum("eq,qij,ej->ei", self.scale, self.basis, ve, optimize=True)
         return np.bincount(self.edof.ravel(), fe.ravel(), minlength=self.ndof)

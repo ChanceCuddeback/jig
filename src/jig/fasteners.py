@@ -32,6 +32,7 @@ are a little over what common 1/4" and 3/8" drive sockets measure.  Give
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 from .errors import ModelError
@@ -62,6 +63,14 @@ WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0), "M6": (12.0, 1.
 SOCKET_OD = {"M3": 11.0, "M4": 12.0, "M5": 13.0, "M6": 16.0, "M8": 19.0, "M10": 23.0, "M12": 25.0}
 
 ACCESS_MARGIN = 2.0   # diametral clearance round the head and tool path, mm
+
+# ISO 261 coarse thread pitch, mm.
+PITCH = {"M3": 0.5, "M4": 0.7, "M5": 0.8, "M6": 1.0, "M8": 1.25, "M10": 1.5, "M12": 1.75}
+
+# Proof stress (MPa): ISO 898-1 property classes (d <= 16 mm) and, for
+# stainless, the ISO 3506-1 0.2% proof stress.
+PROOF_STRESS = {"8.8": 580.0, "10.9": 830.0, "12.9": 970.0,
+                "A2-70": 450.0, "A4-70": 450.0, "A2-80": 600.0, "A4-80": 600.0}
 
 
 @dataclass(eq=False)
@@ -140,3 +149,39 @@ class Fastener(Node):
     def countersink_depth(self) -> float:
         """Depth of a 90 degree countersink from the seat to the bore."""
         return (self.head_diameter - self.clearance) / 2 if self.countersunk else 0.0
+
+    # -- the bolt itself (theory manual §9.1) ----------------------------------------
+    def _thread(self) -> tuple[float, float]:
+        if self.size not in PITCH:
+            raise ModelError(f"no thread data for {self.size!r}; use one of {', '.join(SIZES)}")
+        return float(self.size[1:]), PITCH[self.size]
+
+    @property
+    def stress_area(self) -> float:
+        """Tensile stress area A_s (mm^2), ISO 898-1: pi/4 (d - 0.9382 P)^2."""
+        d, p = self._thread()
+        return math.pi / 4 * (d - 0.9382 * p) ** 2
+
+    def proof_load(self, grade: str = "8.8") -> float:
+        """Proof load (N): the proof stress of property class ``grade``
+        (``PROOF_STRESS``) times the stress area."""
+        if grade not in PROOF_STRESS:
+            raise ModelError(f"unknown property class {grade!r}; use one of {', '.join(PROOF_STRESS)}")
+        return PROOF_STRESS[grade] * self.stress_area
+
+    def axial_stiffness(self, grip: float, E: float = 210_000.0, nut: bool = False) -> float:
+        """The bolt's axial stiffness (N/mm) over a clamp length ``grip``
+        (mm), by the simplified resilience model of VDI 2230 Part 1: the
+        head (0.5 d for a hex head, 0.4 d for the others) and the nut (0.4 d)
+        or tapped hole (0.33 d) at the nominal area, and the engaged thread
+        (0.5 d) and the grip, taken as fully threaded, at the minor
+        diameter's.  A plain shank in the grip would be stiffer.  ``E``: the
+        bolt's modulus (steel)."""
+        d, p = self._thread()
+        a_n = math.pi / 4 * d ** 2
+        a_3 = math.pi / 4 * (d - 1.22687 * p) ** 2
+        head = (0.5 if self.head == "hex" else 0.4) * d
+        tail = (0.4 if nut else 0.33) * d
+        if grip <= 0:
+            raise ModelError(f"grip must be positive, got {grip}")
+        return E / ((head + tail) / a_n + (grip + 0.5 * d) / a_3)

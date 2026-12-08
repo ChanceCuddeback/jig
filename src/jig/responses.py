@@ -46,6 +46,35 @@ class Fixed(Node):
 
 
 @dataclass(eq=False)
+class Spring(Node):
+    """An elastic support: ties a region's nodes to the ground by springs.
+
+    ``stiffness`` is the springs' total stiffness (N/mm) along x, y and z,
+    a 3-vector or one number for all three; 0 leaves an axis free.  It is
+    spread evenly over the region's nodes, as a ``Force`` is, so a rigid
+    translation of the region by d takes a force of ``stiffness * d``.
+    It is what a bolt is to the part it clamps (``BoltHole(stiffness=)``),
+    or a soft mount.  Linear: it pulls as well as it pushes.  The force on
+    the springs is a reaction (``ReactionForce`` on ``region``)."""
+
+    region: Region
+    stiffness: tuple | float = 0.0
+
+    def __post_init__(self):
+        k = self.stiffness
+        k = (k, k, k) if isinstance(k, (int, float)) else k
+        self.stiffness = tuple(float(v) for v in k)
+        if len(self.stiffness) != 3 or min(self.stiffness) < 0 or not any(self.stiffness):
+            raise ModelError(f"Spring {self.region.name!r}: stiffness is the total N/mm along x, "
+                             f"y and z, none negative and not all zero, not {k!r}")
+
+    @property
+    def dofs(self) -> str:
+        """The axes it acts along."""
+        return "".join(a for a, k in zip("xyz", self.stiffness) if k > 0)
+
+
+@dataclass(eq=False)
 class Force(Node):
     """Total force (N) spread evenly over the nodes of a region.
 
@@ -209,14 +238,21 @@ class Reaction(Response):
     degrees of freedom count, so it must contain some.  The value is what
     the *part* pushes on the support; the support pushes back with its
     negative.  With a symmetry plane it is the reaction of the full region,
-    mirror image included.  One load case, as for ``Displacement``."""
+    mirror image included.  One load case, as for ``Displacement``.
+
+    At a ``Spring`` support's nodes the reaction is the springs' force,
+    what the part stretches them by.  ``offset`` is added to the value as
+    it is, a constant: ``BoltHole.tension()`` puts the bolt's preload
+    there, so that it reads, and is limited as, the bolt's whole tension."""
 
     region: Region = None
     direction: tuple = (0.0, 0.0, 1.0)
     name: str = ""
     case: str = ""
+    offset: float = 0.0
 
     def __post_init__(self):
+        self.offset = float(self.offset)
         self.direction = tuple(float(v) for v in self.direction)
         if len(self.direction) != 3 or not any(self.direction):
             raise ModelError(f"{self.kind}: direction must be a nonzero 3-vector, got {self.direction}")

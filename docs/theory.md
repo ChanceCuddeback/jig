@@ -74,8 +74,11 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$ | A load's total force, moment and point of application (§3.4) |
 | $N_\Gamma,\ \bar{\mathbf x}_\Gamma,\ \mathbf r_a,\ \mathbf J_\Gamma$ | A load region's node count, node centroid, node offsets from it, and polar inertia tensor (3.4a) |
 | $\bar{\mathbf u}_\Gamma,\ \boldsymbol\vartheta_\Gamma$ | A region's mean displacement and least-squares rotation (7.3a) |
-| $T_\Gamma,\ \boldsymbol\gamma,\ \mathbf x_c$ | Reaction a region's supports take (force or moment), its DOF weights, and the moment axis's point (7.5) |
-| $F_{\text{pre}},\ \hat{\mathbf n}$ | A heat-set insert's screw preload and its axis (§9.1) |
+| $T_\Gamma,\ \boldsymbol\gamma,\ \mathbf x_c,\ T_0$ | Reaction a region's supports take (force or moment), its DOF weights, the moment axis's point, and a constant added to it (7.5) |
+| $k_{\Gamma,i},\ \mathbf k_s,\ \mathbf K_s$ | A spring support's total stiffness along axis $i$, every DOF's spring stiffness, and $\operatorname{diag}(\mathbf k_s)$ (3.4b) |
+| $F_{\text{pre}},\ \hat{\mathbf n}$ | A screw's or bolt's preload, and a heat-set insert's axis (§9.1) |
+| $k_b,\ E_{\text{bolt}},\ \Phi,\ F_A$ | A bolt's axial stiffness and modulus, the joint's load factor, and the load pulling the joint apart (§9.1) |
+| $d_n,\ d_3,\ A_N,\ A_3,\ A_s$; $L_{\text{grip}},\ l_{\text{head}},\ l_{\text{end}}$ | A bolt's nominal and minor diameters, their areas, its stress area; clamp length and head and nut substitute lengths (9.1a) |
 | $\tilde{\mathbf K},\ \mathcal H$ | Full stiffness matrix with no supports applied, and the set of held DOFs (7.5) |
 | $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$ | A bolt's clearance hole, head, bearing (head or washer) and tool diameters (§9.1) |
 | $t_{\text{boss}},\ t_{\text{seat}}$ | Boss wall round the clearance hole, and least margin round the bearing face (§9.1) |
@@ -358,6 +361,26 @@ for every sensitivity in §7.
   along an axis, or a turn about some axis parallel to one. Without the
   check, PARDISO fails on the singular matrix, and SuperLU without pivoting
   returns finite numbers that are wrong.
+- **Springs** (`Spring`) tie a region's nodes to the ground. A total
+  stiffness $k_i$ along axis $i$ (N/mm) is spread evenly, as a `Force` is,
+  so node $a$ takes $k_i/N_\Gamma$ and the solved system is
+
+$$
+\big(\mathbf K + \mathbf K_s\big)_{ff}\,\mathbf u_f = \mathbf f_f,
+\qquad
+\mathbf K_s = \operatorname{diag}(\mathbf k_s),
+\quad
+(\mathbf k_s)_{3a+i} = \sum_{\Gamma \ni a} k_{\Gamma,i}\,w_a .
+\tag{3.4b}
+$$
+
+  $w_a$ are the shares of §3.5 ($1/N_\Gamma$ without symmetry), so a rigid
+  translation $\mathbf d$ of the region takes a force $k_i d_i$ along each
+  axis. $\mathbf K_s$ does not depend on the design. It adds to diagonal
+  entries $\mathbf K_{ff}$ already has, so the sparsity pattern is
+  unchanged. Spring DOFs stop rigid motions as held DOFs do: they join
+  $\mathbf R$ in the rank check. A spring is linear: it pulls as well as it
+  pushes.
 - **Loads** (`Force`) spread a total force $\mathbf F$ evenly over the
   $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$.
 - **Remote loads** (`RemoteLoad`) apply a force $\mathbf F$ and a moment
@@ -417,6 +440,10 @@ problem then holds:
   exactly half the load wherever the region sits. A remote load (3.4a) is
   spread over the whole part's nodes; analysed nodes take their
   $\mathbf f_a$, halved on the plane.
+- **Spring shares:** springs (3.4b) take the same shares $w_a$ as loads, so
+  the half model holds half the full stiffness. A spring's stiffness does
+  not reverse under the mirror, and the springs as a whole must equal their
+  mirror image node by node, or the model is refused.
 - **Per load case:** each load case (§3.7) must be symmetric by itself. A
   case that is antisymmetric about the plane (a side load across it, a
   twist about an axis in it) needs the full model.
@@ -927,7 +954,20 @@ $$
 for the nodes $a$ of the region $\Gamma$, restricted to $\mathcal H$
 ($\boldsymbol\gamma$ is zero at every other DOF). The moment form follows
 from $\mathbf d\cdot\big((\mathbf x_a - \mathbf x_c)\times\mathbf R_a\big) = \mathbf R_a\cdot\big(\mathbf d\times(\mathbf x_a - \mathbf x_c)\big)$.
-$\ell$ is the response's one load case, as for (7.3).
+$\ell$ is the response's one load case, as for (7.3). A constant
+$T_0$ (`offset`) may be added to $T_\Gamma$; `BoltHole.tension()` puts the
+bolt's preload there (§9.1).
+
+**Springs.** $\boldsymbol\gamma$ also covers the region's DOFs that have a
+spring (3.4b). They are free, and $\tilde{\mathbf K}$ leaves the springs
+out, so by (3.4b) $\mathbf f - \tilde{\mathbf K}\mathbf u = \mathbf K_s\mathbf u$
+there: the force the part stretches the springs by, the same quantity as
+at a held DOF. In the derivation below, equilibrium at the free DOFs is
+then $\big((\tilde{\mathbf K} + \mathbf K_s)\mathbf u - \mathbf f\big)_f = \mathbf 0$
+and $\mathbf K_{ff}$ is $(\tilde{\mathbf K} + \mathbf K_s)_{ff}$. The derivation needs
+$\mathbf u = \mathbf 0$ only on $\mathcal H$, and $\mathbf K_s$ does not
+depend on the design, so (7.5a) holds as written with $\boldsymbol\gamma$
+nonzero on free DOFs.
 
 **Sensitivity.** The supports hold $\mathbf u_{\mathcal H} = \mathbf 0$ for every design, and
 $(\tilde{\mathbf K}\mathbf u - \mathbf f)_f = \mathbf 0$ gives
@@ -1253,6 +1293,52 @@ conditions:
   $d_{\text{head}}$ at the seat to $d_{\text{cl}}$ at depth
   $(d_{\text{head}} - d_{\text{cl}})/2$, and the boss must be at least
   $t_{\text{seat}}$ deeper than that.
+
+  **The bolt.** With `stiffness` $k_b$ the bolt is a spring (3.4b) along
+  the axis, its total $k_b$ spread over the seat (the annulus from
+  $d_{\text{cl}}$ to $d_{\text{bear}}$ at the boss's inner end). The spring
+  is grounded: the bolt's other end, in the wall's thread or a nut, is
+  taken as rigid. The face stays held, the bonded stand-in for contact
+  with the wall, valid while it is in compression. A load $F_A$ pulling
+  the part off the wall then splits as the joint diagram says (VDI 2230).
+  The bolt's tension rises by $\Phi F_A$, and the face's clamp force falls
+  by $(1-\Phi)F_A$. Their difference is exactly $F_A$, by equilibrium. The
+  load factor $\Phi$ comes out of the analysis, from the part's stiffness
+  and where the load enters it, rather than from an assumed
+  load-introduction factor. An M6 bolt through an 8 mm aluminium boss,
+  pulled at the block's far face, gives $\Phi = 0.059$.
+
+  The preload $F_{\text{pre}}$ is the bolt's tension once tightened.
+  Tightening is force-controlled: the boss squeezes while the bolt turns,
+  and only then does the bolt's length lock. Applied as a force on the
+  seat, the preload would instead be partly taken back by the spring,
+  which resists that squeeze (26% for the block above). The joint is
+  linear, so the tightened state adds to the loaded one. Tension and clamp
+  are therefore (7.5) reactions on the seat's spring and on the face, each
+  plus $T_0 = F_{\text{pre}}$, and the preload is not a load. The boss's own
+  squeeze under the head is not in the stress responses. It lies within
+  the stress mask's support margin $\delta_{\text{bc}}$ (§8.5) of the seat.
+
+  `Fastener.axial_stiffness(grip)` gives $k_b$ from the simplified
+  resilience model of VDI 2230 Part 1. Each length of the bolt is taken at
+  its own section:
+
+$$
+k_b = E_{\text{bolt}} \Big/ \left(\frac{l_{\text{head}} + l_{\text{end}}}{A_N}
+      + \frac{L_{\text{grip}} + 0.5\,d_n}{A_3}\right),
+\qquad A_N = \tfrac{\pi}{4} d_n^2,\quad A_3 = \tfrac{\pi}{4} d_3^2 .
+\tag{9.1a}
+$$
+
+  Here $d_n$ is the nominal diameter and $d_3$ the minor diameter (ISO 724).
+  The head counts as $l_{\text{head}} = 0.5\,d_n$ for a hex head and
+  $0.4\,d_n$ for the others. The nut counts as $l_{\text{end}} = 0.4\,d_n$,
+  or a tapped hole as $0.33\,d_n$, and the engaged thread as $0.5\,d_n$ at
+  $A_3$. The grip is taken as fully threaded, the softest case. The proof
+  load is the property class's proof stress (ISO 898-1; ISO 3506-1 for
+  stainless) times the stress area $A_s$ of ISO 898-1. `BoltHole.tension()`
+  is limited against it, and `clamp()` against a residual clamp force
+  above zero.
 - **`HeatSetInsert`:** boss solid (the insert's radius plus a wall, its
   length plus the pilot hole's extra depth plus a floor), pilot hole void,
   and the insert itself an inclusion (§5.5) filling the hole to the
@@ -1867,6 +1953,22 @@ Other tests cover:
   Gradients match central differences on model A (thickness and width)
   and model B, including elements shared by part and brass. JAX matches
   NumPy on both models, and the half model the full one.
+- **Springs** (3.4b) (`tests/test_springs.py`): a 10 mm aluminium cube on
+  springs of 100 N/mm under its base, pushed by 50 N, sinks by
+  $F/k + FL/(EA)$ to $10^{-5}$, and the springs' reaction is the load to
+  $10^{-9}$. A 40 × 6 × 6 mm cantilever propped at its tip by a spring
+  of $0.3$ and $3$ times its own tip stiffness $k_t$ (read off the same grid
+  without the spring) gives the spring $P\,k/(k + k_t)$ to $4\times10^{-8}$.
+  The spring and the wall carry $P$ to $10^{-9}$. Gradients of compliance,
+  tip displacement and the spring's reaction match central differences on
+  both models. JAX (direct and CG) matches NumPy, and the half model the
+  full one to $10^{-9}$.
+- **Bolted joint** (§9.1, `tests/test_bolted_joint.py`): `Fastener` stress
+  area, proof load and (9.1a) against ISO 898-1 and a hand calculation. A
+  block bolted to a wall by an M6 bolt with 5 kN preload reads tension and
+  clamp of 5 kN exactly. Pulled off the wall by 1 kN, tension minus clamp is
+  1 kN to $10^{-9}$, with $\Phi = 0.059$, rising to $0.136$ for a bolt 4
+  times stiffer.
 - **Generated shapes stay inside $D$** (§11): cut at $\tau = 0.3$, a field
   full to the walls has no material past any wall.
 - **Plain element:** against Timoshenko beam theory.
@@ -1903,7 +2005,15 @@ Other tests cover:
    There is no slip or contact at the bond, and no knurl. An anisotropic
    part gives its anisotropy to the inclusion. The sub-cell layer at an
    inclusion's faces is a little too stiff across them.
-11. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
+11. **Springs are linear and bolted faces are bonded** (3.4b, §9.1). A
+   spring pulls as well as it pushes, and a bolted face held against the
+   wall takes tension as readily as compression. A joint is modelled
+   correctly only while `clamp()` stays positive, which is why it is
+   limited: past that, the real joint opens and its load path changes. The
+   preload's own stress in the boss is not analysed. Total clamp force
+   above zero does not rule out prying, an edge of the face lifting under
+   a moment.
+12. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
    edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
    contouring brings it to about $0.05\,h_m$. But on the rotated box, plate
@@ -1987,7 +2097,9 @@ Other tests cover:
 | $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
 | (7.4), every response's $\boldsymbol\lambda$ in one solve | `NumpyAnalysis.adjoint_term`, `_solve_adjoints`; JAX `host_solve` (batched callback); `SOLVE_BATCH_BYTES` | `backends/numpy_backend.py`, `backends/jax_backend.py`, `physics/fem.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
-| $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$ | `ReactionForce`, `ReactionMoment(about=...)`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
+| $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
+| $k_{\Gamma,i}$, $\mathbf k_s$ (3.4b) | `Spring.stiffness`; `Discretization.springs`, `LinearElastic.set_bcs(..., springs)`, `FreeBlockPattern.diag_dest` | `responses.py`, `discretize.py`, `fem.py`, `sparse.py` |
+| $k_b$ (9.1a), $A_s$, proof load; $F_{\text{pre}}$, $\Phi$ (§9.1) | `Fastener.axial_stiffness(grip)`, `.stress_area`, `.proof_load(grade)`; `BoltHole.stiffness`, `.preload`, `.seat_region`, `.tension()`, `.clamp()` | `fasteners.py`, `interfaces.py` |
 | $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction` (both backends); the lock in JAX `host_solve` | `physics/fem.py`, `backends/` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
@@ -2025,6 +2137,8 @@ Other tests cover:
 - Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
+- ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
+- ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
@@ -2040,5 +2154,6 @@ Other tests cover:
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
 - Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
 - Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
+- VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

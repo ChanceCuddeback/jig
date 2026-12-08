@@ -12,6 +12,8 @@ uv run examples/bracket_generative/bracket_generative.py                   # 2.5
 uv run examples/bracket_generative/bracket_generative.py --quick           # 5 mm grid, checked at 2.5 mm, under a minute
 uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 4 min
 uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 11 min
+uv run examples/bracket_generative/bracket_generative.py --mount bolts     # bolt springs and preload, about 17 min
+uv run examples/bracket_generative/bracket_generative.py --material pla --mount inserts  # heat-set inserts, about 14 min
 uv run examples/bracket_generative/bracket_generative.py --backend jax-cg  # same part, JAX CG backend
 ```
 
@@ -22,7 +24,7 @@ The times are for the default backend with the `pardiso` extra installed
 falls back to SuperLU, whose factor of the 1 mm check grid (192,000
 elements) may not fit in memory; pass `check_voxel=1.5` or coarser there.
 
-Outputs go to `out/<goal>/` next to the script (`out/<goal>_pla/` for PLA;
+Outputs go to `out/<goal>/` next to the script (`out/<goal>_pla/` for PLA, with `_bolts` or `_inserts` after it for a mount;
 `--out` to change it). They
 are not committed; run the example to get them.
 
@@ -147,6 +149,45 @@ not constrained; 200 iterations, 3.5 minutes) writes to
 than the stress-limited part, but peaks at 136 MPa, over the 133 MPa limit:
 a stiffness optimum is not a strength optimum. That peak was not
 grid-studied; read it with the boss-edge caveat above.
+
+## How it is held: `--mount`
+
+By default the four bolt faces are rigid clamps. `--mount` changes that:
+
+* `--mount bolts`: each M6 socket-head bolt (8.8) is a spring of its own
+  axial stiffness, 273 kN/mm over the 8 mm boss
+  (`Fastener.axial_stiffness`, VDI 2230), holding the seat. Each bolt is
+  tightened to 6 kN, about half its 11.7 kN proof load. The face still
+  bears on the wall. Two limits per bolt join the stress and deflection
+  ones: tension ≤ proof load / 1.5 = 7.78 kN, and a residual clamp force
+  of at least 1 kN, so the joint stays shut.
+* `--mount inserts` (PLA only): the screws come through the wall into M6
+  brass heat-set inserts in the part (a generic 8 × 12.7 mm insert), and
+  each insert's pull-out is limited to 1000 N (a placeholder 1500 N rating
+  / 1.5; use your insert's).
+
+The model analyses half the bracket, so the limits are on the two fixings
+in that half (`lr` lower, `ur` upper). The shapes checked at 1 mm, against
+the clamped runs on the same machine:
+
+| | Clamped (AlSi10Mg) | `--mount bolts` (AlSi10Mg) | Clamped (PLA) | `--mount inserts` (PLA) |
+|---|---|---|---|---|
+| Mass | 76.1 g | 72.3 g | 33.2 g | 27.3 g |
+| Stress | 124.8 MPa | 129.5 MPa (≤ 133) | index 0.500 | index 0.644 (≤ 0.667) |
+| Tip deflection | 0.284 mm | 0.301 mm | 0.589 mm | 0.603 mm |
+| Fixings, upper | — | tension 6.13 kN (≤ 7.78), clamp 3.77 kN (≥ 1) | — | pull-out 191 N (≤ 1000) |
+| Fixings, lower | — | tension 5.88 kN, clamp 8.24 kN | — | pushed in, 178 N |
+| Iterations, time | 260, 6.6 min | 380, 17 min | 380, 11 min | 380, 14 min |
+
+None of the fixing limits binds: stress and deflection size this bracket.
+The 3 kN at the tip pulls the upper bolts by only 0.13 kN over their
+preload and takes 2.23 kN off the upper faces' clamp: a load factor
+$\Phi$ = 0.13 / (0.13 + 2.23) = 0.055. The
+inserts see 190 N each. The bolted version comes out lighter because a
+bolt holding the seat is a second support beside the clamped face; the
+PLA version with inserts, because the brass stiffens the bosses and its
+last check round landed closer to the stress limit. Bolt springs cost 15%
+per solve, and the four reaction limits another 13%.
 
 ## Printed in PLA
 

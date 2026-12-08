@@ -227,13 +227,22 @@ class FreeBlockPattern:
         itype = np.int32 if self.nnz < 2**31 - 1 else np.int64
         self.dest = np.full(keep.size, self.nnz, itype)
         self.dest[keep] = slot
+        # Each DOF's diagonal slot (the spare one for a fixed DOF): every free
+        # DOF belongs to an element, so its diagonal is in the pattern.
+        diag = np.searchsorted(uniq, new * (n + 1))
+        self.diag_dest = np.where(new >= 0, diag, self.nnz).astype(itype)
 
-    def values(self, entries: np.ndarray) -> np.ndarray:
-        """CSR data for element-matrix entries ``entries`` (same order as iK)."""
-        return np.bincount(self.dest, weights=entries, minlength=self.nnz + 1)[:self.nnz]
+    def values(self, entries: np.ndarray, diag: np.ndarray | None = None) -> np.ndarray:
+        """CSR data for element-matrix entries ``entries`` (same order as iK),
+        plus ``diag`` (ndof,) on the diagonal if given."""
+        data = np.bincount(self.dest, weights=entries, minlength=self.nnz + 1)
+        if diag is not None:
+            data += np.bincount(self.diag_dest, weights=diag, minlength=self.nnz + 1)
+        return data[:self.nnz]
 
-    def csr(self, entries: np.ndarray) -> sp.csr_matrix:
-        return sp.csr_matrix((self.values(entries), self.indices, self.indptr), shape=(self.n, self.n))
+    def csr(self, entries: np.ndarray, diag: np.ndarray | None = None) -> sp.csr_matrix:
+        return sp.csr_matrix((self.values(entries, diag), self.indices, self.indptr),
+                             shape=(self.n, self.n))
 
 
 # -- factorizations -------------------------------------------------------------
@@ -248,10 +257,10 @@ class SuperLUFactor:
         self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order)
         self._lu = None
 
-    def factor(self, entries: np.ndarray) -> None:
+    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None) -> None:
         p = self.pattern
         # The permuted K is symmetric, so its CSR arrays are also its CSC arrays.
-        K = sp.csc_matrix((p.values(entries), p.indices, p.indptr), shape=(p.n, p.n))
+        K = sp.csc_matrix((p.values(entries, diag), p.indices, p.indptr), shape=(p.n, p.n))
         # K is symmetric positive definite, so no pivoting is needed.  Partial
         # pivoting reacts to the tiny diagonals of void regions (emin) and can
         # blow up fill-in.  NATURAL keeps the nested-dissection order.
@@ -380,8 +389,10 @@ class PardisoFactor:
                 break
             self._s.free_memory(everything=True)
 
-    def factor(self, entries: np.ndarray) -> None:
-        self._A = self.pattern.csr(entries)
+    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None) -> None:
+        """Numeric factorization of the free block of K, element entries
+        ``entries`` plus ``diag`` (ndof,) on the diagonal (springs)."""
+        self._A = self.pattern.csr(entries, diag)
         self._A32 = self._as_single(self._A) if self.single else None
         if self.mode is None:
             self._analyse()
