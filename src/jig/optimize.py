@@ -144,12 +144,19 @@ def verify(study: Study, values: dict, voxel: float,
            backend: "str | AnalysisBackend" = "auto") -> Evaluation:
     """Re-analyse a design on a different (normally finer) grid, reporting the
     true peak stress.  The study itself is not modified.  Verifying on a
-    different backend from the one that optimized is a cheap cross-check."""
+    different backend from the one that optimized is a cheap cross-check.
+
+    A check solves one right-hand side per load case, where PARDISO's
+    single-precision factor (with conjugate gradients back to double
+    accuracy) is faster than the double one, so its ladder starts there
+    (``physics/sparse.py``; ``JIG_PARDISO_MODE`` overrides)."""
     from .expr import from_dict
+    from .physics.sparse import pardiso_start
     check = from_dict(study.to_dict())
     check.domain.voxel = float(voxel)
-    an = check.analysis(backend)
-    ev = an.run(values, gradients=False)
+    with pardiso_start("single"):
+        an = check.analysis(backend)
+        ev = an.run(values, gradients=False)
     calibrate_stress(an, ev)
     return ev
 

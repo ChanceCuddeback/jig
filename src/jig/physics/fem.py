@@ -25,7 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..errors import ModelError
-from .sparse import make_factor, resolve_solver
+from .sparse import make_factor, pardiso_start_mode, resolve_solver
 
 # Local node order (natural coordinates) for the hexahedron.
 _NODES = np.array([[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1],
@@ -238,6 +238,9 @@ class LinearElastic:
         # Sparse solver: "pardiso", "superlu", or None / "auto" for the default
         # (sparse.default_sparse_solver: PARDISO when installed).
         self.solver = resolve_solver(solver)
+        # Where PARDISO's mode ladder starts: set by sparse.pardiso_start
+        # around the code that builds this model (verify: "single").
+        self.pardiso_start = pardiso_start_mode()
         self._factor = None
         self.ke, self.B0, D1 = hex8_stiffness(grid.h, elastic)
         self.D0 = D1 * E
@@ -281,7 +284,8 @@ class LinearElastic:
         sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
         if self._factor is None:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
-            self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes)
+            self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes,
+                                       self.pardiso_start)
         self._factor.factor(sK, self.springs)
 
     def solve(self, rho: np.ndarray) -> np.ndarray:

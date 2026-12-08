@@ -273,3 +273,82 @@ def test_out_of_core_files_go_with_the_factor(monkeypatch, tmp_path):
 
 def test_physical_memory_is_read():
     assert sparse.physical_memory() > 2**30
+
+
+@needs_pardiso
+def test_pardiso_start_puts_checks_on_single_precision(monkeypatch):
+    """Models built inside ``pardiso_start("single")`` (every ``verify``)
+    start the ladder at single precision; others at double; a forced mode
+    wins over both.  Small models stay at double (SINGLE_MIN_UNKNOWNS)."""
+    monkeypatch.setenv("JIG_PARDISO_MODE", "auto")
+    with sparse.pardiso_start("single"):
+        m, rho = _beam(solver="pardiso")
+    m.solve(rho)
+    assert m._factor.mode == "double"          # 432 unknowns
+    monkeypatch.setattr(sparse, "SINGLE_MIN_UNKNOWNS", 0)
+    with sparse.pardiso_start("single"):
+        m, rho = _beam(solver="pardiso")
+    m.solve(rho)
+    assert m._factor.mode == "single"
+    m, _ = _pardiso_beam(monkeypatch, "auto")
+    assert m._factor.mode == "double"
+    monkeypatch.setenv("JIG_PARDISO_MODE", "double")
+    with sparse.pardiso_start("single"):
+        m, rho = _beam(solver="pardiso")
+    m.solve(rho)
+    assert m._factor.mode == "double"
+
+
+@needs_pardiso
+def test_verify_checks_in_single_precision(monkeypatch):
+    """``verify`` builds its models under ``pardiso_start("single")``; an
+    analysis built outside it starts at double."""
+    import jig
+    from jig.physics import fem as fem_module
+    from bracket import build_study
+    monkeypatch.setenv("JIG_PARDISO_MODE", "auto")
+    starts = []
+    init = fem_module.LinearElastic.__init__
+
+    def record(self, *a, **k):
+        init(self, *a, **k)
+        starts.append(self.pardiso_start)
+    monkeypatch.setattr(fem_module.LinearElastic, "__init__", record)
+    study = build_study(voxel=8.0)
+    jig.verify(study, study.initial_values(), 8.0, backend="numpy")
+    assert starts and set(starts) == {"single"}
+    study.analysis("numpy")
+    assert starts[-1] == "double"
+
+
+@needs_pardiso
+@pytest.mark.parametrize("failure", ["solve", "factor"])
+def test_single_precision_falls_back_to_double(failure, monkeypatch):
+    """Under ``auto`` a single-precision factor that fails (CG does not
+    converge, or a zero pivot) is replaced by a double one, and the answer
+    is the double factor's.  Forced by name, it raises instead."""
+    import jig
+    _, u_double = _pardiso_beam(monkeypatch, "double")
+    monkeypatch.setenv("JIG_PARDISO_MODE", "auto")
+    monkeypatch.setattr(sparse, "SINGLE_MIN_UNKNOWNS", 0)
+    with sparse.pardiso_start("single"):
+        m, rho = _beam(solver="pardiso")
+    if failure == "solve":
+        monkeypatch.setattr(sparse, "REFINE_MAXITER", 0)
+    else:
+        numeric = sparse.PardisoFactor._factor_numeric
+
+        def zero_pivot(self):
+            if self.single:
+                raise jig.SolverError("zero pivot") from self._error(-4)
+            numeric(self)
+        monkeypatch.setattr(sparse.PardisoFactor, "_factor_numeric", zero_pivot)
+    u = m.solve(rho)
+    assert m._factor.fell_back and m._factor.mode == "double"
+    np.testing.assert_allclose(u, u_double, rtol=1e-12, atol=1e-14 * np.abs(u_double).max())
+
+    if failure == "solve":
+        monkeypatch.setenv("JIG_PARDISO_MODE", "single")
+        m, rho = _beam(solver="pardiso")
+        with pytest.raises(jig.SolverError, match="did not converge"):
+            m.solve(rho)

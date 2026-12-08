@@ -528,6 +528,22 @@ single-precision solves only one column at a time. Mode 3 is not: MKL's
 out-of-core factorization ignores `iparm(34)`, and its solutions differ
 across thread counts at about $10^{-12}$.
 
+Where the ladder starts depends on the right-hand sides. Mode 2 factors
+faster than mode 1 (half the data: 33 s against 65 s on the 1 mm bracket),
+but its solves cost one preconditioner application per column per CG
+iteration, because a block of columns would not be reproducible. A shape
+check solves one right-hand side per load case, so checks (`verify`, and
+the check rounds of `optimize` and `generate`) start at mode 2 on models
+of 100k unknowns or more: the 1 mm bracket check takes 55 s instead of
+85 s, median of three, with every response equal to 10 significant
+figures. An optimization step sends every response's adjoints (§7.4), tens
+to hundreds of columns, which mode 1 solves in one batched call; mode 2
+made 10 `generate` iterations of the motor mount at 5 mm twice as slow,
+so optimization starts at mode 1. Under the automatic ladder a mode 2
+factor that fails, a zero pivot or CG that does not reach (3.6a)'s
+tolerance in 50 iterations, is replaced by a mode 1 factor of the same
+$\mathbf K_{ff}$.
+
 ### 3.7 Load cases
 
 A part usually has to survive more than one load: a service load, a side
@@ -2090,7 +2106,7 @@ Other tests cover:
 | $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
 | $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
 | $\varsigma$ | `sym_factor` | `Discretization` |
-| $\hat{\mathbf L}$, (3.6a); the mode ladder | `PardisoFactor` (`mode`, `_analyse`, `_solve_refined`); `PARDISO_MODES`, `pardiso_memory_budget` | `physics/sparse.py` |
+| $\hat{\mathbf L}$, (3.6a); the mode ladder | `PardisoFactor` (`mode`, `_analyse`, `_solve_refined`, `_fall_back`); `PARDISO_MODES`, `pardiso_memory_budget`, `pardiso_start` (checks: `verify`), `SINGLE_MIN_UNKNOWNS` | `physics/sparse.py`, `optimize.py` |
 | $\mathbf f^{(\ell)}$, $n_\ell$; (3.7) | `Discretization.F[l]`, `.cases`; `LinearElastic.solve_rhs` | `physics/discretize.py`, `physics/fem.py` |
 | $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
 | (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |

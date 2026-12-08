@@ -25,6 +25,14 @@ that depends only on the pattern is done once:
      out-of-core mode), in a fresh directory removed with the factor.
      Disk-bound, so several times slower, but limited by disk space only.
 
+  Optimization analyses start the ladder at ``double``; shape checks
+  (``verify``, through ``pardiso_start("single")``) start at ``single``,
+  which factors faster, on models of SINGLE_MIN_UNKNOWNS or more.  The
+  difference is the right-hand sides: tens of adjoints per solve, which
+  ``double`` batches and ``single`` must take one at a time to stay
+  reproducible, against one per load case for a check.  Under ``auto`` a
+  single-precision factor that fails falls back to ``double``.
+
   ``JIG_PARDISO_MODE=auto|double|single|ooc`` forces a mode (default
   ``auto``); ``JIG_PARDISO_MEMORY`` is the budget in GB (default 60% of
   physical memory, leaving room for jig's own arrays); and
@@ -49,6 +57,8 @@ last resort, for checks too large for memory, not for long optimizations.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import ctypes
 import functools
 import os
@@ -73,6 +83,13 @@ PARDISO_MEMORY_FRACTION = 0.6
 # residual) and iteration cap.  Reached in 2-4 iterations in practice.
 REFINE_TOL = 1e-12
 REFINE_MAXITER = 50
+# Below this many unknowns a check starts at double after all: the factor
+# is cheap, and solving each load case's column on its own (for
+# reproducibility) costs more than the single-precision factor saves.
+# Measured on shape checks: 23k unknowns (motor mount, 5 mm, 4 cases)
+# 3.3 s double, 4.9 s single; 334k (same, 2 mm) 79 s and 67 s; 607k
+# (bracket, 1 mm) 85 s and 55 s.
+SINGLE_MIN_UNKNOWNS = 100_000
 
 
 @functools.cache
@@ -112,6 +129,36 @@ def pardiso_mode() -> str:
         from ..errors import ModelError
         raise ModelError(f"unknown JIG_PARDISO_MODE {mode!r}; known: auto, {', '.join(PARDISO_MODES)}")
     return mode
+
+
+# Where ``auto`` starts on the ladder for factors made in this context:
+# "double" (optimization: tens of adjoint right-hand sides per solve, which
+# double precision batches and single precision must take one at a time to
+# stay reproducible) or "single" (checks: one right-hand side per load case,
+# where the single-precision factor's speed wins).  See ``pardiso_start``.
+_START = contextvars.ContextVar("jig_pardiso_start", default="double")
+
+
+@contextlib.contextmanager
+def pardiso_start(mode: str):
+    """Start ``auto``'s ladder at ``mode`` ("double" or "single") for the
+    PARDISO factors of every ``LinearElastic`` built inside the block.
+    ``verify`` (every shape check) uses "single"."""
+    if mode not in PARDISO_MODES[:2]:
+        raise ValueError(f"pardiso_start: 'double' or 'single', not {mode!r}")
+    token = _START.set(mode)
+    try:
+        yield
+    finally:
+        _START.reset(token)
+
+
+def pardiso_start_mode() -> str:
+    return _START.get()
+
+
+class _NotConverged(Exception):
+    pass
 
 
 @functools.cache
@@ -289,14 +336,20 @@ class PardisoFactor:
     """MKL PARDISO, real symmetric positive definite (mtype 2), upper triangle.
 
     ``mode`` is one of PARDISO_MODES, or ``None`` for ``$JIG_PARDISO_MODE``
-    (``auto``: the first mode whose estimated peak memory fits the budget;
-    see the module docstring).  After the first ``factor`` call,
-    ``self.mode`` is the mode in use and ``self.peak_bytes`` PARDISO's
-    estimate of its peak memory in that mode."""
+    (``auto``: the first mode from ``start`` down whose estimated peak
+    memory fits the budget; see the module docstring).  After the first
+    ``factor`` call, ``self.mode`` is the mode in use and
+    ``self.peak_bytes`` PARDISO's estimate of its peak memory in that mode.
+
+    Under ``auto``, a single-precision factor that fails (a zero pivot, or
+    conjugate gradients that do not converge) is replaced by a double one
+    and the failed step repeated: ``self.fell_back`` is then True.  A mode
+    forced by name raises instead."""
 
     name = "pardiso"
 
-    def __init__(self, edof, free, ndof, nodes=None, mode: str | None = None):
+    def __init__(self, edof, free, ndof, nodes=None, mode: str | None = None,
+                 start: str = "double"):
         import pypardiso
 
         self.pattern = FreeBlockPattern(edof, free, ndof, upper=True)
@@ -325,6 +378,9 @@ class PardisoFactor:
         self.mode = None      # set by the analysis, on the first factor()
         self.peak_bytes = None
         self._mode_request = mode
+        self._start = start
+        self._auto = False      # the mode came from the ladder (may fall back)
+        self.fell_back = False
         self._ooc_dir = None
         self._error = pypardiso.pardiso_wrapper.PyPardisoError
         # Release MKL's memory (and any out-of-core files) when the factor
@@ -379,7 +435,9 @@ class PardisoFactor:
         """Ordering and symbolic factorization, once per pattern, in the first
         mode on the ladder whose estimated peak fits the budget."""
         request = self._mode_request or pardiso_mode()
-        ladder = PARDISO_MODES if request == "auto" else (request,)
+        self._auto = request == "auto"
+        start = "double" if self.pattern.n < SINGLE_MIN_UNKNOWNS else self._start
+        ladder = PARDISO_MODES[PARDISO_MODES.index(start):] if self._auto else (request,)
         budget = pardiso_memory_budget()
         for mode in ladder:
             self._set_mode(mode)
@@ -397,8 +455,27 @@ class PardisoFactor:
         if self.mode is None:
             self._analyse()
         self._diag = self._A.diagonal() if self.single else None   # for K x in (3.6a)
+        try:
+            self._factor_numeric()
+        except Exception as e:
+            code = getattr(e.__cause__, "value", None)
+            if not (self.single and self._auto and code in (-4, -7)):
+                raise
+            self._fall_back()
+
+    def _factor_numeric(self) -> None:
         z = np.zeros(self.pattern.n, np.float32 if self.single else float)
         self._call(22, z)       # numeric factorization
+
+    def _fall_back(self) -> None:
+        """Replace the single-precision factor by a double one (same K)."""
+        self._s.free_memory(everything=True)
+        self._A32 = self._diag = None
+        self._set_mode("double")
+        self._call(11, np.zeros(self.pattern.n))
+        self.peak_bytes = self._peak()
+        self.fell_back = True
+        self._factor_numeric()
 
     def _solve_factor(self, b: np.ndarray) -> np.ndarray:
         """Solve with the factor alone, in its own precision."""
@@ -414,9 +491,16 @@ class PardisoFactor:
     def solve(self, b: np.ndarray) -> np.ndarray:
         """``b`` (n,) or (n, k): PARDISO reads several right-hand sides
         column by column, so a 2-D ``b`` goes in Fortran order."""
-        if not self.single:
-            return self._solve_factor(b)
-        return self._solve_refined(np.asarray(b, dtype=float))
+        if self.single:
+            try:
+                return self._solve_refined(np.asarray(b, dtype=float))
+            except _NotConverged as e:
+                if not self._auto:
+                    from ..errors import SolverError
+                    raise SolverError(f"{e}; set JIG_PARDISO_MODE=double (needs about twice "
+                                      "the memory)") from None
+                self._fall_back()
+        return self._solve_factor(b)
 
     def _solve_refined(self, b: np.ndarray) -> np.ndarray:
         """Mixed precision: conjugate gradients on K in double precision,
@@ -452,10 +536,8 @@ class PardisoFactor:
             p = z + (rz_new / rz) * p
             rz = rz_new
         else:
-            from ..errors import SolverError
-            raise SolverError(f"PARDISO's single-precision factor did not converge to a relative "
-                              f"residual of {REFINE_TOL:g} in {REFINE_MAXITER} iterations; "
-                              f"set JIG_PARDISO_MODE=double (needs about twice the memory)")
+            raise _NotConverged(f"PARDISO's single-precision factor did not converge to a relative "
+                                f"residual of {REFINE_TOL:g} in {REFINE_MAXITER} iterations")
         return x[:, 0] if b.ndim == 1 else x
 
     def _precondition(self, r: np.ndarray) -> np.ndarray:
@@ -486,6 +568,9 @@ def _pardiso_release(s, paths) -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
-def make_factor(solver: str, edof, free, ndof, nodes):
-    cls = {"pardiso": PardisoFactor, "superlu": SuperLUFactor}[resolve_solver(solver)]
-    return cls(edof, free, ndof, nodes)
+def make_factor(solver: str, edof, free, ndof, nodes, pardiso_start: str = "double"):
+    """A factorization for ``solver``; ``pardiso_start`` is where PARDISO's
+    ``auto`` ladder starts (see ``pardiso_start``)."""
+    if resolve_solver(solver) == "pardiso":
+        return PardisoFactor(edof, free, ndof, nodes, start=pardiso_start)
+    return SuperLUFactor(edof, free, ndof, nodes)

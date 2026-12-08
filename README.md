@@ -84,7 +84,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 297 tests (one opens a window: skipped by default), about 4 min
+uv run pytest                                                    # 301 tests (one opens a window: skipped by default), about 4 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -818,9 +818,29 @@ at 2 mm, 177 MPa at 1.5 mm, over the limit. Its README has the grid study.
   | `single` | 33 s | 67 s | 6.6 GiB |
   | `ooc` | 88 s | 145 s | 6.6 GiB |
 
-  `single` is also faster: the factorization moves half the data. `auto`
-  still starts at `double`, so results on grids that fit are unchanged to
-  the last bit. `ooc` holds in memory as much of the factor as the budget
+  `single` is also faster, because the factorization moves half the data,
+  so **shape checks start at `single`** (`verify`, and the checks inside
+  `optimize` and `generate`; models of 100k unknowns or more). Optimization
+  analyses start at `double`: they send tens to hundreds of adjoint
+  right-hand sides per solve, which `double` takes in one batched call,
+  while `single` must take them one at a time, because MKL's reproducible
+  mode covers single-precision solves of one right-hand side only (batched,
+  they differ in the last bits with the thread count). On 10 `generate`
+  iterations of the motor mount at 5 mm that made `single` twice as slow,
+  38 s against 20 s. Checks solve one right-hand side per load case.
+  Three runs of each check, on each mode:
+
+  | Shape check | Unknowns | `double` | `single` (default) |
+  |---|---|---|---|
+  | Bracket (parametric optimum), 1 mm | 607k | 90, 82, 85 s | 55, 86, 47 s |
+  | Generative bracket, 1 mm | 607k | 81, 82, 84 s | 62, 60, 54 s |
+  | Motor mount, four cases, 2 mm | 334k | 79, 81, 79 s | 68, 67, 67 s |
+  | Motor mount, four cases, 5 mm | 23k | 4.7, 3.3, 3.4 s | 4.9, 6.1, 6.4 s (so `double` below 100k) |
+
+  Every check read the same responses to 10 significant figures in both
+  modes. If a single-precision factor ever fails (a zero pivot, or
+  conjugate gradients that do not converge), `auto` refactors in double
+  and carries on. `ooc` holds in memory as much of the factor as the budget
   allows (here all of it, so its working set matches `single`); it pays
   off only for grids whose single-precision factor exceeds the budget.
   `JIG_PARDISO_MODE=double|single|ooc` forces a mode, `JIG_PARDISO_MEMORY`
