@@ -195,3 +195,9 @@ These changes can break code or change results written for 0.2:
 * **The density model reads stress low** against the shape, so `generate`
   needs check rounds to correct it.
 * **The shape stage is experimental** and can return wrong results.
+* **PARDISO out of core crashed once.** In one of nine full test runs on
+  Windows, `test_new_supports_rebuild_the_pattern[pardiso:ooc]` stopped
+  with an access violation inside MKL's numeric factorization. It passed
+  in the other eight, and in 15 runs of `tests/test_sparse.py` alone. The
+  cause is not found. Out of core is used only when a single-precision
+  factor would not fit in memory, or when `JIG_PARDISO_MODE=ooc` is set.
