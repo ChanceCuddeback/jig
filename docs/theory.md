@@ -2021,7 +2021,7 @@ Other tests cover:
    edges at every $h_m$ from 1 to 0.25 mm, and the count does not fall as
    the grid is refined (box: 4, 9, 15). At 2 mm the 1.5 mm wall has 89, and
    every method loses 37 to 65% of its volume.
-11. **Blends read light.** Inside a blended Boolean (4.1), $\phi$ is not a
+13. **Blends read light.** Inside a blended Boolean (4.1), $\phi$ is not a
    distance: on the bisector of a 90° fillet $|\nabla\phi| \approx 0.71$.
    The fill (§5) assumes $|\nabla\phi| = 1$ near the surface, and the
    analysed volume falls below the mesh's as $k$ grows: on an L of two
