@@ -39,8 +39,9 @@ def generated():
     return res, seen
 
 
-def check_stream(seen, history):
-    """The invariants of docs/icd.md §8 that every run must keep."""
+def check_stream(seen, history, first=0):
+    """The invariants of docs/icd.md §8 that every run must keep.  A
+    ``refine`` run's evaluations continue its input's history from ``first``."""
     assert seen[0].type == "run.started" and seen[-1].type == "run.finished"
     assert [e.type for e in seen].count("run.started") == 1
     assert [e.type for e in seen].count("run.finished") == 1
@@ -61,8 +62,8 @@ def check_stream(seen, history):
             for a in e.arrays.values():
                 assert a.shape == (n,)
     evals = [e for e in seen if e.type == "evaluation"]
-    assert [e.data["index"] for e in evals] == list(range(len(history)))
-    for e, h in zip(evals, history):
+    assert [e.data["index"] for e in evals] == list(range(first, len(history)))
+    for e, h in zip(evals, history[first:]):
         for k, v in e.data["responses"].items():
             assert h[k] == pytest.approx(v)
     assert seen[-1].data["status"] in E.STATUSES
@@ -154,6 +155,42 @@ def test_generate_with_load_cases_streams_the_stress_envelope():
               for o in one.values()]
     np.testing.assert_allclose(an.run(gradients=False).fields["von_mises"], np.maximum(*fields),
                                rtol=1e-9)
+
+
+def test_generate_with_a_shape_stage_streams_both_stages():
+    """1.4: the shape stage's rounds, evaluations and checks carry
+    ``stage``, on the ``"shape"`` grid; the density stage makes no checks."""
+    seen = []
+    res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, check_rounds=1,
+                       shape_stage=True, shape_iters=3, shape_voxel=2.5, verbose=False,
+                       on_event=seen.append)
+    grids = check_stream(seen, res.history)
+    assert seen[0].data["settings"]["shape_stage"] == {"iters": 3, "voxel": 2.5, "spacing": None}
+    stage = [e for e in seen if e.type == "evaluation" and e.data.get("stage") == "shape"]
+    assert len(stage) == res.stage["iterations"] >= 1
+    assert stage[0].data["index"] == res.stage["first"] == 4
+    assert all("beta" not in e.data and e.data["grid"] == "shape" for e in stage)
+    assert grids["shape"]["role"] == "shape" and grids["shape"]["h"] == 2.5
+    rounds = [e.data for e in seen if e.type == "round.started"]
+    assert [r.get("stage") for r in rounds[:2]] == [None, "shape"]
+    checks = [e for e in seen if e.type == "check"]
+    assert len(checks) == len(res.checks) >= 1
+    assert all(e.data["stage"] == "shape" and "level" not in e.data for e in checks)
+    fin = seen[-1]
+    assert fin.data["grid"] == "shape" and fin.data["result"]["stage"]["iterations"] == len(stage)
+    np.testing.assert_allclose(fin.arrays["rho"], res.final.fields["rho"])
+
+
+def test_refine_streams_a_run_that_continues_the_history(generated):
+    res, _ = generated
+    seen = []
+    out = jig.refine(res, iters=2, voxel=2.5, verbose=False, on_event=seen.append, run_id="r")
+    grids = check_stream(seen, out.history, first=len(res.history))
+    start = seen[0].data
+    assert start["kind"] == "refine" and start["settings"]["iters"] == 2
+    assert start["design"]["internal"] == res.internal
+    assert set(grids) == {"shape"} and seen[-1].data["grid"] == "shape"
+    assert all(e.data.get("stage") == "shape" for e in seen if e.type in ("evaluation", "round.started"))
 
 
 def test_grid_helpers_match_the_solver_grid(generated):

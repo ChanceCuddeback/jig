@@ -108,7 +108,39 @@ class Analysis(ABC):
         bypassing the geometry.  Gradients are per element, shape (Ne,).
         This is what topology optimization (``jig.generate``) drives."""
 
+    def run_sdf(self, phi: np.ndarray, geometry, gradients: bool = True,
+                hold_weights: bool = False) -> Evaluation:
+        """Analyse a shape given by its signed distance ``phi`` at the
+        discretization's sub-cell samples (``sub_points``, (Ne*Q,)), with the
+        finite-cell model of ``run``.  ``geometry`` is the same shape as a
+        node; stress peaks are recovered on its surface.  Gradients are with
+        respect to ``phi``, (Ne*Q,), and ``wrt`` is ``"sdf"``.  This is what
+        the shape stage (``jig.refine``) drives.
+
+        ``hold_weights`` leaves out the part of each stress aggregate's
+        gradient that comes from its samples' weights ``ws``: a knowingly
+        approximate gradient (theory manual §11.2).  Exact, that part says
+        that moving the surface past the most stressed samples lowers the
+        aggregate, as they drop out, though the stress there rises."""
+        raise NotImplementedError(f"{type(self).__name__} cannot analyse a sampled SDF")
+
     # Shared helpers --------------------------------------------------------
+    def _surface_peaks(self, geometry, values: dict, u: np.ndarray, fill: np.ndarray,
+                       vm_cases: np.ndarray) -> dict:
+        """Surface-recovered peak of each stress response over its load
+        cases (theory §8.7), for an explicit ``geometry``.  ``vm_cases`` is
+        the surface von Mises stress per case, (C, Ne)."""
+        from ..physics.fem import VON_MISES
+        from ..responses import StressResponse
+        d, peaks = self.discretization, {}
+        for r in self.study.responses():
+            if isinstance(r, StressResponse):
+                m = self.stress_measures[r.label]
+                field = vm_cases if m is VON_MISES else d.surface_stress(geometry, values, u, fill, m)
+                keep = d.stress_mask(r.ignore_near_bcs, r.within)
+                peaks[r.label] = float(np.max(keep * field[d.response_cases(r)]))
+        return peaks
+
     def _init_stress_scales(self):
         from ..responses import StressResponse
         stress = [r for r in self.study.responses() if isinstance(r, StressResponse)]

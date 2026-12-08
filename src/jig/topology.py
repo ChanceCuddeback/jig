@@ -95,6 +95,7 @@ class DesignMap:
         self.free = ~(self.solid | self.void)
         if not self.free.any():
             raise ModelError("interfaces leave no free voxels to design")
+        self.grid, self.centers = grid, centers
         self.base = self.solid.astype(float)
         self.H = density_filter(grid, radius)
         self.HT = self.H.T.tocsr()
@@ -125,8 +126,10 @@ class DesignMap:
 # Density -> shape
 # ---------------------------------------------------------------------------
 
-def _shape_at_level(part, field_values, origin, h, radius, level, blend):
-    field = G.SampledField(origin, h, (level - field_values) * 2.0 * radius)
+def compose(part: Part, field: G.Shape, blend) -> G.Shape:
+    """A generated ``field`` with the part's exact interfaces: unioned with
+    its solids (blended by ``blend``), cut by its voids, inside its envelope
+    (theory (11.2))."""
     body = G.Union([field, *part.solids()], blend=blend)
     voids = part.voids()
     if voids:
@@ -138,6 +141,18 @@ def _shape_at_level(part, field_values, origin, h, radius, level, blend):
     if part.envelope is not None:
         body = G.Intersection(body, part.envelope)
     return body
+
+
+def generated_field(shape: G.Shape) -> tuple[G.Shape, object]:
+    """The generated field inside a ``compose``d shape, and its blend."""
+    node = shape
+    while not isinstance(node, G.Union):
+        node = node.base if isinstance(node, G.Difference) else node.a
+    return node.children[0], node.blend
+
+
+def _shape_at_level(part, field_values, origin, h, radius, level, blend):
+    return compose(part, G.SampledField(origin, h, (level - field_values) * 2.0 * radius), blend)
 
 
 def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.ndarray,
@@ -203,6 +218,11 @@ class GenerationResult:
     chosen_round: int | None = None              # which check round's design this is
     check_tol: float = 0.02
     internal: list = field(default_factory=list)  # labels of generate's own responses (not reported)
+    # The shape stage (``refine``), if it ran: ``shape`` is then its spline
+    # and ``final`` its last analysis; ``density_shape`` is the density
+    # stage's shape, and ``stage`` holds the stage's settings and numbers.
+    density_shape: G.Shape | None = None
+    stage: dict = field(default_factory=dict)
 
     @property
     def checked(self) -> dict | None:
@@ -229,6 +249,12 @@ class GenerationResult:
                 f"filter radius {self.design_map.radius:.2f} mm, grey {self.grey:.3f}, "
                 f"surface at level {self.level:.2f})",
                 "", "Responses (initial uniform density -> generated):"]
+        if self.stage:
+            s = self.stage
+            rows[0] += (f"\nShape stage: {s['iterations']} iterations on a {s['voxel']:g} mm grid, "
+                        f"spline spacing {s['spacing']:g} mm, {s['n_design']} coefficients "
+                        f"({s['seconds']:.0f} s)")
+            rows[-1] = "Responses (initial uniform density -> shape stage, finite-cell model):"
         for k in self.final.responses:
             if k in self.internal:   # regional stress constraints added by generate
                 continue
@@ -259,7 +285,7 @@ class GenerationResult:
                 "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
                 "chosen_round": self.chosen_round, "internal": self.internal,
                 "message": self.message, "history": self.history, "seconds": self.seconds,
-                "backend": self.backend}
+                "backend": self.backend, **({"stage": self.stage} if self.stage else {})}
 
 
 def _violation(c, v) -> float:
@@ -313,6 +339,29 @@ def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
     return out
 
 
+def split_stress(part: Part, study, centers: np.ndarray, h: float, stress_regions: int):
+    """Give ``study`` the internal constraints: each stress constraint over
+    the whole part split into ``stress_regions`` regional ones (balanced
+    boxes over ``centers``), the rest as written.  Returns ``(internal,
+    hidden)``: (index of your constraint, response, sense) per internal
+    constraint, and the labels of the regional responses."""
+    internal, hidden, boxes = [], [], None
+    for i, c in enumerate(part.constraints):
+        r = c.response
+        if isinstance(r, StressResponse) and r.within is None and stress_regions > 1:
+            if boxes is None:
+                boxes = regional_boxes(centers, h, stress_regions)
+            for j, box in enumerate(boxes):
+                regional = replace(r, name=f"{r.label}[{j}]", within=box)   # same measure
+                internal.append((i, regional, c.sense))
+                hidden.append(regional.label)
+            study.monitor.append(r)   # still evaluated, for reports and checks
+        else:
+            internal.append((i, r, c.sense))
+    study.constraints = [Constraint(r, sense, part.constraints[i].limit) for i, r, sense in internal]
+    return internal, hidden
+
+
 @serial_blas()
 def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int = 200,
              beta_max: float = 16.0, beta_every: int = 40, move: float | None = None,
@@ -320,7 +369,9 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
              check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,
              stress_regions: int = 8, verbose: bool = True, on_event=None,
              run_id: str | None = None,
-             optimizer: "str | Optimizer" = "mma") -> GenerationResult:
+             optimizer: "str | Optimizer" = "mma", shape_stage: bool = False,
+             shape_iters: int = 60, shape_voxel: float | None = None,
+             shape_spacing: float | None = None) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
@@ -361,6 +412,15 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     instance such as ``jig.MMAOptimizer(move=0.1)``, which is copied, never
     changed.  ``jig.optimizers`` defines the protocol.  ``move`` is
     shorthand for the MMA option of that name.
+
+    **The shape stage** (``shape_stage=True``; off by default while it is
+    being validated) follows the density stage with ``jig.refine``: the
+    shape becomes a smooth B-spline level set (coefficients
+    ``shape_spacing`` mm apart, default the voxel), optimized for
+    ``shape_iters`` iterations with the finite-cell model on a
+    ``shape_voxel`` grid (default 1.5 mm, never finer than
+    ``check_voxel``).  The shape check then judges the spline shape, and
+    the density stage runs no checks of its own.
     """
     if maxiter < 1 or beta_every < 1:
         raise ModelError(f"generate needs maxiter >= 1 and beta_every >= 1, got {maxiter} and {beta_every}")
@@ -376,6 +436,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, tol=tol,
                     init=init, check_voxel=check_voxel, check_rounds=check_rounds,
                     refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions)
+    if shape_stage:
+        settings["stage"] = dict(iters=shape_iters, voxel=shape_voxel, spacing=shape_spacing)
     try:
         return _generate(part, backend, emit, opt, **settings)
     except BaseException as e:
@@ -385,30 +447,15 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
 
 def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max, beta_every,
               tol, init,
-              check_voxel, check_rounds, refine_iters, check_tol, stress_regions) -> GenerationResult:
+              check_voxel, check_rounds, refine_iters, check_tol, stress_regions,
+              stage=None) -> GenerationResult:
     t0 = time.time()
     study = part.to_study()
     probe = Discretization(study)
     radius = max(part.process.min_feature, 1.5 * probe.grid.h)
     dm = DesignMap(part, probe.grid, probe.centers, radius)
-
-    # Internal constraints: (index of your constraint, response, sense).
-    internal = []
-    hidden = []   # labels of the regional responses generate adds
-    boxes = None
-    for i, c in enumerate(part.constraints):
-        r = c.response
-        if isinstance(r, StressResponse) and r.within is None and stress_regions > 1:
-            if boxes is None:
-                boxes = regional_boxes(probe.centers[~dm.void], probe.grid.h, stress_regions)
-            for j, box in enumerate(boxes):
-                regional = replace(r, name=f"{r.label}[{j}]", within=box)   # same measure
-                internal.append((i, regional, c.sense))
-                hidden.append(regional.label)
-            study.monitor.append(r)   # still evaluated, for reports and checks
-        else:
-            internal.append((i, r, c.sense))
-    study.constraints = [Constraint(r, sense, part.constraints[i].limit) for i, r, sense in internal]
+    internal, hidden = split_stress(part, study, probe.centers[~dm.void], probe.grid.h,
+                                    stress_regions)
     an = study.analysis(backend)
     disc = an.discretization
 
@@ -436,7 +483,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                      "check_voxel": check_voxel, "check_rounds": check_rounds,
                      "refine_iters": refine_iters, "check_tol": check_tol,
                      "stress_regions": stress_regions,
-                     "optimizer": {"name": opt.name, **opt.options()}},
+                     "optimizer": {"name": opt.name, **opt.options()},
+                     **({"shape_stage": stage} if stage else {})},
         "definition": part.to_dict(),
         "objective": {"label": obj, "sense": "max" if sign < 0 else "min",
                       "unit": type(study.objective.response).unit},
@@ -530,7 +578,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     rho, final, shape, level = finish(z)
 
     checks, best = [], None
-    if check_voxel:
+    if check_voxel and not stage:   # with a shape stage, its shape is what gets checked
         for rnd in range(check_rounds + 1):
             ev = verify(part.to_study(shape), {}, check_voxel, backend)
             model = {c.response.label: _value(final, c.response.label) for c in part.constraints}
@@ -571,8 +619,15 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     result.chosen_round = best[1] if best is not None else (len(checks) - 1 if checks else None)
     result.check_tol = check_tol
     result.internal = hidden
+    if stage:
+        from .refine import _refine
+        result = _refine(result, backend, emit, iters=stage["iters"], voxel=stage["voxel"],
+                         spacing=stage["spacing"], check_voxel=check_voxel,
+                         check_rounds=check_rounds, round_iters=20, check_tol=check_tol,
+                         stress_regions=stress_regions, reinit_every=None, move=0.05, tol=0.01)
+        grid = "shape"
     if emit.active:
         summary = {k: v for k, v in result.to_dict().items() if k not in ("part", "history")}
         emit.finish("converged" if result.converged else "stopped", result.message,
-                    {"grid": grid, "result": summary}, fields_of(final))
+                    {"grid": grid, "result": summary}, fields_of(result.final))
     return result

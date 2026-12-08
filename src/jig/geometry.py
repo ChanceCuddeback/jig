@@ -287,3 +287,24 @@ class SampledField(Shape):
 
     def sdf(self, ctx, p):
         return ctx.ops.interp_grid(self.values, self.origin, self.h, p)
+
+
+@dataclass(eq=False)
+class BSplineField(Shape):
+    """A cubic B-spline level set (coefficient ``m`` at ``origin + h * m``;
+    ``spline.py``).  The shape stage of ``generate`` designs one.  Unlike a
+    ``SampledField`` it is C2, so its surface has continuous normals and
+    curvature.  The coefficients are constants: no design parameters.
+    Outside the grid the nearest coefficients are used."""
+
+    origin: tuple
+    h: float
+    coefficients: object  # np.ndarray (nx, ny, nz); JSON stores nested lists
+
+    def __post_init__(self):
+        self.origin = tuple(float(v) for v in self.origin)
+        self.h = float(self.h)
+        self.coefficients = np.asarray(self.coefficients, float)
+
+    def sdf(self, ctx, p):
+        return ctx.ops.interp_bspline(self.coefficients, self.origin, self.h, p)

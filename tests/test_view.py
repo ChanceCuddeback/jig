@@ -123,6 +123,25 @@ def test_optimize_with_a_check_draws_the_check(tmp_path):
     assert v.check.data["round"] == 0 and v._check_title().startswith("Check 0, the returned")
 
 
+@pytest.mark.parametrize("how", ["generate", "refine"])
+def test_shape_stage_view_draws_the_stage_on_its_grid(tmp_path, how):
+    """1.4: a shape stage's frames are drawn on the "shape" grid, inside
+    generate's stream or in a refine run of its own (which has no
+    "analysis" grid)."""
+    if how == "generate":
+        jig.generate(stress_part(), maxiter=3, check_voxel=2.5, check_rounds=0, shape_stage=True,
+                     shape_iters=2, shape_voxel=2.5, verbose=False, on_event=jig.Recorder(tmp_path))
+    else:
+        res = jig.generate(stress_part(), maxiter=3, verbose=False)
+        jig.refine(res, iters=2, voxel=2.5, check_voxel=2.5, check_rounds=0, verbose=False,
+                   on_event=jig.Recorder(tmp_path))
+    v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
+    assert set(v.views) == {"model", "check", "chart"}
+    assert v._model_grid(v.fields) == "shape" and v._model_title().startswith("Final shape stage")
+    assert v._check_title().startswith("Shape check 0")
+    assert {"model", "check"} <= {n for r in v.plotter.renderers for n in r.actors}
+
+
 def test_drain_shows_reader_errors_instead_of_raising(recorded):
     _, runs = recorded
     q = queue.Queue()

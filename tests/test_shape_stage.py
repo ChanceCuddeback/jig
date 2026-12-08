@@ -1,0 +1,247 @@
+"""The shape stage: B-spline level sets (spline.py, geometry.BSplineField),
+Analysis.run_sdf and its gradients, and jig.refine (design note
+docs/design/shape-stage.md, theory manual §11.2)."""
+
+import json
+import pickle
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+from scipy import ndimage
+
+import jig
+from jig import geometry as G, spline
+from jig.refine import SplineShape
+from jig.topology import generated_field
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_generative import small_part  # noqa: E402
+
+needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
+RNG = np.random.default_rng(7)
+
+
+# -- representation ------------------------------------------------------------------
+
+def test_spline_matches_scipys_cubic_interpolation_everywhere():
+    c = RNG.normal(size=(9, 7, 8))
+    p = RNG.uniform(-3, 11, size=(3, 500))          # inside and outside the grid
+    ours = spline.evaluate(c, (0.0, 0.0, 0.0), 1.0, tuple(p))
+    ref = ndimage.map_coordinates(c, p, order=3, prefilter=False, mode="nearest")
+    np.testing.assert_allclose(ours, ref, atol=1e-12)
+
+
+def test_spline_reproduces_a_plane_and_its_gradient_exactly():
+    origin, shape = spline.coefficient_grid((0, 0, 0), (10, 8, 6), 1.5)
+    n = np.array([0.3, -0.5, 0.81])
+    n /= np.linalg.norm(n)
+    nodes = spline.node_points(origin, 1.5, shape)
+    c = spline.fit(nodes @ n - 2.0)
+    p = RNG.uniform((1, 1, 1), (9, 7, 5), size=(300, 3))
+    np.testing.assert_allclose(spline.evaluate(c, origin, 1.5, tuple(p.T)), p @ n - 2.0, atol=1e-6)
+    np.testing.assert_allclose(spline.gradient(c, origin, 1.5, p), np.broadcast_to(n, p.shape),
+                               atol=1e-6)
+
+
+@pytest.mark.parametrize("shape", [G.Sphere((10, 8, 7), 5.0), G.Cylinder((10, 8, 7), 3.5, 30, "y")],
+                         ids=["sphere", "cylinder"])
+def test_fitted_distance_is_within_a_twentieth_of_the_spacing(shape):
+    """§13.1 of the design note: the fit of an exact SDF, near its surface."""
+    h = 1.0
+    origin, cs = spline.coefficient_grid((0, 0, 0), (20, 16, 14), h)
+    c = spline.fit(shape.evaluate(spline.node_points(origin, h, cs)))
+    p = RNG.uniform((2, 2, 2), (18, 14, 12), size=(100_000, 3))
+    exact = shape.evaluate(p)
+    near = np.abs(exact) < h
+    err = np.abs(spline.evaluate(c, origin, h, tuple(p.T)) - exact)[near]
+    assert err.max() < 0.05 * h
+    # Redistancing keeps the surface where it is.
+    c2 = spline.redistance(c, origin, h)
+    err2 = np.abs(spline.evaluate(c2, origin, h, tuple(p.T)) - exact)[near]
+    assert err2.max() < 0.05 * h
+
+
+def test_fit_region_uses_only_the_sign():
+    h = 1.0
+    origin, cs = spline.coefficient_grid((0, 0, 0), (20, 16, 14), h)
+    ball = G.Sphere((10, 8, 7), 5.0)
+    c = spline.fit_region(lambda p: np.sign(ball.evaluate(p)), origin, h, cs, fine=4)
+    p = RNG.uniform((2, 2, 2), (18, 14, 12), size=(50_000, 3))
+    exact = ball.evaluate(p)
+    near = np.abs(exact) < h
+    assert np.abs(spline.evaluate(c, origin, h, tuple(p.T)) - exact)[near].max() < 0.2 * h
+
+
+def test_lattice_basis_and_its_transpose():
+    c = RNG.normal(size=(8, 7, 9))
+    origin, h = (-1.0, -2.0, 0.5), 1.25
+    ax = [np.arange(0.3, 6, 0.4), np.arange(-0.7, 4, 0.4), np.arange(2.0, 9, 0.4)]
+    p = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
+    p = p[RNG.permutation(len(p))]
+    B = spline.LatticeBasis(origin, h, c.shape, p)
+    np.testing.assert_allclose(B(c), spline.evaluate(c, origin, h, tuple(p.T)), atol=1e-12)
+    g = RNG.normal(size=len(p))
+    assert B(c) @ g == pytest.approx(np.sum(B.T(g) * c), rel=1e-12)
+    for a in range(3):
+        dB = spline.LatticeBasis(origin, h, c.shape, p, deriv=a)
+        np.testing.assert_allclose(dB(c), spline.gradient(c, origin, h, p)[:, a], atol=1e-12)
+
+
+def test_mirror_and_fold_are_transposes():
+    z, g = RNG.normal(size=(3, 2, 4)), RNG.normal(size=(3, 4, 4))
+    full = spline.mirror(z, 1)
+    assert full.shape == (3, 4, 4) and np.allclose(full, np.flip(full, 1))
+    assert np.sum(full * g) == pytest.approx(np.sum(z * spline.fold(g, 1)))
+    origin, shape = spline.coefficient_grid((0, 0, 0), (10, 7, 4), 2.0, symmetry=1)
+    ys = origin[1] + 2.0 * np.arange(shape[1])
+    assert shape[1] % 2 == 0 and np.allclose(ys + ys[::-1], 7.0)     # pairs about the mid-plane
+
+
+def test_bspline_field_is_a_shape_that_round_trips():
+    origin, cs = spline.coefficient_grid((0, 0, 0), (12, 10, 10), 2.0)
+    c = spline.fit(G.Sphere((6, 5, 5), 3.0).evaluate(spline.node_points(origin, 2.0, cs)))
+    field = G.BSplineField(origin, 2.0, c)
+    body = G.Union([field, G.Box((0, 5, 5), (2, 4, 4))], blend=0.5)
+    again = jig.from_dict(json.loads(body.to_json()))
+    p = RNG.uniform(0, 12, size=(200, 3))
+    np.testing.assert_allclose(again.evaluate(p), body.evaluate(p))
+    assert again.content_hash() == body.content_hash()
+
+
+@needs_jax
+def test_bspline_field_on_jax_matches_numpy():
+    import jax.numpy as jnp
+    from jig.backends.jax_backend import JaxOps
+    from jig.expr import EvalContext
+    import jax
+    jax.config.update("jax_enable_x64", True)        # as JaxBackend.prepare does
+    origin, cs = spline.coefficient_grid((0, 0, 0), (12, 10, 10), 2.0)
+    field = G.BSplineField(origin, 2.0, RNG.normal(size=cs))
+    p = RNG.uniform(-3, 15, size=(300, 3))
+    got = field.sdf(EvalContext({}, [], JaxOps()), tuple(jnp.asarray(p[:, i]) for i in range(3)))
+    np.testing.assert_allclose(np.asarray(got), field.evaluate(p), atol=1e-12)
+
+
+# -- analysis of a sampled SDF -------------------------------------------------------
+
+def _part(symmetry=None):
+    pad = jig.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(6, 6), force=(0, 0, -300),
+                      thickness=2.5)
+    return jig.Part(
+        name="beam", domain=jig.Domain((0, 0, 0), (40, 10, 10), voxel=2.5, symmetry=symmetry),
+        material=jig.materials.AL6061_T6,
+        interfaces=[jig.BoltHole("bolt", at=(0, 5, 5), axis="-x", size="M3", boss=2.0, depth=4.0,
+                                 head_access=False), pad],
+        objective=jig.Minimize(jig.Compliance()),
+        constraints=[jig.Mass() <= 1.0, jig.MaxVonMises(ignore_near_bcs=2.5) <= 100.0],
+        monitor=[jig.Displacement(pad.region), jig.MaxFailureIndex(ignore_near_bcs=2.5)])
+
+
+BEAM = G.Difference(G.box_between((-5, 2, 2), (45, 8, 8.3)), G.Cylinder((20, 5, 5), 1.7, 20, "y"))
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
+def test_run_sdf_is_run_on_the_same_shape(backend):
+    """Given the composed SDF at the samples, run_sdf is the ordinary
+    finite-cell analysis of that shape: same responses, same peaks."""
+    part = _part()
+    shape = jig.topology.compose(part, BEAM, 1.0)
+    an = part.to_study(shape).analysis(backend)
+    a = an.run(gradients=False)
+    b = an.run_sdf(shape.evaluate(an.discretization.sub_points), shape, gradients=False)
+    assert b.wrt == "sdf"
+    for k in a.responses:
+        assert b.responses[k] == pytest.approx(a.responses[k], rel=1e-10)
+    assert b.peaks == pytest.approx(a.peaks, rel=1e-10)
+
+
+def _spline_shape(backend, symmetry):
+    part = _part(symmetry)
+    study = part.to_study()
+    study.domain.voxel = 2.0
+    an = study.analysis(backend)
+    axis = None if symmetry is None else "xyz".index(symmetry)
+    origin, cs = spline.coefficient_grid(part.domain.lo, part.domain.hi, 2.5, axis)
+    c = spline.fit_region(BEAM.evaluate, origin, 2.5, cs, sigma=1.25)
+    ss = SplineShape(part, an, origin, 2.5, cs, 1.25, axis)
+    ss.hold_weights = False                 # the exact gradient
+    return ss, ss.design(c) + 0.05 * RNG.normal(size=ss.design(c).size)
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
+@pytest.mark.parametrize("symmetry", [None, "y"])
+def test_coefficient_gradients_match_finite_differences(backend, symmetry):
+    """(2)-(3) of the design note through the interfaces, every response kind,
+    at a generic design (random perturbation, random direction)."""
+    ss, z = _spline_shape(backend, symmetry)
+    ev, grads = ss.evaluate(z)
+    v = RNG.normal(size=z.size)
+    eps = 1e-3
+    up, _ = ss.evaluate(z + eps * v, gradients=False)
+    down, _ = ss.evaluate(z - eps * v, gradients=False)
+    for k in ev.responses:
+        fd = (up.responses[k] - down.responses[k]) / (2 * eps)
+        tol = 1e-3 if "von_mises" in k or "failure" in k else 1e-5
+        assert grads[k] @ v == pytest.approx(fd, rel=tol), k
+
+
+@needs_jax
+def test_coefficient_gradients_agree_between_backends():
+    a, z = _spline_shape("numpy", None)
+    b, _ = _spline_shape("jax", None)
+    ea, ga = a.evaluate(z)
+    eb, gb = b.evaluate(z)
+    for k in ea.responses:
+        assert eb.responses[k] == pytest.approx(ea.responses[k], rel=1e-9)
+        np.testing.assert_allclose(gb[k], ga[k], rtol=1e-6, atol=1e-9 * np.abs(ga[k]).max())
+
+
+def test_held_weights_drop_only_the_stress_weight_term():
+    ss, z = _spline_shape("numpy", None)
+    _, exact = ss.evaluate(z)
+    ss.hold_weights = True
+    _, held = ss.evaluate(z)
+    for k in ("compliance", "mass", "displacement[tip]"):
+        np.testing.assert_allclose(held[k], exact[k])
+    assert not np.allclose(held["max_von_mises"], exact["max_von_mises"])
+
+
+# -- the driver -----------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def density_result():
+    part = small_part()
+    return jig.generate(part, maxiter=10, verbose=False)
+
+
+def test_refine_returns_a_spline_part_and_leaves_the_input_alone(density_result):
+    before = pickle.dumps(density_result.shape)
+    out = jig.refine(density_result, iters=3, voxel=2.5, verbose=False)
+    assert pickle.dumps(density_result.shape) == before
+    field, _ = generated_field(out.shape)
+    assert isinstance(field, G.BSplineField) and out.density_shape is density_result.shape
+    assert out.stage["iterations"] == 3 == len(out.history) - len(density_result.history)
+    assert all(row["stage"] == "shape" for row in out.history[out.stage["first"]:])
+    assert out.final.wrt == "sdf" and out.final.grid.h == 2.5
+    # The shape is an ordinary shape: it re-analyses like any other.
+    ev = out.check(voxel=2.5)
+    assert ev.responses["compliance"] == pytest.approx(out.final.responses["compliance"], rel=1e-6)
+    assert "Shape stage: 3 iterations" in out.report()
+    json.dumps(out.to_dict()["stage"])
+
+
+def test_refine_improves_a_stiffness_design(density_result):
+    """At the density design's own mass, the smooth shape gets stiffer."""
+    out = jig.refine(density_result, iters=15, voxel=2.5, verbose=False)
+    rows = out.history[out.stage["first"]:]
+    assert rows[-1]["compliance"] < rows[0]["compliance"]
+    assert rows[-1]["volume"] <= 1200.0 * 1.02
+
+
+def test_refine_rejects_nonsense(density_result):
+    with pytest.raises(jig.ModelError):
+        jig.refine(density_result, iters=0, verbose=False)
+    with pytest.raises(jig.ModelError):
+        jig.refine(density_result, spacing=-1.0, verbose=False)

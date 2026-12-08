@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.3**
+**Schema:** `jig.events` version **1.4**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -13,15 +13,16 @@ web client. "MUST", "SHOULD" and "MAY" carry their RFC 2119 meanings.
 
 In scope:
 
-* the **events** that `jig.optimize` (parametric) and `jig.generate`
-  (generative) emit, and the data each carries (§4);
+* the **events** that `jig.optimize` (parametric), `jig.generate`
+  (generative) and `jig.refine` (its shape stage, 1.4) emit, and the data
+  each carries (§4);
 * the **grids and fields** those events reference (§5, §6);
 * two **encodings**: a self-contained binary message, for sockets and queues
   (§7.2), and a run directory on disk (§7.3);
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.3: surface meshes, an HTTP or websocket API, and
+Out of scope for 1.4: surface meshes, an HTTP or websocket API, and
 authentication. §11 describes how those are meant to sit on top of this
 interface.
 
@@ -92,18 +93,18 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.3"` |
-| `kind` | string | `"optimize"` or `"generate"` |
+| `version` | string | Schema version, `"1.4"` |
+| `kind` | string | `"optimize"`, `"generate"` or (1.4) `"refine"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
 | `name` | string | The study's or part's `name` |
 | `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
-| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. |
+| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. `generate` with its shape stage (1.4): `shape_stage` is `{iters, voxel, spacing}`, `null` where the default applies. `refine` (1.4): `iters`, `voxel`, `spacing`, `check_voxel`, … |
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |
 | `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
 | `responses` | array | Every response evaluated: `{label, kind, unit, internal}`. `internal` is true for the regional stress constraints that `generate` adds; reports leave those out. |
-| `design` | object | `optimize`: `{params: [{name, lo, hi, unit, initial}]}`. `generate`: `{n_design, filter_radius, internal: [labels]}` |
+| `design` | object | `optimize`: `{params: [{name, lo, hi, unit, initial}]}`. `generate`: `{n_design, filter_radius, internal: [labels]}`. `refine` (1.4): `{spacing, internal: [labels]}`, `spacing` null for the default |
 
 ### 4.3 `grid`
 
@@ -112,8 +113,8 @@ declared once per run, before its first use.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `id` | string | `"analysis"` for the optimization grid; `"check@<h>"` (e.g. `"check@2"`) for a shape-check grid |
-| `role` | string | `"analysis"` or `"check"` |
+| `id` | string | `"analysis"` for the optimization grid; `"check@<h>"` (e.g. `"check@2"`) for a shape-check grid; `"shape"` for the shape stage's grid (1.4) |
+| `role` | string | `"analysis"`, `"check"` or (1.4) `"shape"` |
 | `shape` | [int, int, int] | Elements along x, y, z: `[nx, ny, nz]` |
 | `origin` | [number ×3] | Minimum corner, mm |
 | `h` | number | Element edge length, mm |
@@ -130,7 +131,9 @@ aggregates are recalibrated; a pass is `rounds` of them. With `check_voxel`
 (1.3), each check *k* that re-aims a target starts another pass, so rounds
 *k*·`rounds` … carry on the numbering. In `generate`, round 0 is the main run
 and round *k* > 0 is the refinement after shape check *k* − 1 re-aimed the
-targets.
+targets. The shape stage (1.4) numbers its rounds afresh from 0 and marks
+them with `stage`: in `generate` with `shape_stage`, the density stage runs
+one round (it makes no checks), then the shape stage's rounds follow.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -138,6 +141,7 @@ targets.
 | `rounds` | integer, *opt.* | `optimize`: number of rounds in a pass |
 | `targets` | object, *opt.* | `generate`, and `optimize` with `check_voxel` (1.3): label → the limit the analysis grid aims at in this round (the density model in `generate`; [theory §12](theory.md)) |
 | `retargeted` | [string], *opt.* | With `targets`: labels whose target changed for this round; `[]` when none did |
+| `stage` | string, *opt.* | `"shape"` for a round of the shape stage (1.4); absent otherwise |
 
 ### 4.5 `evaluation`
 
@@ -146,7 +150,8 @@ one-to-one with the result's `history`: event `index` *i* is `history[i]`.
 In `optimize` these are function evaluations, line-search steps included.
 In `generate` each is one optimizer step (one MMA iteration by default);
 analyses the optimizer makes inside a step are counted in `optimizer.probes`,
-not emitted.
+not emitted. In the shape stage (1.4) each is one MMA step on the spline's
+coefficients, analysed on the `"shape"` grid.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -156,9 +161,10 @@ not emitted.
 | `responses` | object | label → value, every response including internal ones |
 | `values` | object, *opt.* | `optimize`: parameter name → value (mm, or the param's unit) |
 | `beta` | number, *opt.* | `generate`: projection sharpness β |
-| `change` | number, *opt.* | `generate`: largest change of a design variable in this step |
+| `change` | number, *opt.* | `generate`: largest change of a design variable in this step; in the shape stage, of a spline coefficient, in mm |
 | `grey` | number, *opt.* | `generate`: mean 4ρ(1 − ρ) over design voxels; 0 is crisp |
 | `optimizer` | object, *opt.* | `generate` (1.1): the optimizer's state after this step (`Optimizer.info()`; MMA: `{move}`) plus `probes`, the extra analyses it made within the step (0 for MMA) |
+| `stage` | string, *opt.* | `"shape"` for the shape stage (1.4), which has no `beta` or `grey`; absent for the density stage and `optimize` |
 
 Arrays: the fields `rho` and `von_mises` (§5.3).
 
@@ -171,7 +177,7 @@ parametric design at its current values.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `round` | integer | Check index. In `generate`, check *k* ends round *k*; in `optimize`, it ends pass *k* (§4.4) |
+| `round` | integer | Check index. In `generate`, check *k* ends round *k*; in `optimize`, it ends pass *k* (§4.4); in the shape stage, its round *k* |
 | `iterations` | integer | Evaluations so far |
 | `voxel` | number | Check grid's element size, mm |
 | `grid` | string | Check grid id |
@@ -181,6 +187,7 @@ parametric design at its current values.
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
 | `feasible` | boolean | Every constraint met on the check grid within `check_tol` |
+| `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 
 Arrays: `rho` and `von_mises` on the check grid (§5.3).
 
@@ -193,7 +200,7 @@ A message for people, with no fixed meaning to programs.
 | `text` | string | The message |
 | `level` | string, *opt.* | `"info"` or `"warning"` |
 
-Schema 1.3 drivers do not emit notes yet; consumers MUST accept them.
+Schema 1.4 drivers do not emit notes yet; consumers MUST accept them.
 
 ### 4.8 `run.finished`
 
@@ -206,10 +213,11 @@ cancelled.
 | `message` | string | The optimizer's message, or the error |
 | `seconds` | number | Run time |
 | `grid` | string, *opt.* | Grid of the arrays; present when the run completed |
-| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed |
+| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}` |
 
 Arrays, when the run completed: `rho` and `von_mises` of the final design on
-the analysis grid.
+the grid named by `grid`: the analysis grid, or after a shape stage (1.4)
+the `"shape"` grid.
 
 ## 5. Grids and fields
 
@@ -235,8 +243,8 @@ plane y = `origin[1]`. Responses in events are always for the whole part.
 
 | Name | Unit | Analysis grid | Check grid |
 |---|---|---|---|
-| `rho` | – | `optimize`: fraction of the element inside the shape. `generate`: physical density ρ̄ after filter and projection. | Fraction of the element inside the generated shape |
-| `von_mises` | MPa | `optimize`: peak surface-recovered stress of the element. `generate`: element-centre stress for solid material, **not** scaled by density | Peak surface-recovered stress of the element |
+| `rho` | – | `optimize`: fraction of the element inside the shape. `generate`: physical density ρ̄ after filter and projection. Shape stage (1.4): fraction of the element inside the spline shape | Fraction of the element inside the generated shape |
+| `von_mises` | MPa | `optimize`: peak surface-recovered stress of the element. `generate`: element-centre stress for solid material, **not** scaled by density. Shape stage (1.4): as `optimize` | Peak surface-recovered stress of the element |
 
 Surface-recovered stress is 0 where an element cannot be read ([theory §8](theory.md)).
 In `generate`, `von_mises` in void elements is meaningless, because the
@@ -325,6 +333,8 @@ Every run's stream satisfies these; `tests/test_events.py` checks each one:
 4. A `grid` event comes before any event whose `grid` field names it, and
    every array of that event has one value per element of that grid.
 5. `evaluation` indices run 0, 1, 2, … and match the result's `history`.
+   A `refine` run (1.4) continues its input's history: its indices start at
+   the input's number of iterations, and the result's `history` holds both.
 6. A run that raises still ends with `run.finished` (`"failed"` or
    `"cancelled"`), unless it raised before `run.started`, in which case
    there are no events at all.
@@ -385,6 +395,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.1 | `generate`'s optimizer is pluggable: `run.started` `settings.optimizer`, and the optional `evaluation` field `optimizer` (§4.5). |
 | 1.2 | Load cases: with several, the `von_mises` field is the envelope over them (§5.3). Single-case runs are unchanged, so this defines the field for new input rather than changing it, and is minor. |
 | 1.3 | `optimize` can check its design on a finer grid (`check_voxel`): it emits `check` events, with the new optional field `values`, and `round.started` carries `targets` and `retargeted` (§4.4, §4.6). `check`'s `level` is optional, present for `generate` as before. |
+| 1.4 | The shape stage: the run kind `"refine"`, the grid role `"shape"`, the optional field `stage` on `round.started`, `evaluation` and `check`, and `stage` in the result. `generate(shape_stage=True)` emits the stage's events in its own stream (§4.4, §4.5, §4.6, §4.8). |
 
 ## 11. Building on this interface (informative)
 
@@ -400,7 +411,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Surface meshes are not in schema 1.3. For a server-side mesh, the
+  WebGL. Surface meshes are not in schema 1.4. For a server-side mesh, the
   planned addition is a `mesh` event (vertices `<f4`, faces `<u4`, optional
   per-vertex stress) as a minor version, extracted from `rho` at 0.5 for
   evaluations and from the shape's SDF for checks. A client can also contour

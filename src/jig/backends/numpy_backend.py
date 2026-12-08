@@ -37,7 +37,7 @@ from ..ops import NUMPY_OPS
 from ..physics.discretize import Discretization
 from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
-                         ReactionForce, ReactionMoment, StressResponse, Volume)
+                         ReactionForce, ReactionMoment, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 # fn(analysis, response) -> (value, {field: gradient}, peak or None)
@@ -143,17 +143,30 @@ class NumpyAnalysis(Analysis):
         pts = d.sub_points
         ctx = EvalContext(values, design, NUMPY_OPS)
         phi = self.study.geometry.sdf(ctx, tuple(ad.Dual(pts[:, i]) for i in range(3)))
-        a, da_dphi = d.inside(phi.v)          # fill of each sub-cell
-        ws, dws_dphi = d.inside(phi.v, shift=1.0)   # stress samples: on the surface counts fully
+        model, (da_dphi_part, dws_dphi_part) = self.sdf_model(phi.v)
+        if not P:
+            return model, None
+        dphi = ad.stack_grad(phi, P)              # (P, Ne*Q)
+        da = (dphi * da_dphi_part).reshape(P, Ne, Q)
+        dws = (dphi * dws_dphi_part).reshape(P, Ne, Q)
+        return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws}
+
+    def sdf_model(self, phi: np.ndarray):
+        """Finite-cell fields of the SDF values ``phi`` at the sub-cell
+        samples (Ne*Q,), and the derivatives of fill and stress weight with
+        respect to them."""
+        d = self.discretization
+        Ne, Q = d.grid.n_elements, d.xi_sub.shape[0]
+        a, da_dphi = d.inside(phi)            # fill of each sub-cell
+        ws, dws_dphi = d.inside(phi, shift=1.0)     # stress samples: on the surface counts fully
         # Inclusions (theory (5.6)): the part's material is only what lies
         # outside them, min(a, 1 - beta), and they add their own stiffness.
         # In an insert's hole a is already 1 - beta; where the part is solid
         # under an inclusion, the inclusion replaces it.
-        da_dphi_part, dws_dphi_part = da_dphi, dws_dphi
         if d.incl_fill is not None:
             room = (1.0 - d.incl_fill).ravel()
-            da_dphi_part = np.where(a < room, da_dphi, 0.0)
-            dws_dphi_part = np.where(ws < room, dws_dphi, 0.0)
+            da_dphi = np.where(a < room, da_dphi, 0.0)
+            dws_dphi = np.where(ws < room, dws_dphi, 0.0)
             a, ws = np.minimum(a, room), np.minimum(ws, room)
         ws = np.maximum(ws, 1e-9)
         scale = d.emin + (1.0 - d.emin) * a
@@ -161,12 +174,7 @@ class NumpyAnalysis(Analysis):
             scale = scale + (d.incl_fill * d.incl_scale).ravel()
         model = Model(a.reshape(Ne, Q).mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q),
                       d.DB_sub, "shape")
-        if not P:
-            return model, None
-        dphi = ad.stack_grad(phi, P)              # (P, Ne*Q)
-        da = (dphi * da_dphi_part).reshape(P, Ne, Q)
-        dws = (dphi * dws_dphi_part).reshape(P, Ne, Q)
-        return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws}
+        return model, (da_dphi, dws_dphi)
 
     def density_model(self, rho: np.ndarray) -> Model:
         d = self.discretization
@@ -179,10 +187,12 @@ class NumpyAnalysis(Analysis):
         return Model(vol, scale[:, None], np.maximum(vol, 1e-9)[:, None], d.DB_el, "density")
 
     # -- solve and respond ----------------------------------------------------------
-    def _physics(self, model: Model, values: dict, gradients: bool = True):
+    def _physics(self, model: Model, values: dict, gradients: bool = True, geometry=None):
         """Solve every load case, then every response's value, field
         gradients (if ``gradients``) and peak.  ``fem.u`` is (C, ndof), one
-        row per case."""
+        row per case.  ``geometry`` (default: the study's) is the shape whose
+        surface the peaks are recovered on."""
+        geometry = self.study.geometry if geometry is None else geometry
         self.model = model
         self.rho = model.vol
         self.fem = fem = self._fems[model.kind]
@@ -200,26 +210,13 @@ class NumpyAnalysis(Analysis):
             out[r.label] = self.backend._impls[type(r)](self, r)
         out = self._solve_adjoints(out, gradients)
         if model.kind == "shape":
-            vm_cases = self.discretization.surface_von_mises(self.study.geometry, values, fem.u,
+            vm_cases = self.discretization.surface_von_mises(geometry, values, fem.u,
                                                                 model.vol)   # (C, Ne)
-            out = self._surface_peaks(out, values, vm_cases)
+            peaks = self._surface_peaks(geometry, values, fem.u, model.vol, vm_cases)
+            out = {lab: (v, g, peaks.get(lab, p)) for lab, (v, g, p) in out.items()}
         else:
             vm_cases = self.vm[:, :, 0]
         return out, vm_cases.max(axis=0)
-
-    def _surface_peaks(self, out, values, vm_cases):
-        """For an explicit shape, report the surface-recovered peak over the
-        response's load cases."""
-        d, fem = self.discretization, self.fem
-        for r in self.study.responses():
-            if isinstance(r, StressResponse):
-                m = self.stress_measures[r.label]
-                field = (vm_cases if m is VON_MISES else
-                         d.surface_stress(self.study.geometry, values, fem.u, self.model.vol, m))
-                v, g, _ = out[r.label]
-                keep = d.stress_mask(r.ignore_near_bcs, r.within)
-                out[r.label] = (v, g, float(np.max(keep * field[d.response_cases(r)])))
-        return out
 
     def _evaluation(self, out, vm_field, chain, vals, design, wrt) -> Evaluation:
         res, grads, peaks = {}, {}, {}
@@ -265,6 +262,26 @@ class NumpyAnalysis(Analysis):
                 total += g["ws"][:, 0] * keep
             return total
         return self._evaluation(out, vm_field, chain, {}, [], "density")
+
+    def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
+        d = self.discretization
+        phi = np.asarray(phi, float)
+        model, (da_dphi, dws_dphi) = self.sdf_model(phi)
+        out, vm_field = self._physics(model, {}, gradients, geometry=geometry)
+        Ne, Q = model.scale.shape
+
+        def chain(g):     # (2) of the design note: fields -> phi at each sample
+            if not gradients:
+                return np.zeros(0)
+            total = np.zeros((Ne, Q))
+            if "vol" in g:
+                total += g["vol"][:, None] / Q * da_dphi.reshape(Ne, Q)
+            if "scale" in g:
+                total += g["scale"] * (1.0 - d.emin) * da_dphi.reshape(Ne, Q)
+            if "ws" in g and not hold_weights:
+                total += g["ws"] * dws_dphi.reshape(Ne, Q)
+            return total.ravel()
+        return self._evaluation(out, vm_field, chain, {}, [], "sdf")
 
 
 # ---------------------------------------------------------------------------

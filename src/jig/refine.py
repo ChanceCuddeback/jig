@@ -1,0 +1,377 @@
+"""The shape stage: optimize a smooth level set after the density stage.
+
+``generate`` decides the topology with one density per voxel; its surface
+follows the voxels.  ``refine`` turns that result into a cubic B-spline
+level set (``spline.py``, ``geometry.BSplineField``) and optimizes the
+spline's coefficients with the finite-cell model (model A) against the
+part's own objective and constraints: the analysis the shape check uses.
+The part it returns is the surface that was optimized, smooth by
+construction.  Theory manual §11.2; design note
+``docs/design/shape-stage.md``.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, replace
+
+import numpy as np
+
+from . import ad, spline
+from . import geometry as G
+from .errors import ModelError
+from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
+from .expr import EvalContext, from_dict
+from .ops import NUMPY_OPS
+from .optimize import retarget, verify
+from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
+from .responses import Maximize, StressResponse
+from .threads import serial_blas
+from .topology import GenerationResult, _value, _violation, compose, generated_field, split_stress
+
+
+@dataclass(eq=False)
+class _Given(G.Shape):
+    """Known SDF values at the points the shape is evaluated at, carrying a
+    unit derivative: evaluating ``compose`` with one in place of the spline
+    gives the composed SDF and kappa = d phi / d phi_gen together."""
+
+    values: object
+
+    def sdf(self, ctx, p):
+        v = np.asarray(self.values, float)
+        return ad.Dual(v, np.ones((1,) + v.shape))
+
+
+class SplineShape:
+    """The map from spline coefficients to the analysis' model of a part.
+
+    ``phi(c)`` is the composed SDF at the discretization's sub-cell samples
+    and its derivative ``kappa`` with respect to the spline's value there.
+    ``chain(g, kappa)`` takes per-sample gradients ``dR/dphi`` (R, N) to
+    gradients on the design coefficients, (R, n): (3) of the design note,
+    then folded onto the modelled half under symmetry.
+
+    The design vector is the coefficient grid, or with ``symmetry`` its upper
+    half along that axis (``spline.mirror``)."""
+
+    def __init__(self, part, analysis, origin, h: float, shape: tuple, blend, symmetry: int | None):
+        self.part, self.analysis = part, analysis
+        self.origin, self.h, self.shape = tuple(origin), float(h), tuple(shape)
+        self.blend, self.symmetry = blend, symmetry
+        d = analysis.discretization
+        self.points = d.sub_points
+        self.basis = spline.LatticeBasis(self.origin, self.h, self.shape, self.points)
+        self.dbasis = [spline.LatticeBasis(self.origin, self.h, self.shape, self.points, deriv=a)
+                       for a in range(3)]
+        self.values = analysis.study.initial_values()
+        self.hold_weights = True
+
+    def slope(self, c, kappa) -> np.ndarray:
+        """|grad phi_gen| at the samples within a quarter spacing of the
+        generated surface where it is the part's surface (kappa > 0.5)."""
+        gen = self.basis(c)
+        near = (np.abs(gen) < 0.25 * self.h) & (kappa > 0.5)
+        g2 = sum(B(c)[near] ** 2 for B in self.dbasis)
+        return np.sqrt(g2)
+
+    # -- design vector <-> coefficients ------------------------------------------
+    def coefficients(self, z: np.ndarray) -> np.ndarray:
+        if self.symmetry is None:
+            return np.asarray(z, float).reshape(self.shape)
+        half = list(self.shape)
+        half[self.symmetry] //= 2
+        return spline.mirror(np.asarray(z, float).reshape(half), self.symmetry)
+
+    def design(self, c: np.ndarray) -> np.ndarray:
+        c = np.asarray(c, float).reshape(self.shape)
+        if self.symmetry is None:
+            return c.ravel().copy()
+        n = self.shape[self.symmetry] // 2
+        return np.take(c, np.arange(n, 2 * n), axis=self.symmetry).ravel().copy()
+
+    # -- geometry ---------------------------------------------------------------------
+    def field(self, c) -> G.BSplineField:
+        return G.BSplineField(self.origin, self.h, np.asarray(c, float).reshape(self.shape))
+
+    def geometry(self, c) -> G.Shape:
+        return compose(self.part, self.field(c), self.blend)
+
+    def phi(self, c) -> tuple[np.ndarray, np.ndarray]:
+        gen = self.basis(c)
+        shape = compose(self.part, _Given(gen), self.blend)
+        p = tuple(ad.Dual(self.points[:, i]) for i in range(3))
+        out = shape.sdf(EvalContext(self.values, [], NUMPY_OPS), p)
+        kappa = ad.stack_grad(out, 1)[0] if out.g is not None else np.zeros_like(out.v)
+        return np.asarray(out.v, float), np.asarray(kappa, float)
+
+    def chain(self, g: np.ndarray, kappa: np.ndarray) -> np.ndarray:
+        g = np.atleast_2d(np.asarray(g, float)) * kappa
+        dc = self.basis.T(g)                                   # (R, *shape)
+        if self.symmetry is not None:
+            dc = spline.fold(dc, self.symmetry)
+        return dc.reshape(len(g), -1)
+
+    def evaluate(self, z, gradients: bool = True):
+        """Analyse the design ``z``: the evaluation, and the gradient of each
+        response on ``z`` (label -> (n,)) if ``gradients``."""
+        c = self.coefficients(z)
+        phi, kappa = self.phi(c)
+        self.kappa = kappa
+        ev = self.analysis.run_sdf(phi, self.geometry(c), gradients, self.hold_weights)
+        grads = {}
+        if gradients:
+            labels = list(ev.gradients)
+            dz = self.chain(np.stack([ev.gradients[k] for k in labels]), kappa)
+            grads = dict(zip(labels, dz))
+        return ev, grads
+
+
+# ---------------------------------------------------------------------------
+# Driver
+# ---------------------------------------------------------------------------
+
+INIT_BLUR = 0.5          # blur of the starting distance, in spacings
+
+
+def stage_voxel(part, check_voxel: float | None) -> float:
+    """Default grid of the shape stage: 1.5 mm, or the part's own voxel if
+    finer, but never finer than the check (design note §10)."""
+    return max(min(1.5, part.domain.voxel), check_voxel or 0.0)
+
+
+@serial_blas()
+def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: float | None = None,
+           spacing: float | None = None, check_voxel: float | None = None, check_rounds: int = 3,
+           round_iters: int = 20, check_tol: float = 0.02, stress_regions: int = 8,
+           reinit_every: int | None = None, move: float = 0.05, tol: float = 0.01, verbose: bool = True,
+           on_event=None, run_id: str | None = None) -> GenerationResult:
+    """The shape stage: optimize a smooth surface for a ``generate`` result.
+
+    The result's shape becomes a cubic B-spline level set
+    (``geometry.BSplineField``) whose coefficients, ``spacing`` mm apart
+    (default: the density grid's voxel), are the design variables.  The
+    finite-cell model analyses it on a ``voxel`` mm grid (default
+    ``stage_voxel``: 1.5 mm, never finer than ``check_voxel``), and MMA
+    optimizes it against the part's objective and constraints, stress
+    constraints split into ``stress_regions`` regions as in ``generate``.
+
+    * The starting spline is the signed distance of the result's shape,
+      blurred by half a spacing, with its level shifted so it holds the
+      same material.
+    * Each step moves a coefficient by at most ``move`` spacings.  The stage
+      stops after ``iters`` steps, or when no coefficient moves more than
+      ``tol`` spacings.  It returns the best step that met its targets on
+      its own model (within ``check_tol``), or the last step.
+    * Stress gradients leave out the samples' weights (``hold_weights``,
+      theory §11.2): exact, they say that cutting the most stressed surface
+      lowers the stress.
+    * With ``reinit_every``, every that many steps the spline is reset to
+      the signed distance of its own surface (``spline.redistance``).  Off
+      by default: on thin members it snaps low-slope regions and the stress
+      jumps (theory §11.2).
+    * With ``check_voxel``, the spline shape is checked on that grid as in
+      ``generate``: violated targets are re-aimed and the stage continues
+      for ``round_iters`` steps, up to ``check_rounds`` times.
+
+    Returns a copy of ``result`` with the spline shape as ``shape``, the
+    stage's last analysis as ``final``, its checks, the density stage's shape
+    as ``density_shape``, and its history appended.  Events as for
+    ``generate`` (``docs/icd.md``), kind ``"refine"``."""
+    emit = Emitter(listeners_from(on_event, verbose), run_id)
+    settings = dict(iters=iters, voxel=voxel, spacing=spacing, check_voxel=check_voxel,
+                    check_rounds=check_rounds, round_iters=round_iters, check_tol=check_tol,
+                    stress_regions=stress_regions, reinit_every=reinit_every, move=move, tol=tol)
+    try:
+        part = result.part
+        emit.start("refine", {
+            "name": part.name, "backend": result.backend, "settings": settings,
+            "definition": part.to_dict(),
+            "objective": {"label": part.objective.response.label,
+                          "sense": "max" if isinstance(part.objective, Maximize) else "min",
+                          "unit": type(part.objective.response).unit},
+            "constraints": constraint_data(part.constraints),
+            "responses": response_catalog(part.to_study(), result.internal),
+            "design": {"spacing": spacing, "internal": list(result.internal)}})
+        out = _refine(result, backend, emit, **settings)
+        if emit.active:
+            summary = {k: v for k, v in out.to_dict().items() if k not in ("part", "history")}
+            emit.finish("converged" if out.converged else "stopped", out.message,
+                        {"grid": "shape", "result": summary}, fields_of(out.final))
+        return out
+    except BaseException as e:
+        emit.fail(e)
+        raise
+
+
+def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, spacing, check_voxel,
+            check_rounds, round_iters, check_tol, stress_regions, reinit_every, move,
+            tol) -> GenerationResult:
+    t0 = time.time()
+    part = result.part
+    dm = result.design_map
+    hs = float(spacing or dm.grid.h)
+    voxel = float(voxel or stage_voxel(part, check_voxel))
+    if not (hs > 0 and voxel > 0 and iters >= 1 and move > 0 and (reinit_every is None or reinit_every >= 1)):
+        raise ModelError(f"refine needs positive spacing, voxel, iters, move and reinit_every; "
+                         f"got {hs}, {voxel}, {iters}, {move}, {reinit_every}")
+
+    study = from_dict(part.to_study().to_dict())
+    study.domain.voxel = voxel
+    internal, hidden = split_stress(part, study, dm.centers[~dm.void], dm.grid.h, stress_regions)
+    an = study.analysis(backend)
+    disc = an.discretization
+    sym = part.domain.symmetry
+    axis = "xyz".index(sym) if sym else None
+    origin, cshape = spline.coefficient_grid(part.domain.lo, part.domain.hi, hs, axis)
+    field, blend = generated_field(result.shape)
+    ss = SplineShape(part, an, origin, hs, cshape, blend, axis)
+
+    # Start: the blurred distance of the result's surface, its level shifted
+    # to hold the material the result's shape holds on this grid.
+    c = spline.fit_region(field.evaluate, origin, hs, cshape, sigma=INIT_BLUR * hs)
+    want = disc.inside(result.shape.evaluate(disc.sub_points))[0].sum()
+    lo, hi = -2.0 * hs, 2.0 * hs                        # material falls as the level rises
+    for _ in range(16):
+        mid = 0.5 * (lo + hi)
+        have = disc.inside(ss.phi(c + mid)[0])[0].sum()
+        lo, hi = (mid, hi) if have > want else (lo, mid)
+    c = c + 0.5 * (lo + hi)
+    bound = 4.0 * hs                                     # coefficients farther out do not matter
+    z = np.clip(ss.design(c), -bound, bound)
+
+    obj = study.objective.response.label
+    sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
+    stress = [r for r in study.responses() if isinstance(r, StressResponse)]
+    opt = MMAOptimizer(move=move * hs / (2 * bound))
+    opt.setup(Problem(n=z.size, lo=-bound, hi=bound, objective=obj,
+                      objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
+                      constraints=tuple(ConstraintInfo(r.label, type(r).__name__, sense, i)
+                                        for i, r, sense in internal)))
+    targets = [c_.limit for c_ in part.constraints]
+    history = list(result.history)
+    first = len(history)
+    state = {"f_ref": None, "round": 0, "since_reinit": 0, "reinits": []}
+    grid = emit.grid("shape", disc.grid, "shape", sym)
+
+    def targets_by_label():
+        return {c_.response.label: targets[i] for i, c_ in enumerate(part.constraints)}
+    emit.emit("round.started", {"round": 0, "stage": "shape", "targets": targets_by_label(),
+                                "retargeted": []})
+
+    def evaluate(z, gradients=True, damping=0.5):
+        ev, grads = ss.evaluate(z, gradients)
+        scales = an.stress_scales
+        for r in stress:   # as generate: S is linear in its scale
+            lab = r.label
+            raw = ev.responses[lab] / scales[lab]
+            if not raw > 0:    # no material where it reads
+                continue
+            target = ev.peaks[lab] / raw
+            new = target if state["f_ref"] is None else (1 - damping) * scales[lab] + damping * target
+            ev.responses[lab] = new * raw
+            if gradients:
+                grads[lab] = grads[lab] * (new / scales[lab])
+            scales[lab] = new
+        return ev, grads
+
+    def meets_targets(ev):
+        """Every constraint met on the stage's own model, within check_tol of
+        its target this round."""
+        return all(_violation(replace(c_, limit=targets[i]), _value(ev, c_.response.label)) <= check_tol
+                   for i, c_ in enumerate(part.constraints))
+
+    def iterate(z, n_iters):
+        """Up to ``n_iters`` steps from ``z``.  Returns the best design that
+        met the targets on the stage's model, or the last one if none did."""
+        change, best = np.inf, None
+        for _ in range(n_iters):
+            if reinit_every and state["since_reinit"] >= reinit_every:
+                z = np.clip(ss.design(spline.redistance(ss.coefficients(z), origin, hs)),
+                            -bound, bound)
+                opt.reset()
+                state["since_reinit"] = 0
+                state["reinits"].append(len(history))
+            ev, grads = evaluate(z)
+            if state["f_ref"] is None:
+                state["f_ref"] = abs(ev.responses[obj]) or 1.0
+            if meets_targets(ev) and (best is None or sign * ev.responses[obj] < best[0]):
+                best = (sign * ev.responses[obj], z.copy(), len(history))
+            f0 = sign * ev.responses[obj] / state["f_ref"]
+            df0 = sign * grads[obj] / state["f_ref"]
+            g, dg = [], []
+            for i, r, sense in internal:
+                sg = 1.0 if sense == "<=" else -1.0
+                g.append(sg * (ev.responses[r.label] / targets[i] - 1.0))
+                dg.append(sg * grads[r.label] / targets[i])
+            dg = np.vstack(dg) if dg else np.zeros((0, z.size))
+            z_new = opt.step(z, f0, df0, np.array(g, float), dg)
+            change = float(np.abs(z_new - z).max())
+            z = z_new
+            state["since_reinit"] += 1
+            s = ss.slope(ss.coefficients(z), ss.kappa)
+            slope = [float(v) for v in np.percentile(s, [5, 95])] if s.size else [np.nan, np.nan]
+            history.append({"iter": len(history), "stage": "shape", "change": change,
+                            "slope": slope, **ev.responses})
+            emit.emit("evaluation", {"index": len(history) - 1, "round": state["round"],
+                                     "stage": "shape", "grid": grid, "change": change,
+                                     "responses": ev.responses,
+                                     "optimizer": {**opt.info(), "probes": 0}},
+                      fields_of(ev) if emit.active else None)
+            if change < tol * hs:
+                return z, True, f"shape stage converged (max change {change:.4f} mm)"
+        message = f"shape stage stopped after {n_iters} iterations (max change {change:.3f} mm)"
+        if best is not None:
+            return best[1], False, message + f"; returning iteration {best[2]}, the best within its targets"
+        return z, False, message
+
+    def finish(z):
+        final, _ = evaluate(z, gradients=False, damping=1.0)
+        return final, ss.geometry(ss.coefficients(z))
+
+    z, converged, message = iterate(z, iters)
+    final, shape = finish(z)
+    checks, best = [], None
+    if check_voxel:
+        for rnd in range(check_rounds + 1):
+            ev = verify(part.to_study(shape), {}, check_voxel, backend)
+            model = {c_.response.label: _value(final, c_.response.label) for c_ in part.constraints}
+            shape_vals = {k: _value(ev, k) for k in ev.responses}
+            viol = [_violation(c_, shape_vals[c_.response.label]) for c_ in part.constraints]
+            feasible = all(v <= check_tol for v in viol)
+            checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
+                           "model": model, "check": shape_vals, "feasible": feasible})
+            if emit.active:
+                cgrid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", sym)
+                emit.emit("check", {"round": rnd, "stage": "shape", "iterations": len(history),
+                                    "voxel": check_voxel, "grid": cgrid,
+                                    "targets": targets_by_label(), "model": model,
+                                    "shape": shape_vals, "feasible": feasible}, fields_of(ev))
+            score = sign * shape_vals[obj]
+            if feasible and (best is None or score < best[0]):
+                best = (score, rnd, final, shape, converged, message)
+            moved = retarget(part.constraints, model, shape_vals, targets, check_tol)
+            if not moved or rnd == check_rounds:
+                break
+            state["round"] = rnd + 1
+            emit.emit("round.started", {"round": rnd + 1, "stage": "shape",
+                                        "targets": targets_by_label(),
+                                        "retargeted": [part.constraints[i].response.label
+                                                       for i in moved]})
+            opt.phase(Phase("round", 1.0, state["round"]))
+            z, converged, message = iterate(z, round_iters)
+            final, shape = finish(z)
+    if best is not None and best[1] != len(checks) - 1:   # an earlier round was better
+        _, rnd, final, shape, converged, message = best
+        message += f"; returning the design from check round {rnd}"
+
+    seconds = time.time() - t0
+    stage = {"voxel": voxel, "spacing": hs, "n_design": int(z.size), "origin": list(origin),
+             "coefficients": list(cshape), "iterations": len(history) - first, "first": first,
+             "reinits": state["reinits"], "seconds": seconds}
+    return replace(result, shape=shape, final=final, history=history, converged=converged,
+                   message=f"{result.message}; {message}", seconds=result.seconds + seconds,
+                   backend=final.backend, checks=checks,
+                   chosen_round=best[1] if best is not None else (len(checks) - 1 if checks else None),
+                   check_tol=check_tol, internal=hidden,
+                   density_shape=result.density_shape or result.shape, stage=stage)

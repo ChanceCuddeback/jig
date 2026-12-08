@@ -26,6 +26,7 @@ stiffness ratio of 1e-6 makes float32 solves unreliable.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import threading
 from typing import Callable
@@ -38,7 +39,7 @@ from ..ops import Ops
 from ..physics.discretize import Discretization
 from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises, Reaction,
-                         ReactionForce, ReactionMoment, StressResponse, Volume)
+                         ReactionForce, ReactionMoment, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 try:  # optional dependency
@@ -80,6 +81,11 @@ class JaxOps(Ops):
     def interp_grid(self, values, origin, h, p):
         coords = [(p[i] - origin[i]) / h for i in range(3)]
         return jax.scipy.ndimage.map_coordinates(jnp.asarray(values), coords, order=1, mode="nearest")
+
+    def interp_bspline(self, coefficients, origin, h, p):
+        # jax.scipy's map_coordinates stops at order 1: the shared gather.
+        from ..spline import evaluate
+        return evaluate(jnp.asarray(coefficients), origin, h, p, xp=jnp)
 
     def smin(self, a, b, k):
         k = jnp.asarray(k)
@@ -171,6 +177,9 @@ class JaxAnalysis(Analysis):
         self._jac = wrap(jax.jacrev(self._forward, has_aux=True))
         self._phys = wrap(self._physics)
         self._phys_jac = wrap(jax.jacrev(self._physics, has_aux=True))
+        self._sdf = wrap(self._from_sdf)
+        self._sdf_jac = {hold: wrap(jax.jacrev(functools.partial(self._from_sdf, hold_weights=hold),
+                                               has_aux=True)) for hold in (False, True)}
 
     # -- linear solve with a custom VJP ------------------------------------------
     def _make_solve(self, basis_np: np.ndarray) -> Callable:
@@ -258,12 +267,17 @@ class JaxAnalysis(Analysis):
         """Finite-cell model of the geometry.  x: all parameter values
         (ordered like ``param_names``); scales: one stress-aggregate scale per
         response.  Returns (responses, aux)."""
-        d = self.discretization
-        Ne, Q = d.grid.n_elements, d.xi_sub.shape[0]
         values = {n: x[i] for i, n in enumerate(self.param_names)}
         ctx = EvalContext(values, [], self.ops)
         p = self.sub_points
-        phi = self.study.geometry.sdf(ctx, (p[:, 0], p[:, 1], p[:, 2]))
+        return self._from_sdf(self.study.geometry.sdf(ctx, (p[:, 0], p[:, 1], p[:, 2])), scales)
+
+    def _from_sdf(self, phi, scales, hold_weights=False):
+        """Finite-cell model of SDF values at the sub-cell samples (Ne*Q,).
+        ``hold_weights``: the stress samples' weights carry no gradient
+        (``Analysis.run_sdf``)."""
+        d = self.discretization
+        Ne, Q = d.grid.n_elements, d.xi_sub.shape[0]
 
         def fill(u):  # Discretization.inside: integrated hat, C1
             u = jnp.clip(u, -1.0, 1.0)
@@ -271,6 +285,8 @@ class JaxAnalysis(Analysis):
         r = phi / d.projection_width
         a = fill(-r).reshape(Ne, Q)
         ws = fill(1.0 - r).reshape(Ne, Q)
+        if hold_weights:
+            ws = jax.lax.stop_gradient(ws)
         scale = d.emin + (1.0 - d.emin) * a
         if d.incl_fill is not None:          # theory (5.6), as NumpyAnalysis.shape_model
             room = 1.0 - d.incl_fill
@@ -332,19 +348,30 @@ class JaxAnalysis(Analysis):
             J = np.asarray(J)[:, [self.param_names.index(n) for n in design]]
         else:
             out, (_, peaks, rho, _, u) = self._fwd(x, self._scales())
-        # Explicit shape: the reported peak is recovered on the surface (host side).
-        d = self.discretization
+        peaks, vm = self._recover_peaks(self.study.geometry, vals, u, rho, peaks)
+        return self._evaluation(vals, design, out, peaks, rho, vm.max(axis=0), J, "params")
+
+    def _recover_peaks(self, geometry, vals, u, rho, peaks):
+        """Explicit shape: the reported peaks are recovered on the surface
+        (host side).  Returns them and the surface von Mises stress (C, Ne)."""
         u, rho_np = np.asarray(u), np.asarray(rho)
-        vm = d.surface_von_mises(self.study.geometry, vals, u, rho_np)    # (C, Ne)
+        vm = self.discretization.surface_von_mises(geometry, vals, u, rho_np)    # (C, Ne)
+        found = self._surface_peaks(geometry, vals, u, rho_np, vm)
         peaks = np.asarray(peaks).copy()
         for i, r in enumerate(self.responses):
-            if isinstance(r, StressResponse):
-                m = self.stress_measures[r.label]
-                field = (vm if m is VON_MISES else
-                         d.surface_stress(self.study.geometry, vals, u, rho_np, m))
-                keep = d.stress_mask(r.ignore_near_bcs, r.within)
-                peaks[i] = np.max(keep * field[self.case_idx[r.label]])
-        return self._evaluation(vals, design, out, peaks, rho, vm.max(axis=0), J, "params")
+            if r.label in found:
+                peaks[i] = found[r.label]
+        return peaks, vm
+
+    def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
+        phi = jnp.asarray(np.asarray(phi, float))
+        J = None
+        if gradients:
+            J, (out, peaks, rho, _, u) = self._sdf_jac[bool(hold_weights)](phi, self._scales())
+        else:
+            out, (_, peaks, rho, _, u) = self._sdf(phi, self._scales())
+        peaks, vm = self._recover_peaks(geometry, {}, u, rho, peaks)
+        return self._evaluation({}, [], out, peaks, rho, vm.max(axis=0), J, "sdf")
 
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = jnp.asarray(np.clip(np.asarray(rho, float), 1e-9, 1.0))

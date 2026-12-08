@@ -301,6 +301,43 @@ lighter or stiffer part, and check the shape. `uv run benchmarks/optimizers.py
 minutes. Another job was loading the CPU while they ran, so the times in the
 report are rough; the analysis counts are not affected.
 
+### The shape stage (experimental, off by default)
+
+`jig.generate(part, shape_stage=True)`, or `jig.refine(result)` on a result
+you already have, turns the density design into a smooth B-spline level set
+and optimizes that surface with the finite-cell model: the same model the
+shape check uses ([theory §11.2](docs/theory.md#112-the-shape-stage-optimizing-a-smooth-level-set),
+[design note](docs/design/shape-stage.md)). The part it returns is the
+surface that was optimized, with no voxel staircase. The density stage still
+chooses where members go; the shape stage sizes and shapes them.
+
+```python
+result = jig.generate(part, check_voxel=1.0, shape_stage=True)  # stage grid 1.5 mm, 60 steps
+smooth = jig.refine(result, check_voxel=1.0)                     # or refine a finished result
+```
+
+**Do not use it yet: its results can be wrong.** The fill treats the level
+set as a distance, and nothing keeps it one. On a 40 mm test cantilever at a
+150 MPa limit the stage reported 2.39 g at 152.0 MPa at 1 mm, but its surface
+slope $|\nabla\phi|$ had fallen to a median of 0.27. The fill then spreads
+partial material about 4 times wider than intended, and that material
+carries load. The solid inside the surface, which is what gets exported,
+weighs 2.29 g and reaches 628 MPa at 1 mm. The 1 mm check did not catch
+this, because it reads the same field (design note §17, item 10).
+
+On the generative bracket the slope stayed near 1 (median 0.89), and the
+solid inside the surface agrees with the check (125 against 117 MPa; mass
+and deflection within 0.1%). There it does not pay off either. At its defaults (1.5 mm stage grid, checked at 1 mm) the best
+passing design weighed 80 g at 117 MPa on the shape at 1 mm, against 76 g at
+124.5 MPa from the density stage alone. The 1 mm peaks sit where generated
+material meets the load pad and the bolt bosses, re-entrant corners that a
+1.5 mm grid does not resolve: the stage saw 71–85 MPa where the check found
+117–231 MPa, and the ratio changed from round to round, so retargeting could
+not settle (design note §17). Known limits: it moves
+stress limits up and down by ±10% from step to step, so it returns its best
+step within the targets, and its stress gradients are deliberately
+approximate (theory §11.2).
+
 **Adding a backend:** subclass `AnalysisBackend` (implement `prepare`
 returning an `Analysis` whose `run` returns an `Evaluation`) or
 `RealizationBackend` (implement `realize` returning anything with

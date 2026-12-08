@@ -47,6 +47,11 @@ class Ops:
         outside the grid."""
         raise NotImplementedError
 
+    def interp_bspline(self, coefficients, origin, h, p):
+        """Cubic B-spline with parameter-independent ``coefficients`` (node m
+        at ``origin + h * m``) at points ``p``; see ``spline.py``."""
+        raise NotImplementedError
+
     # -- derived operations: shared by every backend ---------------------------
     def length(self, *comps):
         s = comps[0] * comps[0]
@@ -92,6 +97,16 @@ class NumpyOps(Ops):
         coords = np.stack([(np.asarray(ad.lift(p[i]).v) - origin[i]) / h for i in range(3)])
         shape = coords.shape[1:]
         out = map_coordinates(np.asarray(values), coords.reshape(3, -1), order=1, mode="nearest")
+        return ad.Dual(out.reshape(shape))
+
+    def interp_bspline(self, coefficients, origin, h, p):
+        # SciPy's cubic interpolation without prefilter is spline.evaluate
+        # (the same clamping outside the grid), in C.
+        from scipy.ndimage import map_coordinates
+        coords = np.stack([(np.asarray(ad.lift(p[i]).v) - origin[i]) / h for i in range(3)])
+        shape = coords.shape[1:]
+        out = map_coordinates(np.asarray(coefficients), coords.reshape(3, -1), order=3,
+                              prefilter=False, mode="nearest")
         return ad.Dual(out.reshape(shape))
 
 

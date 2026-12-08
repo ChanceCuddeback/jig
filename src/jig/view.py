@@ -205,14 +205,14 @@ class RunView:
     # -- drawing -----------------------------------------------------------------
     def _build(self):
         # A check panel for generate, and for optimize runs with a check grid.
-        checked = self.kind == "generate" or bool(self.start.get("settings", {}).get("check_voxel"))
+        checked = self.kind in ("generate", "refine") or             bool(self.start.get("settings", {}).get("check_voxel"))
         pv = _pyvista()
         p = pv.Plotter(shape=(1, 3) if checked else (1, 2), off_screen=self.off_screen,
                        window_size=self.window_size, border=False)
         p.set_background("white")
         self.views = {"model": (0, 0), "check": (0, 1), "chart": (0, 2)} if checked else \
             {"model": (0, 0), "chart": (0, 1)}
-        outline = domain_outline(self.grids["analysis"])
+        outline = domain_outline(self.grids[self._model_grid()])
         for name in ("model", "check"):
             if name in self.views:
                 p.subplot(*self.views[name])
@@ -263,14 +263,25 @@ class RunView:
             rows.append(f"{c['label']} = {_fmt(v)} {c['unit']}  ({c['sense']} {c['limit']:.4g}){tag}")
         return rows
 
+    def _model_grid(self, ev=None) -> str:
+        """Grid of an event's fields: its own ``grid``, else the run's first
+        optimization grid (``"analysis"``, or ``"shape"`` for ``refine``)."""
+        if ev is not None and ev.data.get("grid") in self.grids:
+            return ev.data["grid"]
+        return "analysis" if "analysis" in self.grids else "shape"
+
     def _model_title(self) -> str:
         ev = self.evaluation
         d = ev.data
-        g = self.grids["analysis"]
+        g = self.grids[self._model_grid(ev)]
         if ev.type == "run.finished":
-            what = "Final density model" if self.kind == "generate" else "Final design"
+            what = ("Final shape stage" if self._model_grid(ev) == "shape" else
+                    "Final density model" if self.kind == "generate" else "Final design")
             head = f"{what} ({g['h']:.3g} mm grid)"
             values = d["result"]["final_responses"]
+        elif d.get("stage") == "shape":
+            head = f"Shape stage ({g['h']:.3g} mm)  iteration {d['index']}  round {d['round']}"
+            values = d["responses"]
         elif self.kind == "generate":
             head = (f"Density model ({g['h']:.3g} mm)  iteration {d['index']}  "
                     f"beta {d['beta']:g}  round {d['round']}")
@@ -289,7 +300,7 @@ class RunView:
         chosen = (self.finished.data.get("result") or {}).get("chosen_round") \
             if self.finished is not None else None
         returned = ", the returned design" if chosen == d["round"] else ""
-        what = "Shape check" if self.kind == "generate" else "Check"
+        what = "Shape check" if self.kind != "optimize" else "Check"
         return "\n".join([f"{what} {d['round']}{returned} ({d['voxel']:g} mm): {verdict}"]
                          + self._response_lines(d["shape"]))
 
@@ -332,14 +343,14 @@ class RunView:
         return f"{head}: {f['status']} after {f['seconds']:.0f} s"
 
     def draw(self) -> None:
-        if self.start is None or "analysis" not in self.grids:
+        if self.start is None or not ({"analysis", "shape"} & set(self.grids)):
             return
         if self.plotter is None:
             self._build()
-        generate = self.kind == "generate"
         if "model" in self._dirty and self.fields is not None:
-            self._mesh("model", self.fields, "analysis", 0.5 if generate else 0.05,
-                       self._model_title())
+            grid = self._model_grid(self.fields)
+            density = self.kind == "generate" and grid == "analysis"
+            self._mesh("model", self.fields, grid, 0.5 if density else 0.05, self._model_title())
         if "check" in self._dirty and self.check is not None:
             self._mesh("check", self.check, self.check.data["grid"], 0.05, self._check_title())
         if "chart" in self._dirty:

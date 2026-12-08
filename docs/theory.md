@@ -119,6 +119,9 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\lambda$ | Adjoint vector |
 | $\tau$ | Iso-level at which a density field is cut into a shape |
 | $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
+| $B_3,\ h_s,\ \varphi_{\mathbf m}$ | Shape stage (§11.2): cubic B-spline, coefficient spacing, coefficient at node $\mathbf m$ |
+| $\mathbf B_s$ | The spline's basis at the sub-cell centres, (11.11) |
+| $\phi'_{ek}$ | Derivative of the composed SDF with respect to the spline at sample $(e,k)$ (11.9) |
 | $\lambda_{\text{oc}},\ \zeta$ | Optimality-criteria multiplier and damping exponent (§10.3) |
 | $\varrho_i$ | GCMMA's conservatism weight for function $i$ (Svanberg's $\rho_i$, §10.4) |
 
@@ -1782,6 +1785,137 @@ Dual contouring is approximate in three ways:
 volume, area and edges. `mesh_topology` checks the result: closed means
 every edge is used by exactly two faces, in opposite directions.
 
+### 11.2 The shape stage: optimizing a smooth level set
+
+(11.1) follows the voxels: $\tilde\rho$ is nearly 0 or 1 per voxel at the
+end of a run, so $\phi_{\text{gen}}$ carries the staircase, and model B never
+saw the surface that model A checks (§12). The shape stage (`jig.refine`,
+`generate(shape_stage=True)`; design note `docs/design/shape-stage.md`)
+replaces $\phi_{\text{gen}}$ by a parametrized level set (van Dijk et al.
+2013) and optimizes *that* with
+model A, against the part's own objective and constraints. Topology stays
+with the density stage: the shape stage can thin a member away or open a
+hole, but it has no gradient far from the surface, so it cannot add a
+member.
+
+**Representation.** A cubic B-spline level set with coefficients
+$\varphi_{\mathbf m}$ on a grid of spacing $h_s$ (default $h_s = h$ of the
+density grid):
+
+$$
+\phi_{\text{gen}}(\mathbf x) = \sum_{\mathbf m}\varphi_{\mathbf m}\,
+B_3\!\Big(\frac{x-x_0}{h_s}-m_1\Big)B_3\!\Big(\frac{y-y_0}{h_s}-m_2\Big)B_3\!\Big(\frac{z-z_0}{h_s}-m_3\Big),
+\tag{11.8}
+$$
+
+with $B_3$ the cubic B-spline (support $[-2, 2]$). $\phi_{\text{gen}}$ is
+$C^2$, so its surface has continuous normals: no staircase and no trilinear
+kinks. Each point depends on $4^3$ coefficients and $\phi_{\text{gen}}$ is
+linear in $\boldsymbol\varphi$. The coefficient grid extends two nodes past
+$D$, and outside it the nearest node is used. Under symmetry the node count
+across the plane is even, nodes come in mirror pairs, and only the upper
+half are variables. Stored, the result is a `BSplineField`.
+
+**Fitting.** Coefficients through given node values solve the
+interpolation conditions with `spline_filter` (exact at interior nodes).
+The samples are first continued past each face by odd reflection, which
+extends a linear field exactly, so a plane is reproduced to $10^{-6}$ mm up
+to the border. Fitted to an exact SDF (a sphere or a cylinder of radius
+$3.5h_s$–$5h_s$) the spline is within $0.003h_s$ of the true distance within
+$h_s$ of the surface (§13.1).
+
+**Start.** The density stage's shape $\Omega_\tau$ is sampled at spacing
+$h_s/4$; its signed distance (exact Euclidean distance transforms, right
+to $h_s/8$) is blurred by a Gaussian of standard deviation $h_s/2$ and
+fitted. A constant is then added to all $\varphi_{\mathbf m}$ (which shifts
+$\phi_{\text{gen}}$ by that constant, since $\sum_{\mathbf m}B_3\cdots = 1$)
+so that model A's volume on the stage grid equals that of $\Omega_\tau$.
+The blur leaves the density stage's long-wave staircase in place: on a face
+tilted at slope 0.37 across the voxels, the surface angle wanders by 3.1°
+RMS after the fit, against 4.6° for (11.1). Removing the rest is left to the
+optimization.
+
+**Composition.** As (11.2), with the spline in place of (11.1):
+$\phi = \mathcal C(\phi_{\text{gen}})$ at every sub-cell centre
+$\mathbf x_{ek}$ of the stage grid. Let
+
+$$
+\phi'_{ek} = \frac{\partial\phi_{ek}}{\partial\phi_{\text{gen}}(\mathbf x_{ek})} \in [0, 1],
+\tag{11.9}
+$$
+
+which is 1 where the generated surface is the part's surface, 0 where an
+interface solid, void or the envelope decides, and in between in a blend.
+It is computed with dual numbers by evaluating $\mathcal C$ on given
+$\phi_{\text{gen}}$ values with unit derivative (`refine._Given`).
+
+**Sensitivities.** Model A gives every response's field partials (5.5)
+without knowing what the variables are. Through (5.2)–(5.3), the partial
+with respect to the SDF at sample $(e, k)$ is
+
+$$
+\frac{\partial R}{\partial\phi_{ek}}
+= -\frac1w\Lambda\!\Big(\!-\frac{\phi_{ek}}{w}\Big)\Big[\frac1Q\frac{\partial R}{\partial v_e}
++ (1-\epsilon)\frac{\partial R}{\partial s_{ek}}\Big]
+\;-\;\frac1w\Lambda\!\Big(1-\frac{\phi_{ek}}{w}\Big)\frac{\partial R}{\partial\omega_{ek}} ,
+\tag{11.10}
+$$
+
+(`Analysis.run_sdf`), and by (11.8)–(11.9)
+
+$$
+\frac{\mathrm dR}{\mathrm d\varphi_{\mathbf m}}
+= \sum_{e,k}\frac{\partial R}{\partial\phi_{ek}}\,\phi'_{ek}\,
+B_3\big(\cdot - m_1\big)B_3\big(\cdot - m_2\big)B_3\big(\cdot - m_3\big)\Big|_{\mathbf x_{ek}},
+\qquad
+\nabla_{\boldsymbol\varphi}R = \mathbf B_s^{\mathsf T}\big(\partial R/\partial\boldsymbol\phi\circ\boldsymbol\phi'\big).
+\tag{11.11}
+$$
+
+The sub-cell centres form a lattice, so $\mathbf B_s$ is the Kronecker
+product of three sparse 1D matrices with four entries per row
+(`spline.LatticeBasis`), and $\mathbf B_s$ and $\mathbf B_s^{\mathsf T}$ cost
+little next to a solve. Under symmetry the gradient is folded onto the upper
+half. (11.10)–(11.11) are exact: central differences at a generic design
+agree to $10^{-5}$ (mass, compliance, displacement) and $10^{-3}$ (stress
+aggregates), on NumPy and JAX, with and without symmetry (§13.1).
+
+**Held stress weights.** The stage uses (11.10) *without its last term*:
+approximate on purpose. Exact, that term says that moving the surface past
+the most stressed samples lowers the P-norm (8.3), because their weights
+$\omega_{ek}$ fall to zero, while the stress there in fact rises as the
+member thins. With it, MMA cut every surface at its full move limit and the
+peak stress went from 281 to over $10^5$ MPa in a few steps on a test
+cantilever. Without it, the stress gradient is the adjoint part alone (how
+the stress at fixed samples changes), and the recalibrated scale $c$ (8.3)
+tracks the samples that enter and leave. Compare the normalization, which
+is not differentiated either (§8.4, P4).
+
+**Optimization.** MMA (§10.1) on $\boldsymbol\varphi$ with bounds
+$|\varphi_{\mathbf m}| \le 4h_s$ (a coefficient farther from the surface
+does not move it) and a move limit of $0.05h_s$ per step, normalized as in
+`generate`: objective over its first value, constraint $i$ as
+$g_i/\hat g_i - 1$, stress constraints split into regions (§8.6) with $c$
+recalibrated every step with damping $1/2$. The stage returns the best
+iterate that meets its targets $\hat g_i$ within `check_tol` on its own
+model, or the last one. Then the check and correct of §12 runs on the
+spline shape, continuing the stage for 20 steps per round.
+
+**Keeping $\phi$ a distance.** Proposition 5.1 assumes $|\nabla\phi| = 1$
+at the surface. Coefficient updates let the slope drift, and where it falls
+toward 0, $\phi$ hovers near 0 over a region that model A then reads as
+partly filled: the level-set form of grey density. `spline.redistance`
+resets the spline to the signed distance of its own zero set (Newton
+projection onto it within $2.5h_s$, distance transforms beyond) and moves an
+exact sphere's or cylinder's surface by less than $0.05h_s$. Applied during
+the stage, though, it also snaps every low-slope region to one side, and on
+members only $1.5h_s$ thick that made the stress jump from about 150 to 500
+MPa at each reinitialization. A trigger on $|\nabla\phi| \notin [0.7, 1.4]$
+cannot be used either: at that thickness the 5th percentile of the slope is
+below 0.7 even right after a reinitialization. The stage therefore does not
+reinitialize by default (`reinit_every=None`); the drift is reported per
+step in the history (`slope`, 5th and 95th percentiles).
+
 ---
 
 ## 12. Check and correct: closing the model-to-shape gap
@@ -2054,7 +2188,18 @@ Other tests cover:
   iso-surface, with the same anchoring rule. The other is model A applied to
   $\phi_{\text{gen}}$ directly, so that generation differentiates the
   shape's own response. Target: $\mu_\sigma \to 1 \pm 0.1$, making §12 a
-  safeguard rather than a necessity.
+  safeguard rather than a necessity. The second route is built (§11.2) and
+  closes the gap on the stage's own grid. Between grids it does not: on the
+  generative bracket the stage at 1.5 mm read 71–135 MPa where the shape at
+  1 mm read 117–231 MPa ($\mu_\sigma$ = 1.48 to 2.38 across four rounds).
+  The peaks sit at re-entrant corners against the load pad and bolt bosses
+  (design note §17). The stage also has a gap of its own: without
+  reinitialization $|\nabla\phi|$ falls well below 1 on thin members, the
+  ramp of $H(-\phi/w)$ widens to $w/|\nabla\phi|$, and the model (and the
+  check, which reads the same $\phi$) credits partial material that is not
+  in $\{\phi \le 0\}$. On a test cantilever: 152 MPa reported, 628 MPa on
+  the sharp zero level set. Normalizing the fill by $|\nabla\phi|$ is the
+  candidate fix.
 - **P2. Length-scale control.** Today the length scale comes only from the
   filter. Replace it with a robust formulation (eroded, intermediate and
   dilated projections, $\eta \in \{0.5 \pm \Delta\eta\}$; Wang, Lazarov &
@@ -2138,6 +2283,11 @@ Other tests cover:
 | $\varrho_i$, $\delta_i$, $d$ (10.5) | `rho0`/`rho`, `short0`/`short`, `dist` | `mma.py` `GCMMA.step` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
+| (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients`; `ops.interp_bspline` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
+| $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
+| (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
+| $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
+| The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
 
 ---
 
@@ -2170,6 +2320,7 @@ Other tests cover:
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
 - Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
 - Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
+- van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

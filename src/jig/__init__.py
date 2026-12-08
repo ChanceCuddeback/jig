@@ -9,6 +9,8 @@
     part = interfaces + material + objective + constraints (no geometry)
     generate(part)   -> topology-optimized shape that meets the requirements
     generate(part, optimizer="mma" | Optimizer)  -> optimizers.py: the protocol
+    generate(part, shape_stage=True), refine(result)  -> a smooth spline surface,
+        optimized with the finite-cell model (refine.py)
 
     optimize/generate(..., on_event=listener)  -> run events (docs/icd.md):
         Recorder(root) writes them to a run directory, RunReader reads it back
@@ -34,6 +36,7 @@ from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass
                         ReactionMoment, Region, RemoteLoad, Spring, StressResponse, Volume)
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
+from .refine import refine
 from .sweep import SweepResult, sweep
 
 __version__ = "0.2.0"
@@ -49,7 +52,7 @@ __all__ = [
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
     "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
-    "generate", "GenerationResult", "sweep", "SweepResult",
+    "generate", "GenerationResult", "refine", "sweep", "SweepResult",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",
     "register_optimizer",
