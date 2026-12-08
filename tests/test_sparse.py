@@ -249,14 +249,19 @@ def test_pardiso_steps_down_to_the_first_mode_that_fits(monkeypatch):
 def test_single_precision_reaches_double_accuracy(monkeypatch):
     """The single-precision factor alone is ~1e-3 off; conjugate gradients
     on the double-precision K bring the residual down to the double
-    factor's."""
+    factor's.  Both stop at the round-off floor of f - K u (~1e-11 on this
+    beam), which moves with the MKL build, so the bound is relative to the
+    double factor's own residual, not a fixed number."""
     m, u = _pardiso_beam(monkeypatch, "single")
+    _, u_double = _pardiso_beam(monkeypatch, "double")
     f = m._factor
     b = m.F[m.free]
     rough = f._precondition(b[:, None])[:, 0]
     residual = lambda x: np.linalg.norm(f._matvec(x) - b) / np.linalg.norm(b)
     assert residual(rough) > 1e-6
-    assert residual(u[m.free]) < 1e-11
+    floor = residual(u_double[m.free])
+    assert floor < 1e-10
+    assert residual(u[m.free]) < 3 * floor
 
 
 @needs_pardiso
