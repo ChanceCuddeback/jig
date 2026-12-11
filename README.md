@@ -84,7 +84,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 417 tests (one opens a window: skipped by default), about 5 min
+uv run pytest                                                    # 445 tests (one opens a window: skipped by default), about 5 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -550,6 +550,21 @@ models, sensitivities, stress aggregation and recovery, filter, projection,
 MMA, density-to-shape conversion, check-and-correct), maps each symbol to
 the code, and lists the open problems. Update it with any change to the
 mathematics.
+
+[Theory §13.4](docs/theory.md#134-provenance-what-is-standard-adapted-or-jigs-own)
+marks each method as standard (as published), adapted (the departure is
+stated) or jig's own. `tests/test_conformance.py` holds the standard and
+adapted methods to their sources:
+
+* the element stiffness to top3d's (Liu & Tovar 2014);
+* the filter and optimality-criteria step to top88's (Andreassen et al.
+  2011);
+* MMA to Svanberg's `mmasub` and his 1987 cantilever;
+* remote loads to Nastran's RBE3;
+* the B-spline field to SciPy's.
+
+[docs/design/standardize.md](docs/design/standardize.md) is the plan for
+the rest.
 
 ## Analysis model
 

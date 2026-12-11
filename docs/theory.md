@@ -1767,7 +1767,7 @@ is split into two triangles along its shorter diagonal.
   and the vertex moves onto the edge. At a corner it has rank 3, and the
   vertex moves onto the corner. The result is then clamped to the cell.
 
-Dual contouring is approximate in three ways:
+Dual contouring is approximate in four ways:
 
 1. **One vertex per cell.** A cell crossed by two sheets of the surface (a
    wall thinner than $h_m$, or two faces near a sharp edge) gets a single
@@ -1780,6 +1780,11 @@ Dual contouring is approximate in three ways:
    corner.
 3. **Normals at the crossings.** At a crossing next to a medial kink, the
    normal comes from whichever face is nearer.
+4. **Crossings by interpolation.** Ju et al. take exact intersections of
+   the surface with the grid edges. jig takes (11.4), which is exact only
+   where $\phi$ is linear along the edge. Near a sharp edge of $\Omega$ it
+   is not, and on a box at $h_m = 1$ mm a vertex lands up to 0.147 mm
+   inside the box (§13.4).
 
 `benchmarks/surfaces.py` measures these effects against shapes with known
 volume, area and edges. `mesh_topology` checks the result: closed means
@@ -2239,6 +2244,61 @@ Other tests cover:
   shape stage (§11.2), and whether the fillet's material should count as
   designed or fixed.
 
+### 13.4 Provenance: what is standard, adapted or jig's own
+
+Every method jig uses falls into one of three classes:
+
+- **Standard**: the published method as published.
+- **Adapted**: the published method with a stated departure.
+- **jig's own**: no published source.
+
+The tests in [`tests/test_conformance.py`](../tests/test_conformance.py)
+hold the standard and adapted pieces to their sources' published numbers
+or formulas, restated in the tests rather than copied from the reference
+codes. The other test files check behaviour (convergence, gradients,
+symmetry). The plan for the adapted and jig's-own rows is
+[`docs/design/standardize.md`](design/standardize.md).
+
+| Method | Where | Source | Class | Conformance |
+|---|---|---|---|---|
+| 8-node hexahedron, $2\times2\times2$ Gauss (3.3)–(3.4) | `hex8_stiffness` | Liu & Tovar 2014 (`lk_H8`) | Standard. Full integration, no $\bar{\mathbf B}$, which is not Ansys SOLID185's default | Entry for entry against top3d's 14 coefficients at three $\nu$; on 2026-12-10 the whole matrix also matched `top3d.m` to $10^{-16}$ in the same node order |
+| Finite-cell sub-cell basis (5.1) | `subcell_stiffness` | Parvizian, Düster & Rank 2007 | Adapted: $n_c^3$ uniform sub-cells in place of an adaptive octree | $\sum_k\hat{\mathbf K}_k = \hat{\mathbf K}^0$ for $n_c$ = 1 to 4 |
+| Smoothed fill $H(-\phi/w)$ (5.2) | `Discretization.inside` | none | jig's own. The FCM uses a sharp indicator, which is not differentiable in $\boldsymbol\theta$ | `test_validation.py` |
+| Modified SIMP (§6) | `LinearElastic.stiffness_scale` | Sigmund 2007 | Standard | `test_density_interpolation_is_modified_simp` |
+| Supports, springs (3.4b) | `Discretization` | textbook | Standard | `test_springs.py` |
+| Forces spread evenly over a region's nodes | `Discretization` | none | Adapted: nodal, not consistent, loads (§3.4) | none |
+| Remote loads (3.4a) | `remote_nodal_forces` | MSC Nastran RBE3 | Standard: equal weights, translational DOFs | Against Nastran's least-squares form $W G (G^{\mathsf T}WG)^{-1}[\mathbf F;\boldsymbol{\mathcal M}]$ |
+| Region selection tolerance (§3.4) | `Discretization._select` | none | jig's own | none directly |
+| Sparse direct solve; single precision refined by CG (3.6a) | `physics/sparse.py` | PARDISO, SuperLU; Higham & Pranesh 2021 | Standard | `test_sparse.py` |
+| Failure indices: von Mises, Hill, Tsai–Wu (8.1) | `materials.py` | Hill 1948; Tsai & Wu 1971 | Standard | `test_materials.py` |
+| Solid-material stress, qp relaxation $q = \tfrac12$ (8.2) | backends | Duysinx & Sigmund 1998; Bruggi 2008 | Standard | `test_backends.py` |
+| P-norm with adaptive normalization (8.3) | `_max_stress` | Le et al. 2010 | Standard. $c$ is not differentiated, as in the paper | `test_backends.py` |
+| Surface-recovered peak and anchoring rule (8.5) | `surface_stress` | none | jig's own. The standard alternatives are averaged nodal stress and SPR | `test_validation.py` |
+| Density filter (9.2) | `density_filter` | Bruns & Tortorelli 2001; Bourdin 2001 | Standard. Adapted at a symmetry plane: truncated, not mirrored (§13.2 item 6) | Against top88's filter (Andreassen et al. 2011), four radii, two voxel sizes |
+| Projection (9.3) | `project` | Wang, Lazarov & Sigmund 2011 | Standard | Limits and derivative |
+| Continuation: $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase` | none | jig's own schedule, in the manner of the literature | none |
+| MMA (§10.1) | `mma.py` `MMA` | Svanberg 1987, 2007 (`mmasub`) | Standard: `mmasub`'s asymptote rule, clamps and coefficients; `generate` sets the move limit (0.2, 0.05 with a stress limit) | Asymptotes and bounds against `mmasub`'s rules; five steps against SLSQP on the same subproblem; Svanberg's five-segment cantilever, $(6.016, 5.309, 4.494, 3.502, 2.153)$, weight 1.340 |
+| GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 (`gcmmasub`) | Adapted: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f\rvert)$, where `gcmmasub` uses $\tfrac12\epsilon_{\min}$ | The same cantilever |
+| Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted: a variable at 0 can grow again ($\max(z, 10^{-3})$); bisection on the linearized constraint, which is top88's when the constraint is linear | One step against top88's update with the density filter |
+| Check and correct (12.2) | `retarget` | none | jig's own | `test_generative.py`, `test_events.py` |
+| Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
+| `mc-project` (11.5) | `project_to_surface` | none | jig's own | `test_surfaces.py` |
+| Surface nets (§11.1) | `dual_contour(placement="mean")` | Gibson 1998 | Adapted: the vertex stays at the mean of its crossings, without Gibson's constrained relaxation | Brute force, cell by cell |
+| Dual contouring (11.6)–(11.7) | `dual_contour(placement="qef")` | Ju et al. 2002 | Adapted: crossings by linear interpolation of the samples, where Ju et al. take exact intersections; eigenvalues of $\mathbf A$ below 0.1 of the largest are dropped | The QEF solve, brute force; a strict `xfail` for the crossings (below) |
+| Cubic B-spline field (11.8) | `spline.evaluate`, `fit` | Unser 1999 | Standard | Against `scipy.ndimage.map_coordinates`; `fit` interpolates |
+| Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice. R-functions are the published alternative | none |
+| Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
+
+**The departure the conformance tests found.** Dual contouring takes each
+crossing $\mathbf p_i$ from (11.4), which is exact only where $\phi$ is
+linear along the grid edge. Ju et al. assume exact intersections. On a box
+at $h_m = 1$ mm, a grid edge next to the box's edge has its inside sample
+nearer another face. There $\phi$ bends along the edge, the crossing lands
+0.076 mm off its face, and the cell's vertex lands 0.147 mm inside the box.
+`test_dual_contouring_puts_every_vertex_on_a_box_and_one_on_each_corner`
+records this as a strict `xfail`. Finding each crossing by a root search
+on $\phi$ along the edge would remove it. It is item 4b of the plan.
+
 ---
 
 ## 14. Symbol-to-code map
@@ -2306,6 +2366,7 @@ Other tests cover:
 
 ## 15. References
 
+- Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
 - Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
@@ -2321,6 +2382,7 @@ Other tests cover:
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
+- Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
 - Lorensen, W. E., Cline, H. E. (1987). Marching cubes: a high resolution 3D surface construction algorithm. *Computer Graphics (SIGGRAPH '87)* 21, 163–169.
 - MSC Software. *MSC Nastran Quick Reference Guide*, bulk data entry RBE3 (interpolation constraint element).
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
@@ -2333,6 +2395,7 @@ Other tests cover:
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
 - Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
 - Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
+- Unser, M. (1999). Splines: a perfect fit for signal and image processing. *IEEE Signal Process. Mag.* 16(6), 22–38.
 - van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.

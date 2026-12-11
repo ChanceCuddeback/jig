@@ -23,9 +23,11 @@ import pytest
 
 os.environ.setdefault("JIG_BACKEND", "numpy")
 
-# Unit tests of the model, solvers, meshers and events: about 15 s together.
-SMOKE_FILES = {"test_ad.py", "test_backends.py", "test_errors.py", "test_events.py",
-               "test_fasteners.py", "test_fem.py", "test_sparse.py", "test_surfaces.py"}
+# Unit tests of the model, solvers, meshers and events, and the conformance
+# tests of the standard methods: about 20 s together.
+SMOKE_FILES = {"test_ad.py", "test_backends.py", "test_conformance.py", "test_errors.py",
+               "test_events.py", "test_fasteners.py", "test_fem.py", "test_sparse.py",
+               "test_surfaces.py"}
 
 
 def pytest_collection_modifyitems(items):
