@@ -2483,7 +2483,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Supports, springs (3.4b) | `Discretization` | textbook | Standard | `test_springs.py` |
 | Forces spread evenly over a region's nodes | `Discretization` | none | Adapted: nodal, not consistent, loads (§3.4) | none |
 | Remote loads (3.4a) | `remote_nodal_forces` | MSC Nastran RBE3 | Standard: equal weights, translational DOFs | Against Nastran's least-squares form $W G (G^{\mathsf T}WG)^{-1}[\mathbf F;\boldsymbol{\mathcal M}]$ |
-| Region selection tolerance (§3.4) | `Discretization._select` | none | jig's own | none directly |
+| Region selection tolerance (§3.4) | `Discretization._select` | none | jig's own | `test_regions.py` |
 | Sparse direct solve; single precision refined by CG (3.6a) | `physics/sparse.py` | PARDISO, SuperLU; Higham & Pranesh 2021 | Standard | `test_sparse.py` |
 | Failure indices: von Mises, Hill, Tsai–Wu (8.1) | `materials.py` | Hill 1948; Tsai & Wu 1971 | Standard | `test_materials.py` |
 | Solid-material stress, qp relaxation $q = \tfrac12$ (8.2) | backends | Duysinx & Sigmund 1998; Bruggi 2008 | Standard | `test_backends.py` |

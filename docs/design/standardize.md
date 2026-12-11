@@ -224,7 +224,7 @@ both to their sources where they coincide. Results move: no.
 is jig's own and has no standard counterpart, but nothing tests it
 directly. The proposal is to add one: the 0.01 h band, the fallback to
 the nearest layer, and the search of both halves with symmetry. Results
-move: no.
+move: no. Done: [`tests/test_regions.py`](../../tests/test_regions.py).
 
 **4k. Continuation schedule: keep, labelled.** The schedule ($\beta$
 doubled, move $\propto 4/\beta$) is jig's choice, in the manner of Wang
