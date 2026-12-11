@@ -762,6 +762,7 @@ source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pytetwild" },
     { name = "pyvista" },
     { name = "scikit-image" },
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
@@ -798,6 +799,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=1.24" },
     { name = "picopie", marker = "extra == 'picogk'", specifier = ">=0.7" },
     { name = "pypardiso", marker = "(platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'pardiso') or (platform_machine == 'AMD64' and sys_platform == 'win32' and extra == 'pardiso')", specifier = ">=0.4.6,<0.5" },
+    { name = "pytetwild", specifier = ">=0.4.2" },
     { name = "pyvista", specifier = ">=0.49.3" },
     { name = "scikit-image", specifier = ">=0.21" },
     { name = "scipy", specifier = ">=1.10" },
@@ -1552,6 +1554,26 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/b1/51/a849f96e117386044471c8ec2bd6cfebacda285da9525c9106aeb28da671/pytest_cov-7.1.0.tar.gz", hash = "sha256:30674f2b5f6351aa09702a9c8c364f6a01c27aae0c1366ae8016160d1efc56b2", size = 55592, upload-time = "2026-03-21T20:11:16.284Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/9d/7a/d968e294073affff457b041c2be9868a40c1c71f4a35fcc1e45e5493067b/pytest_cov-7.1.0-py3-none-any.whl", hash = "sha256:a0461110b7865f9a271aa1b51e516c9a95de9d696734a2f71e3e78f46e1d4678", size = 22876, upload-time = "2026-03-21T20:11:14.438Z" },
+]
+
+[[package]]
+name = "pytetwild"
+version = "0.4.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3d/66/925933fde3a76a38792f89eb4546ca96f861b4922fbacb4b9c3ee7b994e1/pytetwild-0.4.2.tar.gz", hash = "sha256:60b88a5c9d0fd3cba24b3ab677b6a8344161de958622ce301bd3913fc1f4b917", size = 2627116, upload-time = "2026-08-17T21:24:21.422Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2f/eb/97351e6dffe285ca5e235ed7403ec33cf6796fdc25333cc72a7bc052a529/pytetwild-0.4.2-cp311-cp311-macosx_15_0_arm64.whl", hash = "sha256:e090cac6f9306f83edeecf12d8cc3847e526df13443e8d5ed68d26eef7da2091", size = 2401262, upload-time = "2026-08-17T21:24:04.862Z" },
+    { url = "https://files.pythonhosted.org/packages/4e/1c/dc7979cd32ee78392930f11c84c90ad63ee6d7922270f53c625431bdea6a/pytetwild-0.4.2-cp311-cp311-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:6df71b77e84c7a5b8e02332ce89918d54023fd35ac0775ddaf336e4070b884b6", size = 2804811, upload-time = "2026-08-17T21:24:06.431Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/93/9f3fc1be788043c90eac91974cb7db064cc318007d5d274f707204b14a35/pytetwild-0.4.2-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:4b5a369785bd3b9cdc18612af0d1d0257e6dbec4605b963d32a4cc5cdc098cb5", size = 3115047, upload-time = "2026-08-17T21:24:08.163Z" },
+    { url = "https://files.pythonhosted.org/packages/98/6e/dae3491b3fd00411bd91c2758537055089e484b9eb981f7d0e658b20569e/pytetwild-0.4.2-cp311-cp311-win_amd64.whl", hash = "sha256:b71487fd79408da6bcc85191566a3d03e7184dab0eae5917d2247a484efdcda6", size = 2214432, upload-time = "2026-08-17T21:24:09.885Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/08/25d686ee70e6abcff53420829afed5a270ef9c8ac25876148cc0fbea9d22/pytetwild-0.4.2-cp312-abi3-macosx_15_0_arm64.whl", hash = "sha256:e70693fcbe493341778ccbe9ce5bea2e449d998e12e57753d2ffc7cf788174a4", size = 2399600, upload-time = "2026-08-17T21:24:13.521Z" },
+    { url = "https://files.pythonhosted.org/packages/34/06/2c4a9e0ad48f11e246df75b224c8558367a58212cbc8fb8e86b493926193/pytetwild-0.4.2-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2a1749d4d79fc6c38e901d678b030f48b9bd7bce9387fab35e18f286e28d3d2e", size = 2800509, upload-time = "2026-08-17T21:24:15.389Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/ea/10e1219ff042b3e01cdfc8a1734b4e4fde8d865d69ad591ad8eb91022839/pytetwild-0.4.2-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:e387d6c2803edaeeee7b970ebf157c281a7ee8b257e6c522e26557314ae0e765", size = 3111366, upload-time = "2026-08-17T21:24:17.821Z" },
+    { url = "https://files.pythonhosted.org/packages/03/94/9cab38f8904985bdd4f2a34e1c1aee3149827d5d87bded7c0dc4e8e3ca0f/pytetwild-0.4.2-cp312-abi3-win_amd64.whl", hash = "sha256:2d04cbe669c2795decd8e7cfb9e3dfe3f603cce89507bd528b0ae0400c4d3912", size = 2211920, upload-time = "2026-08-17T21:24:19.674Z" },
 ]
 
 [[package]]

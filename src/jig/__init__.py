@@ -38,6 +38,7 @@ from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 from .refine import refine
 from .sweep import SweepResult, sweep
+from .body_fitted import Validation, validate
 
 __version__ = "0.3.0"
 
@@ -52,7 +53,7 @@ __all__ = [
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
     "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
-    "generate", "GenerationResult", "refine", "sweep", "SweepResult",
+    "generate", "GenerationResult", "refine", "sweep", "SweepResult", "validate", "Validation",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",
     "register_optimizer",

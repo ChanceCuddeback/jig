@@ -31,7 +31,11 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
   variables is applied outside the physics.
 * The analysis core needs only NumPy/SciPy (PyVista, also a dependency, is
   imported only by the viewer). JAX and PicoGK are optional backends;
-  every response must work on the NumPy and JAX backends alike.
+  every response must work on the NumPy and JAX backends alike. The
+  body-fitted check (`validate`) also needs pytetwild, and CalculiX
+  (`ccx`, installed by `jig-install-calculix`) is a reference the tests
+  compare against: never call it inside `optimize` or `generate`, and only
+  ever as a separate program (it is GPL).
 * Responses are keyed by label; labels must be unique in a study.
 * `symmetry="y"` models are whole-part descriptions; never silently
   symmetrize an asymmetric load or support.

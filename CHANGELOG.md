@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+* **`jig.validate`: the body-fitted check.** It analyses the exported
+  shape again on 10-node tetrahedra that follow its surface, using
+  published methods only: dual contouring, fTetWild, SOLID187/C3D10
+  elements, consistent loads, and averaged nodal stress. It reads the same
+  study as the voxel model and returns a `Validation`. On the four-point
+  beam at 2 mm, deflection and peak stress are within 0.12% of beam
+  theory; the voxel model is held to 5% there. NAFEMS LE1 converges to
+  −0.38% and LE10 to −1.61%. README "The body-fitted check", theory
+  manual §11.3.
+* **CalculiX is now a dependency of the tests.** The 10-node element
+  matches CalculiX 2.24's C3D10 to its 7 printed digits.
+  `uv run jig-install-calculix` installs CalculiX from conda-forge through
+  a pinned micromamba, and needs no conda. The first test that needs `ccx`
+  runs it.
+* **New dependency:** pytetwild (fTetWild, MPL-2.0).
+
 ## 0.3.0 (2026-12-07)
 
 Since v0.2 (`e54bafa`, 2026-12-04): 42 commits. jig can now model how a

@@ -245,8 +245,9 @@ def nested_dissection_dofs(nodes: tuple[int, int, int], free: np.ndarray) -> np.
 class FreeBlockPattern:
     """CSR pattern of the free-DOF block of K, and where each element entry goes.
 
-    ``edof`` (Ne, 24) holds each element's DOFs, three per node
-    (``3 * node + axis``), and the stacked element matrices are flattened
+    ``edof`` (Ne, k) holds each element's k DOFs, three per node
+    (``3 * node + axis``; k = 24 for the voxel hexahedron, 30 for the
+    10-node tetrahedron), and the stacked element matrices are flattened
     as (element, row, column), as ``LinearElastic`` assembles them.  With
     ``order`` the free unknowns are renumbered (``order[k]`` is the
     free-local index placed at position k); with ``upper`` only the upper
@@ -257,9 +258,10 @@ class FreeBlockPattern:
         n = free.size
         new = np.full(ndof, -1, np.int64)
         new[free if order is None else free[order]] = np.arange(n)
-        ed = new[edof]                                   # (Ne, 24) in the solver's numbering
-        r = np.repeat(ed, 24, axis=1).ravel()            # entry (e, I, J): row ed[e, I]
-        c = np.tile(ed, (1, 24)).ravel()                 #                  column ed[e, J]
+        k = edof.shape[1]
+        ed = new[edof]                                   # (Ne, k) in the solver's numbering
+        r = np.repeat(ed, k, axis=1).ravel()             # entry (e, I, J): row ed[e, I]
+        c = np.tile(ed, (1, k)).ravel()                  #                  column ed[e, J]
         keep = (r >= 0) & (c >= 0)
         if upper:
             keep &= r <= c
@@ -295,12 +297,13 @@ class FreeBlockPattern:
 # -- factorizations -------------------------------------------------------------
 
 class SuperLUFactor:
-    """SuperLU without pivoting on the nested-dissection-ordered free block."""
+    """SuperLU without pivoting on the free block, in nested-dissection
+    order on a voxel grid (``nodes``), else SuperLU's minimum-degree order."""
 
     name = "superlu"
 
     def __init__(self, edof, free, ndof, nodes):
-        self.order = nested_dissection_dofs(nodes, free)
+        self.order = None if nodes is None else nested_dissection_dofs(nodes, free)
         self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order)
         self._lu = None
 
@@ -311,10 +314,12 @@ class SuperLUFactor:
         # K is symmetric positive definite, so no pivoting is needed.  Partial
         # pivoting reacts to the tiny diagonals of void regions (emin) and can
         # blow up fill-in.  NATURAL keeps the nested-dissection order.
-        self._lu = spla.splu(K, permc_spec="NATURAL", diag_pivot_thresh=0.0,
-                             options={"SymmetricMode": True})
+        self._lu = spla.splu(K, permc_spec="NATURAL" if self.order is not None else "MMD_AT_PLUS_A",
+                             diag_pivot_thresh=0.0, options={"SymmetricMode": True})
 
     def solve(self, b: np.ndarray) -> np.ndarray:
+        if self.order is None:
+            return self._lu.solve(np.ascontiguousarray(b, dtype=float))
         x = np.empty_like(b, dtype=float)
         x[self.order] = self._lu.solve(np.ascontiguousarray(b[self.order], dtype=float))
         return x

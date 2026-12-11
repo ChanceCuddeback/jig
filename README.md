@@ -76,6 +76,7 @@ uv sync                                      # core + dev tools (numpy, scipy, s
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
+uv run jig-install-calculix                  # CalculiX 2.24 from conda-forge, for the tests (the first test that needs it runs this)
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
@@ -84,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 445 tests (one opens a window: skipped by default), about 5 min
+uv run pytest                                                    # 472 tests (one opens a window: skipped by default), about 6 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -618,6 +619,51 @@ itself approximate for a plate of finite thickness. At four voxels through a
 member the model is 6-7% stiff and reads stress 6-7% low when surfaces cut
 voxels, which is not conservative. Keep members at least six voxels thick
 where stress matters, or check on a finer grid.
+
+### The body-fitted check (`jig.validate`)
+
+`jig.validate(study, values, size=1.0)` analyses the exported shape again,
+on a mesh that follows its surface. It uses the methods commercial codes
+use, and nothing in it is jig's own: the surface by dual contouring,
+tetrahedra by fTetWild, 10-node elements (Ansys SOLID187, CalculiX
+C3D10) with their boundary nodes on the true surface and its sharp edges,
+consistent loads, and averaged nodal stress. It reads the same study as
+the voxel model (supports, loads, inclusions, every response) and returns
+a `Validation`. That is an `Evaluation` with the mesh, the per-node
+fields, and the unaveraged peak beside each averaged one. Theory manual
+§11.3.
+
+```python
+v = jig.validate(study, size=1.0)
+print(v.summary())           # responses, unaveraged peaks, mesh size and surface error
+v.responses["max_von_mises"] # peak averaged nodal stress, the number Ansys reports
+```
+
+Its element matches CalculiX's C3D10 to print precision (7 digits) on the
+same mesh, with isotropic and anisotropic materials, springs and two
+materials (`tests/test_tet.py`). The NAFEMS benchmarks converge to their
+targets (`tests/test_nafems.py`):
+
+| Benchmark | Target | Coarsest | Finest |
+|---|---|---|---|
+| LE1, elliptic membrane, σyy at D | 92.7 MPa | −24.0% (405 unknowns) | −0.38% (75,465) |
+| LE10, thick plate under pressure, σyy at D | −5.38 MPa | −5.03% (4,131) | −1.61% (212,355) |
+
+On the voxel model's own cases (`tests/test_body_fitted.py` runs the 2 mm
+rows):
+
+| Case | Size | Deflection | Peak stress, averaged | Unaveraged | Mass |
+|---|---|---|---|---|---|
+| Four-point bending, aligned | 2 mm | −0.03% | +0.06% | +0.10% | exact |
+| | 1 mm | −0.15% | −0.07% | −0.06% | exact |
+| Four-point bending, cut | 2 mm | −0.12% | +0.01% | +0.05% | exact |
+| | 1 mm | −0.10% | −0.00% | +0.02% | exact |
+| Plate with hole, Kt (Heywood) | 2 mm | n/a | −2.4% | +2.6% | |
+| | 1 mm | n/a | +1.6% | +3.0% | |
+
+It runs only on the NumPy path and is not differentiated. It never runs
+inside `optimize` or `generate`. A 120 mm beam at 2 mm (70,000 unknowns)
+takes about 20 s.
 
 ### Materials
 

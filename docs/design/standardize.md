@@ -105,6 +105,16 @@ the first of those tests lands.
   Option 1 is the only one that keeps `uv sync` a complete install.
   It also means maintaining CalculiX builds for Windows, Linux and macOS
   (x86-64 and arm64).
+
+  **Decided: option 3, installed for the user.** `uv run
+  jig-install-calculix` (`src/jig/calculix.py`) downloads a pinned
+  micromamba (2.10.0-0, SHA-256 checked per platform) and creates an
+  environment with `calculix=2.24` from conda-forge only, under jig's data
+  directory (`JIG_HOME`, else the platform's user data directory). Nobody
+  needs conda installed. The first CalculiX test runs it if `ccx` is
+  missing, so `uv sync` then `uv run pytest` still works on a fresh
+  machine. `ccx` is looked up as `JIG_CCX`, then `PATH`, then jig's
+  environment. CI caches the environment.
 * **Licence.** CalculiX is GPL-2.0, jig is Apache-2.0. Running `ccx` as a
   separate program on files jig writes keeps the two separate works. jig
   must not link to it or import GPL Python code. A wheel that ships `ccx`

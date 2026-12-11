@@ -119,6 +119,9 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\lambda$ | Adjoint vector |
 | $\tau$ | Iso-level at which a density field is cut into a shape |
 | $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
+| $h_t,\ \delta_w,\ \vartheta_f$ | Body-fitted check (§11.3): target tetrahedron edge (`size`), fTetWild's envelope, feature angle |
+| $L_1..L_4$; $N_a$ | Volume coordinates of a tetrahedron; its quadratic shape functions (11.12) |
+| $\bar{\boldsymbol\sigma}_a,\ E_a$ | Averaged nodal stress at node $a$, and the elements sharing it (11.16) |
 | $B_3,\ h_s,\ \varphi_{\mathbf m}$ | Shape stage (§11.2): cubic B-spline, coefficient spacing, coefficient at node $\mathbf m$ |
 | $\mathbf B_s$ | The spline's basis at the sub-cell centres, (11.11) |
 | $\phi'_{ek}$ | Derivative of the composed SDF with respect to the spline at sample $(e,k)$ (11.9) |
@@ -1921,6 +1924,149 @@ below 0.7 even right after a reinitialization. The stage therefore does not
 reinitialize by default (`reinit_every=None`); the drift is reported per
 step in the history (`slope`, 5th and 95th percentiles).
 
+### 11.3 The body-fitted check: 10-node tetrahedra
+
+`validate(study, values, size)` analyses the shape the STL is written from
+on a mesh that follows its surface, independently of models A and B. The
+element and every step are taken from published methods; nothing in it is
+differentiated, and it never runs inside `optimize` or `generate`.
+
+**Mesh.** With target edge $h_t$ (`size`):
+
+1. The surface of $\Omega$, with its inclusions, by dual contouring
+   (11.6)–(11.7) at $h_m = h_t/2$.
+2. Linear tetrahedra by fTetWild (Hu et al. 2020), target edge $h_t$,
+   output surface within an envelope $\delta_w = h_m/4$ of the input. An
+   inclusion's surface is inserted as well, so the elements meet it to
+   $\delta_w$; elements are then kept by $\phi$ at their centroids.
+3. A node on every edge (10-node elements).
+4. The boundary corners are projected by (11.5), with three steps each
+   capped at $h_t/4$, and moved onto the sharp features near them by the
+   QEF (11.7). Each corner's planes are the tangent planes at its boundary
+   faces' centroids, projected onto $\phi = 0$. The QEF is solved about the
+   node itself, and eigenvalues below $\tan^2(\vartheta_f/2)$ times the
+   largest are dropped, with feature angle $\vartheta_f = 40°$. Two planes
+   at angle $\vartheta$ give eigenvalues $1 \pm \cos\vartheta$, so only
+   normals more than $\vartheta_f$ apart make an edge. The result is
+   projected again, because tangent planes of a curved surface meet off
+   it. Each midside node on the boundary goes to the projection of its
+   corners' midpoint; every other midside node goes to the midpoint itself.
+   Only elements with a boundary face are curved.
+5. An element is valid if $\det\mathbf J > 6\cdot10^{-3}V_e$ at its Gauss
+   points and corners, where $V_e$ is the straight element's volume. The
+   moved nodes of an invalid element go half way back, up to five times,
+   then all the way.
+
+Without step 4's snapping, the edges of a 10 mm square beam stay
+chamfered by about $\delta_w$. At $h_t = 1$ mm that read its surface stress
+4% high. With it, a box's volume is exact to $10^{-6}$ and every boundary
+node lies within $10^{-6}$ mm of $\phi = 0$.
+
+**Element.** The quadratic tetrahedron (Zienkiewicz, Taylor & Zhu 2013;
+Ansys SOLID187, CalculiX C3D10). In the volume coordinates
+$L_1 = 1-\xi-\eta-\zeta$, $L_2 = \xi$, $L_3 = \eta$, $L_4 = \zeta$,
+
+$$
+N_i = L_i(2L_i - 1)\quad (i = 1..4),
+\qquad
+N_{ij} = 4L_iL_j\quad (ij = 12, 23, 31, 14, 24, 34),
+\tag{11.12}
+$$
+
+with the nodes in that order (the order of CalculiX and Abaqus). The
+stiffness is integrated by the 4-point rule, exact for degree 2:
+
+$$
+\mathbf K_e = \sum_{g=1}^{4} \tfrac{1}{24}\,
+\mathbf B_g^{\mathsf T}\mathbf D\,\mathbf B_g\,\det\mathbf J_g,
+\qquad
+L(\boldsymbol\xi_g) \in \operatorname{perm}(a, b, b, b),\quad
+a = \tfrac{5+3\sqrt5}{20},\ b = \tfrac{5-\sqrt5}{20}.
+\tag{11.13}
+$$
+
+On a straight-edged element $\mathbf B$ is linear and $\det\mathbf J$
+constant, so (11.13) is exact and the patch test passes to round-off.
+On a curved element $\mathbf B\det\mathbf J$ is a ratio of polynomials,
+(11.13) is not exact, and a linear field is reproduced only to
+$O(\text{curvature})$. CalculiX's C3D10 behaves the same. $\mathbf D$ may
+differ per element (an inclusion's is $m\,E_0\hat{\mathbf D}$, as in §5.5).
+The system is solved as in §3.6.
+
+**Loads and supports.** A region's nodes are the mesh nodes inside its
+selector, to $10^{-6} + 0.01h_t$. Its faces are the boundary faces whose
+three corners are among them. A region between nodes (a line, or a slab
+inside the part) takes the nodes within $h_t/2$ of it as a load, or only
+the nearest as a support, so that it holds no band the voxel model would
+not. On the region's faces $\Gamma$, of area $A_\Gamma$, loads are
+consistent:
+
+$$
+\mathbf f_a = \int_\Gamma N_a\,\mathbf t\,\mathrm dS,
+\qquad
+\mathbf t =
+\begin{cases}
+\mathbf F / A_\Gamma & \texttt{Force},\\[2pt]
+\big(\mathbf F + \mathbf a\times(\mathbf x - \bar{\mathbf x}_\Gamma)\big)/A_\Gamma,
+\quad \mathbf J_\Gamma\mathbf a = \boldsymbol{\mathcal M}
++ (\mathbf x_p - \bar{\mathbf x}_\Gamma)\times\mathbf F
+& \texttt{RemoteLoad},
+\end{cases}
+\tag{11.14}
+$$
+
+integrated on the 6-node triangles by Dunavant's 6-point rule of degree 4
+(Dunavant 1985). For the remote load, $\bar{\mathbf x}_\Gamma$ and
+$\mathbf J_\Gamma = A_\Gamma^{-1}\int_\Gamma(|\mathbf r|^2\mathbf I -
+\mathbf r\mathbf r^{\mathsf T})\,\mathrm dS$ are the area centroid and
+polar inertia. This is the continuous form of (3.4a): with
+$\int_\Gamma\mathbf r\,\mathrm dS = \mathbf 0$, the traction adds up to
+$\mathbf F$ and, about $\mathbf x_p$, to $\boldsymbol{\mathcal M}$,
+exactly. A region with no faces gets (3.4a) on its nodes. A spring
+support's total stiffness $k_{\Gamma,i}$ is lumped onto the diagonal by
+the HRZ rule (Hinton, Rock & Zienkiewicz 1976):
+
+$$
+k_{a,i} = k_{\Gamma,i}\,\frac{\int_\Gamma N_a^2\,\mathrm dS}
+{\sum_b \int_\Gamma N_b^2\,\mathrm dS},
+\tag{11.15}
+$$
+
+which is positive at the corners, where the consistent share of a 6-node
+triangle is zero. With `symmetry`, the whole part is meshed. The half
+model's plane condition removed the translation along the normal and the
+two rotations about axes in the plane. The whole part is held against
+those three modes only, by the normal displacement of three spread nodes
+nearest the plane. The loads are symmetric, so these holds carry nothing
+but the mesh's own asymmetry (`mesh_info["symmetry_reaction"]`).
+
+**Responses.** Mass and volume are those of the part's elements
+(inclusions excluded, as in §5.5). Compliance is
+$\mathbf f\cdot\mathbf u$. A mean displacement weights the nodes by area,
+$\ell_a = \hat{\mathbf d}\int_\Gamma N_a\,\mathrm dS / A_\Gamma$, and with
+a point it is the unit remote force's (11.14), so that (7.3a)'s reciprocity
+holds exactly. A reaction is (7.5) with $\tilde{\mathbf K}$ the assembled
+elements and $\mathcal H$ the held and spring DOFs.
+
+Stress is recovered as the commercial codes report it. The Gauss values
+of an element are linear in $L$, so they are extrapolated to its corners
+by the inverse of $G_{gk} = L_k(\boldsymbol\xi_g)$, and each midside node
+takes the mean of its corners. Each node then takes the plain mean over
+the part's elements that share it:
+
+$$
+\boldsymbol\sigma_e^{\text{corner}} = \mathbf G^{-1}\boldsymbol\sigma_e^{\text{Gauss}},
+\qquad
+\bar{\boldsymbol\sigma}_a = \frac{1}{|E_a|}\sum_{e\in E_a}\boldsymbol\sigma_{e,a}.
+\tag{11.16}
+$$
+
+A stress response is the largest measure (8.1) of $\bar{\boldsymbol\sigma}_a$
+over the nodes it keeps (outside $\delta_{\text{bc}}$, inside `within`,
+largest over its load cases). The largest unaveraged
+$\boldsymbol\sigma_{e,a}$ is reported beside it. Where the two disagree,
+the mesh does not resolve the stress there.
+
 ---
 
 ## 12. Check and correct: closing the model-to-shape gap
@@ -2127,6 +2273,49 @@ Other tests cover:
 - **Generated shapes stay inside $D$** (§11): cut at $\tau = 0.3$, a field
   full to the walls has no material past any wall.
 - **Plain element:** against Timoshenko beam theory.
+
+**The body-fitted check** (§11.3). The element (`tests/test_tet.py`) has
+symmetric stiffness with exactly six zero modes. It passes the patch test
+to round-off on straight elements, isotropic and anisotropic. On curved
+ones the error grows as the square of the curvature: $1.8\cdot10^{-6}$,
+$7.1\cdot10^{-6}$ and $4.4\cdot10^{-5}$ of the largest displacement with
+midside nodes moved 1.6%, 3.2% and 8.0% of the edge. Averaged nodal
+stress reproduces a linear field exactly. It matches CalculiX 2.24's C3D10
+on the same mesh to $2\cdot10^{-6}$ of the largest value (the `.dat` file's
+7 digits), with an anisotropic $\mathbf D$, springs and two materials
+(`tests/test_tet.py`). The NAFEMS benchmarks (NAFEMS 1990,
+`tests/test_nafems.py`), with mapped meshes of the elliptic ring:
+
+| Benchmark | Target | Error, coarse → fine (unknowns) |
+|---|---|---|
+| LE1, $\sigma_{yy}$ at D | 92.7 MPa | −24.0% (405), −11.3%, −4.44%, −2.38%, −1.48%, −0.70%, −0.38% (75,465) |
+| LE10, $\sigma_{yy}$ at D | −5.38 MPa | −5.03% (4,131), −4.52%, −3.62%, −2.33%, −1.61% (212,355) |
+
+The whole pipeline (`tests/test_body_fitted.py`):
+
+- uniform tension on a box is exact to $10^{-5}$: stretch, stress, volume
+  and reaction;
+- a remote force and moment are balanced by the reactions to round-off,
+  and compliance equals force times the point's displacement to
+  $10^{-10}$;
+- a bar on springs moves by $F/k + FL/(EA)$ within 1%, and the springs'
+  reaction is the load to $10^{-8}$;
+- a steel slab across a bar ($\nu = 0$) stretches as two materials in
+  series, +0.14% at $h_t = 1$ mm. Before the elements conformed to the
+  slab (material by centroid alone) it read 4.2% stiff.
+
+| Case | $h_t$ | Deflection | Peak stress (averaged) | Unaveraged | Mass |
+|---|---|---|---|---|---|
+| Four-point bending, aligned | 2 mm | −0.03% | +0.06% | +0.10% | exact |
+| | 1 mm | −0.15% | −0.07% | −0.06% | exact |
+| Four-point bending, cut | 2 mm | −0.12% | +0.01% | +0.05% | exact |
+| | 1 mm | −0.10% | −0.00% | +0.02% | exact |
+| Plate with hole, Kt (Heywood), `symmetry="y"` | 2 mm | n/a | −2.4% | +2.6% | |
+| | 1 mm | n/a | +1.6% | +3.0% | |
+
+Heywood's formula is a plane-stress approximation; on a plate of finite
+thickness the peak at mid-thickness is somewhat higher, so the plate need
+not converge to it exactly.
 
 ### 13.2 Known limitations
 
@@ -2361,6 +2550,12 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 | (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
 | $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
 | The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
+| §11.3 mesh: $h_t$, $\delta_w$, $\vartheta_f$; snapping; validity | `validate(size=)`, `tet_mesh(envelope=)`, `FEATURE_ANGLE`; `_snap_to_features`; `_valid`, `_move_keeping_valid` | `body_fitted.py` |
+| (11.12)–(11.13): $N_a$, Gauss rule, $\mathbf K_e$ | `shape_functions`, `shape_derivatives`, `GAUSS_L`, `GAUSS_W`; `element_stiffness`; `TetElastic` | `physics/tet.py` |
+| (11.14)–(11.15): consistent and remote loads, HRZ springs | `face_loads`, `TRI_L`, `TRI_W`; `_remote_traction`; `_area_weights(hrz=True)` | `physics/tet.py`, `body_fitted.py` |
+| Symmetry holds | `_symmetry_holds` | `body_fitted.py` |
+| (11.16): $\mathbf G^{-1}$, $\bar{\boldsymbol\sigma}_a$; reported peaks | `_GAUSS_TO_CORNER`, `nodal_average`; `Validation.peaks`, `.unaveraged` | `physics/tet.py`, `body_fitted.py` |
+| CalculiX reference model | `write_inp`, `read_dat`, `solve`, `ensure_ccx` | `calculix.py` |
 
 ---
 
@@ -2374,9 +2569,12 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 - Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
+- Dunavant, D. A. (1985). High degree efficient symmetrical Gaussian quadrature rules for the triangle. *Int. J. Numer. Methods Eng.* 21, 1129–1148.
 - Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
+- Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
+- Hu, Y., Schneider, T., Wang, B., Zorin, D., Panozzo, D. (2020). Fast tetrahedral meshing in the wild. *ACM Trans. Graph.* 39(4), 117.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
@@ -2385,6 +2583,7 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 - Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
 - Lorensen, W. E., Cline, H. E. (1987). Marching cubes: a high resolution 3D surface construction algorithm. *Computer Graphics (SIGGRAPH '87)* 21, 163–169.
 - MSC Software. *MSC Nastran Quick Reference Guide*, bulk data entry RBE3 (interpolation constraint element).
+- NAFEMS (1990). *The Standard NAFEMS Benchmarks*, rev. 3 (TNSB). NAFEMS, Glasgow. Tests LE1 (elliptic membrane) and LE10 (thick plate under pressure).
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
@@ -2399,4 +2598,5 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 - van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
+- Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

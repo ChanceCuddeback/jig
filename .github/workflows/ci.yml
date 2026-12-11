@@ -46,6 +46,15 @@ jobs:
       # skipped for a missing extra.
       - run: uv sync --locked --extra jax --extra pardiso
 
+      # CalculiX (conda-forge, through jig's pinned micromamba), which the
+      # body-fitted check's tests compare against.  Keyed on the installer,
+      # which pins both versions.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.local/share/jig
+          key: calculix-${{ runner.os }}-${{ hashFiles('src/jig/calculix.py') }}
+      - run: uv run jig-install-calculix
+
       - name: pytest
         run: >-
           uv run pytest -q ${{ env.FULL != 'true' && '-m smoke' || '' }}

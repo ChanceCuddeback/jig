@@ -27,7 +27,7 @@ os.environ.setdefault("JIG_BACKEND", "numpy")
 # tests of the standard methods: about 20 s together.
 SMOKE_FILES = {"test_ad.py", "test_backends.py", "test_conformance.py", "test_errors.py",
                "test_events.py", "test_fasteners.py", "test_fem.py", "test_sparse.py",
-               "test_surfaces.py"}
+               "test_surfaces.py", "test_tet.py"}
 
 
 def pytest_collection_modifyitems(items):
