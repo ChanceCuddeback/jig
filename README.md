@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 6 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 21 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 472 tests (one opens a window: skipped by default), about 6 min
+uv run pytest                                                    # 476 tests (one opens a window: skipped by default), about 6 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -371,6 +371,7 @@ for ev in jig.RunReader(rec.path).events():      # or .follow() while it runs
 | `round.started` | each round | `generate`: the targets the density model aims at |
 | `evaluation` | each analysis | Responses; density `rho` and `von_mises` per element |
 | `check` | each shape check | The shape's responses and stress field on the check grid |
+| `validation` | once, with `generate(validate=...)` | The body-fitted check's responses, and its mesh's surface with nodal stress |
 | `run.finished` | last, always | Status (`converged`, `stopped`, `failed`, `cancelled`), result, final fields |
 
 A listener that raises `jig.CancelRun` stops the run cleanly.
@@ -396,6 +397,7 @@ uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxite
 |---|---|
 | `--voxel MM` | Analysis grid. A script's builder gets it as `voxel=`; a JSON target's domain is replaced (the file is not changed). Default: the target's own. |
 | `--check-voxel MM` | Re-analyse the result on this grid: `generate`'s shape check, or `verify` for a study. |
+| `--validate MM` | A part only: analyse the returned shape on 10-node tetrahedra of this size (`generate(validate=...)`), and judge it on that. |
 | `--backend` | `auto` (default), `numpy`, `jax`, `jax-cg`. |
 | `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
 | `--out DIR` | Default `out/<name>`. Gets `part.json` or `study.json`, the design (`shape.json` or `values.json`), `result.json`, an STL, and the recorded run in `runs/`. |
@@ -466,8 +468,9 @@ point, is only meaningful within one material here.
   point.
 * **Output.** `out/summary.csv` and `out/sweep.json` have one row per point:
   the judged responses, each constraint's violation, whether the point is
-  feasible, what it was judged on (the shape check, or the density model or
-  analysis grid without `check_voxel`), its status and time.
+  feasible, what it was judged on (the body-fitted check with `validate`,
+  else the shape check, or the density model or analysis grid without
+  `check_voxel`), its status and time.
   `out/points/<key>/` holds what `jig-run` writes for one target, and
   `out/runs/` every run's events: `uv run jig-view out/runs` replays them.
 * A script that calls `jig.sweep` must do so under
@@ -654,16 +657,36 @@ rows):
 
 | Case | Size | Deflection | Peak stress, averaged | Unaveraged | Mass |
 |---|---|---|---|---|---|
-| Four-point bending, aligned | 2 mm | −0.03% | +0.06% | +0.10% | exact |
+| Four-point bending, aligned | 2 mm | −0.11 to −0.03% | −0.01 to +0.05% | −0.00 to +0.20% | exact |
 | | 1 mm | −0.15% | −0.07% | −0.06% | exact |
-| Four-point bending, cut | 2 mm | −0.12% | +0.01% | +0.05% | exact |
+| Four-point bending, cut | 2 mm | −0.13 to −0.03% | −0.04 to +0.12% | −0.02 to +0.18% | exact |
 | | 1 mm | −0.10% | −0.00% | +0.02% | exact |
 | Plate with hole, Kt (Heywood) | 2 mm | n/a | −2.4% | +2.6% | |
 | | 1 mm | n/a | +1.6% | +3.0% | |
 
-It runs only on the NumPy path and is not differentiated. It never runs
-inside `optimize` or `generate`. A 120 mm beam at 2 mm (70,000 unknowns)
-takes about 20 s.
+fTetWild's mesh differs from run to run, so these numbers do too: the 2 mm
+beam rows are the range over 15 meshes each, the rest single runs. Supports
+must not hang on where its nodes fall. A support on a line through a solid
+(no surface under it) holds whichever nodes lie nearest, so prefer
+supports on faces, as interfaces are. Theory §13.1 has the details.
+
+It runs only on the NumPy path and is not differentiated, so it never
+steers an optimization. A 120 mm beam at 2 mm (70,000 unknowns) takes
+about 20 s.
+
+`generate(validate=True)` (1 mm, or give the size in mm) runs it once on
+the shape `generate` returns, after the check rounds and the shape stage.
+It changes neither the design nor which round is returned. It is the final
+verdict: the report judges the constraints on it, with the voxel check
+beside each, and `result.validation` holds it. `result.validate(size)`
+does the same for a finished result. `sweep` judges points on it, and
+`jig-run --validate MM` asks for it.
+
+```python
+result = jig.generate(part, check_voxel=1.0, validate=True)
+print(result.report())       # "Constraints, on the body-fitted check at 1 mm (10-node tetrahedra):"
+result.validated             # its responses, keyed by label
+```
 
 ### Materials
 

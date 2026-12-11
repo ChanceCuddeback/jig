@@ -39,11 +39,11 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.4"
+SCHEMA_VERSION = "1.5"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
-EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "note",
-               "run.finished")
+EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
+               "note", "run.finished")
 
 #: Terminal states of a run (``run.finished`` ``data["status"]``).
 STATUSES = ("converged", "stopped", "failed", "cancelled")
@@ -353,6 +353,12 @@ class ConsoleListener:
                              for c in cons)
             self._print(f"check {d['round']} {'on the shape ' if kind != 'optimize' else ''}"
                         f"at {d['voxel']:g} mm: {desc}")
+        elif ev.type == "validation":
+            s, m = d["responses"], d["mesh"]
+            desc = ", ".join(f"{c['label']} {_g(s.get(c['label']), '.4g')} (limit {c['limit']:g})"
+                             for c in cons)
+            self._print(f"body-fitted check at {d['size']:g} mm ({m['elements']} tetrahedra, "
+                        f"{_g(d['seconds'], '.0f')} s): {desc}")
         elif ev.type == "note":
             self._print(d["text"])
 

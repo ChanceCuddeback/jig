@@ -87,7 +87,30 @@ class Validation(Evaluation):
         i = self.mesh_info
         lines.append(f"  mesh: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
                      f"size {i['size']:g} mm; surface within {i['surface_error_max']:.3g} mm")
+        if i.get("loose_pieces"):
+            lines.append(f"  LOOSE: {i['loose_pieces']} piece(s), {i['loose_volume']:.4g} mm^3, touch "
+                         "no support (held still, counted in the mass)")
         return "\n".join(lines)
+
+    def surface(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The boundary of the analysed mesh, for drawing: ``(vertices (n,
+        3), triangles (m, 3), von_mises (n,))``.  Each curved 6-node face
+        is drawn as the four flat triangles through its midside nodes; the
+        stress is the averaged nodal von Mises (the largest over the load
+        cases; NaN at nodes only inclusions hold)."""
+        faces, _ = boundary_faces(self.mesh)
+        a, b, c, ab, bc, ca = faces.T
+        tris = np.stack([np.stack(t, 1) for t in
+                         ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))], 1).reshape(-1, 3)
+        used, tris = np.unique(tris, return_inverse=True)
+        return self.mesh.nodes[used], tris.reshape(-1, 3), self.nodal["von_mises"][used]
+
+    def to_dict(self) -> dict:
+        """The numbers, as plain data: what ``GenerationResult.to_dict`` and
+        the ``validation`` event carry."""
+        return {"size": self.mesh_info["size"], "responses": dict(self.responses),
+                "unaveraged": dict(self.unaveraged), "mesh": dict(self.mesh_info),
+                "seconds": float(sum(self.timings.values()))}
 
 
 # -- geometry -----------------------------------------------------------------------
@@ -412,6 +435,12 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                 for i in range(3):
                     F[k, 3 * nodes + i] += fn[:, i]
 
+    from .physics.discretize import check_held
+    check_held(mesh.nodes, np.union1d(fixed, np.flatnonzero(springs)), size, study.supports)
+    loose, loose_volume = _loose_pieces(mesh, fixed, springs, F)
+    if loose.size:
+        fixed = np.unique(np.concatenate([fixed, (3 * loose[:, None] + np.arange(3)).ravel()]))
+
     with pardiso_start("single"):
         model = TetElastic(mesh, D, fixed, springs if springs.any() else None, solver=solver)
         u = model.solve(F)
@@ -512,8 +541,42 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                    "surface_error_max": float(surf_err.max()),
                    "surface_error_mean": float(surf_err.mean()),
                    "symmetry_reaction": sym_reaction,
+                   "loose_pieces": int(loose_volume.size), "loose_volume": float(loose_volume.sum()),
                    "solver": model.solver},
         timings={"surface": t1 - t0, "mesh": t2 - t1, "solve": t3 - t2, "responses": t4 - t3})
+
+
+def _loose_pieces(mesh: TetMesh, fixed: np.ndarray, springs: np.ndarray, F: np.ndarray):
+    """Pieces of the mesh that touch no support: a generated shape can hold
+    islands of material that the voxel model's void stiffness ties to the
+    rest, but that would be loose in the printed part.  Returns their nodes,
+    to be held still so the model is not singular (they keep their mass and
+    carry no stress), and each piece's volume (mm^3).  A loose piece that
+    carries a load cannot be analysed: it is refused."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    rows = mesh.tets.ravel()                                  # each node to its element's first
+    cols = np.repeat(mesh.tets[:, 0], mesh.tets.shape[1])
+    n = mesh.n_nodes
+    _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
+                                    directed=False)
+    held = np.zeros(3 * n, bool)
+    held[fixed] = True
+    held |= springs > 0
+    supported = np.unique(label[held.reshape(-1, 3).any(1)])
+    free = ~np.isin(label, supported)
+    in_element = np.zeros(n, bool)
+    in_element[mesh.tets.ravel()] = True
+    loose = np.flatnonzero(free & in_element)
+    if not loose.size:
+        return loose, np.zeros(0)
+    if np.abs(F.reshape(len(F), n, 3)[:, loose]).max() > 0:
+        raise ModelError("a piece of the part that carries a load touches no support: it would be "
+                         "loose, so the body-fitted model cannot hold it")
+    el_label = label[mesh.tets[:, 0]]
+    pieces = np.unique(el_label[free[mesh.tets[:, 0]]])
+    vol = mesh.volumes()
+    return loose, np.array([vol[el_label == p].sum() for p in pieces])
 
 
 def _symmetry_holds(study, mesh: TetMesh, size: float) -> np.ndarray:

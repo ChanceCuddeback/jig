@@ -96,6 +96,37 @@ def _describe_motions(free: np.ndarray) -> str:
     return ", ".join(moves[:-1]) + (" and " if len(moves) > 1 else "") + moves[-1]
 
 
+def check_held(nodes: np.ndarray, fixed: np.ndarray, h: float, supports) -> None:
+    """Refuse supports that leave the part free to move as a rigid body.
+
+    A rigid motion (translation t, rotation w about the centroid c) moves
+    node x by t + w x (x - c).  The supports stop it only if some held
+    degree of freedom (``fixed``: dof ids 3 node + axis) moves, so they stop
+    every rigid motion exactly when the matrix of rigid-motion components at
+    the held dofs has rank 6.  Otherwise the stiffness matrix is singular:
+    PARDISO fails, and SuperLU returns finite numbers that are wrong.  ``h``
+    is the mesh size, a floor on the length that scales rotations."""
+    node, comp = fixed // 3, fixed % 3
+    x = nodes[node]
+    r = x - x.mean(axis=0) if fixed.size else np.zeros((0, 3))
+    L = max(float(np.abs(r).max()) if fixed.size else 0.0, h)    # rotations in length units
+    rows = np.arange(fixed.size)
+    R = np.zeros((max(fixed.size, 6), 6))           # padded: fewer rows than motions
+    R[rows, comp] = 1.0
+    for k in range(3):                              # rotation about axis k
+        w = np.zeros(3)
+        w[k] = 1.0 / L
+        R[rows, 3 + k] = np.cross(w, r)[rows, comp]
+    _, s, vt = np.linalg.svd(R, full_matrices=False)
+    free = vt[s < 1e-9 * max(s[0], 1e-300)]          # basis of the unstopped motions
+    if not len(free):
+        return
+    names = ", ".join(s.region.name for s in supports)
+    raise ModelError(f"the supports ({names}) leave the part free to "
+                     f"{_describe_motions(free)}, so it has no static solution.  Hold more "
+                     "directions (dofs='xyz') or add a support away from the others")
+
+
 class Discretization:
     def __init__(self, study: "Study"):
         self.study = study
@@ -496,33 +527,7 @@ class Discretization:
         return held, F, (springs if springs.any() else None)
 
     def _check_held(self, fixed: np.ndarray) -> None:
-        """Refuse supports that leave the part free to move as a rigid body.
-
-        A rigid motion (translation t, rotation w about the centroid c) moves
-        node x by t + w x (x - c).  The supports stop it only if some held
-        degree of freedom moves, so they stop every rigid motion exactly when
-        the matrix of rigid-motion components at the held dofs has rank 6.
-        Otherwise the stiffness matrix is singular: PARDISO fails, and SuperLU
-        returns finite numbers that are wrong."""
-        node, comp = fixed // 3, fixed % 3
-        x = self.nodes[node]
-        r = x - x.mean(axis=0)
-        L = max(float(np.abs(r).max()), self.grid.h)    # rotations in length units
-        rows = np.arange(fixed.size)
-        R = np.zeros((max(fixed.size, 6), 6))           # padded: fewer rows than motions
-        R[rows, comp] = 1.0
-        for k in range(3):                              # rotation about axis k
-            w = np.zeros(3)
-            w[k] = 1.0 / L
-            R[rows, 3 + k] = np.cross(w, r)[rows, comp]
-        _, s, vt = np.linalg.svd(R, full_matrices=False)
-        free = vt[s < 1e-9 * s[0]]                      # basis of the unstopped motions
-        if not len(free):
-            return
-        names = ", ".join(s.region.name for s in self.study.supports)
-        raise ModelError(f"the supports ({names}) leave the part free to "
-                         f"{_describe_motions(free)}, so it has no static solution.  Hold more "
-                         "directions (dofs='xyz') or add a support away from the others")
+        check_held(self.nodes, fixed, self.grid.h, self.study.supports)
 
     def _region_points(self, region):
         """A region's nodes on the whole part: ``here``, analysed nodes in it;

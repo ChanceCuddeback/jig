@@ -59,6 +59,36 @@ def test_uniform_tension_is_exact():
     assert v.responses["reaction"] == pytest.approx(voxel, rel=1e-6)
 
 
+def test_supports_that_leave_the_part_free_are_refused():
+    """As on the voxel model: named, before any solve, not as a solver error."""
+    study = bar([jig.Fixed(LEFT, "x")], [jig.Force(RIGHT, (800.0, 0, 0))], [jig.Volume()])
+    with pytest.raises(jig.ModelError, match="free to slide along y"):
+        jig.validate(study, size=2.0)
+
+
+def test_a_loose_piece_is_held_and_reported():
+    """A piece that touches no support (an island a generated shape can
+    leave) is held still so the model is not singular: it keeps its volume,
+    the bar's answer is unchanged, and it is reported.  If it carries a load,
+    the study is refused."""
+    F = 800.0
+    cube = G.box_between((O + 3, O + BA + 1.5, O + 1), (O + 5, O + BA + 3.5, O + 3))  # off the rollers
+    study = dataclasses.replace(
+        bar([jig.Fixed(LEFT, "x")] + ROLLERS, [jig.Force(RIGHT, (F, 0, 0))],
+            [jig.Displacement(RIGHT, (1, 0, 0), name="stretch"), jig.Volume()]),
+        domain=jig.Domain((0, 0, 0), (BL + 1, 2 * BA + 1, BA + 1), voxel=0.5))
+    study = dataclasses.replace(study, geometry=G.union(study.geometry, cube))
+    v = jig.validate(study, size=1.0)
+    assert v.mesh_info["loose_pieces"] == 1
+    assert v.mesh_info["loose_volume"] == pytest.approx(8.0, rel=1e-5)
+    assert v.responses["volume"] == pytest.approx(BL * AREA + 8.0, rel=1e-5)
+    assert v.responses["stretch"] == pytest.approx(F * BL / (E * AREA), rel=1e-5)
+    on_cube = jig.Region("cube", G.box_between((O + 2.9, O + BA + 1.4, -1), (O + 5.1, O + BA + 3.6, 9)))
+    loaded = dataclasses.replace(study, loads=[*study.loads, jig.Force(on_cube, (0, 0, -10))])
+    with pytest.raises(jig.ModelError, match="touches no support"):
+        jig.validate(loaded, size=1.0)
+
+
 def test_remote_load_is_carried_exactly():
     """The reactions balance a remote force and moment to round-off, and the
     work of a remote force is the force times the displacement of its point
@@ -120,9 +150,25 @@ def test_four_point_bending_meets_beam_theory():
     which no mesh node lies on, take the nearest nodes and the nodes within
     half an element.  (Before the boundary nodes were snapped to the beam's
     edges, the bevelled edges read the stress +1.7% at 2 mm and +4.0% at
-    1 mm.)"""
+    1 mm.)
+
+    fTetWild's mesh differs from run to run (with one thread too), so the
+    supports must not depend on where its nodes fall.  The voxel model holds
+    x on a 0.2 mm strip along the neutral axis at one end; on a tetrahedral
+    mesh no node need lie on it, and the nearest ones either clamp the end
+    (two nodes at different heights: -1.7% in 2 of 30 runs) or leave the beam
+    free to turn about z (one node: 1 in 30).  Here a soft spring along x
+    holds the midspan section instead, which by symmetry neither moves in x
+    nor turns: it carries about 0.2 N and stops both motions on any mesh.
+    (Held rigidly there, the nodes it catches 0.2 mm off the plane raised
+    the stress +2.4 to +6.4%.)  Over 30 meshes: deflection -0.03 to -0.13%,
+    stress -0.04 to +0.12%."""
     for offset in (0.0, 0.45):
         study, sigma, w = four_point(1.25, offset)
+        midspan = jig.Region("midspan", G.box_between((L / 2 - 0.1, -1, -1), (L / 2 + 0.1, 99, 99)))
+        study = dataclasses.replace(
+            study, supports=[s for s in study.supports if s.region.name != "axis"]
+            + [jig.Spring(midspan, (1000.0, 0, 0))])
         v = jig.validate(study, size=2.0)
         assert v.responses["mid_deflection"] == pytest.approx(w, rel=0.005)
         assert v.responses["zone_stress"] == pytest.approx(sigma, rel=0.005)

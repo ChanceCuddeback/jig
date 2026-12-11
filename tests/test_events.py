@@ -181,6 +181,52 @@ def test_generate_with_a_shape_stage_streams_both_stages():
     np.testing.assert_allclose(fin.arrays["rho"], res.final.fields["rho"])
 
 
+def test_generate_with_a_body_fitted_check_streams_its_surface():
+    """1.5: ``generate(validate=...)`` ends with one ``validation`` event,
+    after the checks: its numbers are the result's, its arrays are the
+    analysed mesh's surface, and the result judges the design on it."""
+    seen = []
+    res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, check_rounds=0,
+                       verbose=False, on_event=seen.append, validate=2.0)
+    check_stream(seen, res.history)
+    assert seen[0].data["settings"]["validate"] == 2.0
+    types = [e.type for e in seen]
+    assert types.count("validation") == 1
+    assert types.index("validation") > max(i for i, t in enumerate(types) if t == "check")
+    assert types.index("validation") == len(types) - 2
+    v = seen[types.index("validation")]
+    assert v.data["size"] == 2.0 and v.data["iterations"] == len(res.history)
+    assert v.data["responses"] == pytest.approx(res.validated)
+    assert set(v.data["unaveraged"]) == {"s"}
+    assert v.data["mesh"]["elements"] == res.validation.mesh.n_elements
+    x, tri, vm = v.arrays["vertices"], v.arrays["triangles"], v.arrays["von_mises"]
+    assert x.dtype == np.float64 and x.shape[1] == 3 and tri.dtype == np.uint32
+    assert tri.max() == len(x) - 1 and vm.shape == (len(x),)
+    assert np.all(vm >= 0) and np.isfinite(vm).all()            # no inclusions here
+    # A closed surface wound outward: its enclosed volume (divergence
+    # theorem) is the mesh's, up to the flat triangles standing in for
+    # the curved faces.
+    a, b, c = x[tri[:, 0]], x[tri[:, 1]], x[tri[:, 2]]
+    enclosed = np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+    assert enclosed == pytest.approx(res.validation.mesh.volumes().sum(), rel=1e-2)
+    fin = seen[-1].data["result"]["validation"]
+    assert fin["feasible"] == v.data["feasible"] and "iterations" not in fin
+    values, source = res.judged()
+    assert values == res.validated and source.startswith("the body-fitted check at 2 mm")
+    assert "Constraints, on the body-fitted check at 2 mm" in res.report()
+    from jig.sweep import judge
+    assert judge(res.part, res, check_voxel=2.5)["judged_on"] == "body-fitted check at 2 mm"
+
+
+def test_validate_takes_true_or_a_size():
+    from jig.topology import validation_size
+    assert validation_size(True) == 1.0 and validation_size(1.5) == 1.5
+    assert validation_size(False) is None and validation_size(None) is None
+    for bad in (0, -1.0, "1"):
+        with pytest.raises(jig.ModelError):
+            validation_size(bad)
+
+
 def test_refine_streams_a_run_that_continues_the_history(generated):
     res, _ = generated
     seen = []

@@ -12,7 +12,7 @@ with ``generate`` or ``optimize`` in its own process::
     result = jig.sweep(build, {"limit": [0.4, 0.5, 0.6], "material": ["alsi10mg", "ti64"]},
                        out="out/trade", check_voxel=1.0)
     print(result.table())
-    best = result.best()          # the best feasible point, judged on its shape check
+    best = result.best()          # the best feasible point, judged on its (body-fitted) check
 
 Each point is a pure declaration, so it travels to its worker as JSON and
 its results are cached by content: a point whose Part or Study, options,
@@ -140,11 +140,15 @@ def _value(ev, label):
 def judge(obj: Part | Study, result, check=None, check_voxel: float | None = None) -> dict:
     """What a point is judged on: its responses, where they were measured,
     each constraint's violation (fraction of its limit, > 0 is over) and
-    whether the point is feasible.  A Part with shape checks is judged on
-    the returned shape's check; a Study with ``check`` on that ``verify``."""
+    whether the point is feasible.  A Part is judged on its body-fitted
+    check (``validate``) when it has one, else on the returned shape's
+    check; a Study with ``check`` on that ``verify``."""
     if isinstance(obj, Part):
         tol = result.check_tol
-        if result.checks:
+        if result.validation is not None:
+            values = result.validated
+            judged_on = f"body-fitted check at {result.validation.mesh_info['size']:g} mm"
+        elif result.checks:
             values = dict(result.checked)
             judged_on = f"shape check at {check_voxel:g} mm"
         else:

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
 
 import numpy as np
 import scipy.sparse as sp
@@ -42,6 +43,9 @@ from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
 from .responses import Constraint, Mass, Maximize, Minimize, StressResponse, Volume
 from .threads import serial_blas
+
+if TYPE_CHECKING:
+    from .body_fitted import Validation
 
 # ---------------------------------------------------------------------------
 # Filter and projection
@@ -223,11 +227,32 @@ class GenerationResult:
     # stage's shape, and ``stage`` holds the stage's settings and numbers.
     density_shape: G.Shape | None = None
     stage: dict = field(default_factory=dict)
+    # The body-fitted check of the returned shape (``generate(validate=...)``,
+    # ``jig.validate``): when present, what the constraints are judged on.
+    validation: "Validation | None" = None
 
     @property
     def checked(self) -> dict | None:
         """Responses of the returned shape from its check, if any."""
         return self.checks[self.chosen_round]["check"] if self.checks else None
+
+    @property
+    def validated(self) -> dict | None:
+        """Responses of the returned shape from its body-fitted check, if
+        any: stress responses are the peak averaged nodal value."""
+        return dict(self.validation.responses) if self.validation is not None else None
+
+    def judged(self) -> tuple[dict, str]:
+        """The responses the design is judged on, and where they come from:
+        the body-fitted check, else the returned round's voxel check, else
+        the density model."""
+        if self.validation is not None:
+            return self.validated, (f"the body-fitted check at {self.validation.mesh_info['size']:g} mm "
+                                    "(10-node tetrahedra)")
+        if self.checks:
+            return dict(self.checked), f"the generated shape (check round {self.chosen_round})"
+        return ({k: _value(self.final, k) for k in self.final.responses if k not in self.internal},
+                "the density model (no shape check was run)")
 
     @property
     def grey(self) -> float:
@@ -241,6 +266,14 @@ class GenerationResult:
         surface and the exact holes."""
         study = self.part.to_study(self.shape)
         return verify(study, {}, voxel or self.part.domain.voxel, backend)
+
+    def validate(self, size: float = 1.0) -> "Validation":
+        """Analyse the generated shape on 10-node tetrahedra of edge
+        ``size`` mm (``jig.validate``) and keep it as ``validation``: from
+        then on the report and ``judged`` use it.  Returns it."""
+        from .body_fitted import validate
+        self.validation = validate(self.part.to_study(self.shape), {}, size)
+        return self.validation
 
     def report(self) -> str:
         p = self.part
@@ -261,23 +294,36 @@ class GenerationResult:
             a = self.initial.peaks.get(k, self.initial.responses[k])
             b = self.final.peaks.get(k, self.final.responses[k])
             rows.append(f"  {k:<22s} {a:10.4g} -> {b:10.4g}")
+        values, src = self.judged()
         if p.constraints:
-            src = (f"the generated shape (check round {self.chosen_round})" if self.checks
-                   else "the density model (no shape check was run)")
             rows += ["", f"Constraints, on {src}:"]
             for c in p.constraints:
                 lab = c.response.label
-                v = self.checked[lab] if self.checks else _value(self.final, lab)
+                v = values[lab]
                 over = _violation(c, v)
                 tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
                 note = (f"  ({100 * over:.1f}% over, within the {100 * self.check_tol:g}% tolerance)"
                         if tag == "OK*" else "")
+                if self.validation is not None and self.checks:
+                    note += f"  (voxel check {self.checked[lab]:.4g})"
                 rows.append(f"  [{tag}] {lab} = {v:.4g} {c.sense} {c.limit:g}{note}")
         for row in self.checks:
             rows.append(f"  round {row['round']} after {row['iterations']} iterations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
                         + ", ".join(f"{k} model {row['model'][k]:.4g} / shape {row['check'][k]:.4g}"
                                     for k in row["model"]))
+        if self.validation is not None:
+            v = self.validation
+            i = v.mesh_info
+            rows += ["", f"Body-fitted check: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
+                         f"size {i['size']:g} mm, surface within {i['surface_error_max']:.2g} mm "
+                         f"({sum(v.timings.values()):.0f} s)"]
+            if i.get("loose_pieces"):
+                rows.append(f"  LOOSE: {i['loose_pieces']} piece(s) of {i['loose_volume']:.4g} mm^3 "
+                            "touch no support; held still in the check, but loose in the part")
+            rows += [f"  {k:<22s} {values[k]:10.4g}" + (f"  (unaveraged {v.unaveraged[k]:.4g})"
+                                                        if k in v.unaveraged else "")
+                     for k in values]
         return "\n".join(rows)
 
     def to_dict(self) -> dict:
@@ -285,7 +331,28 @@ class GenerationResult:
                 "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
                 "chosen_round": self.chosen_round, "internal": self.internal,
                 "message": self.message, "history": self.history, "seconds": self.seconds,
-                "backend": self.backend, **({"stage": self.stage} if self.stage else {})}
+                "backend": self.backend, **({"stage": self.stage} if self.stage else {}),
+                **({"validation": self.validation_data()} if self.validation is not None else {})}
+
+    def validation_data(self) -> dict:
+        """The body-fitted check as plain data, with ``feasible``: every
+        constraint met on it within ``check_tol``."""
+        out = self.validation.to_dict()
+        out["feasible"] = all(_violation(c, self.validated[c.response.label]) <= self.check_tol
+                              for c in self.part.constraints)
+        return out
+
+
+def validation_size(validate) -> float | None:
+    """The element size (mm) a ``validate`` argument asks for: ``True`` is
+    1 mm, a number is the size, ``False``/``None`` is no validation."""
+    if validate is None or validate is False:
+        return None
+    if validate is True:
+        return 1.0
+    if isinstance(validate, (int, float)) and validate > 0:
+        return float(validate)
+    raise ModelError(f"validate must be True or a positive element size in mm, not {validate!r}")
 
 
 def _violation(c, v) -> float:
@@ -371,7 +438,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
              run_id: str | None = None,
              optimizer: "str | Optimizer" = "mma", shape_stage: bool = False,
              shape_iters: int = 60, shape_voxel: float | None = None,
-             shape_spacing: float | None = None) -> GenerationResult:
+             shape_spacing: float | None = None,
+             validate: "bool | float" = False) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
@@ -421,11 +489,20 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     ``shape_voxel`` grid (default 1.5 mm, never finer than
     ``check_voxel``).  The shape check then judges the spline shape, and
     the density stage runs no checks of its own.
+
+    **The body-fitted check** (``validate``: ``True`` for 1 mm, or the
+    element size in mm) analyses the returned shape once more, after the
+    check rounds and the shape stage, on 10-node tetrahedra that follow its
+    surface (``jig.validate``).  It does not change the design or which
+    round is returned; it is the final verdict: ``result.validation``, and
+    the report judges the constraints on it, with the voxel check beside
+    them.
     """
     if maxiter < 1 or beta_every < 1:
         raise ModelError(f"generate needs maxiter >= 1 and beta_every >= 1, got {maxiter} and {beta_every}")
     if check_voxel is not None and not check_voxel > 0:
         raise ModelError(f"check_voxel must be a positive size in mm, not {check_voxel}")
+    validate_size = validation_size(validate)
     if isinstance(optimizer, Optimizer):
         if move is not None:
             raise TypeError("give move to the optimizer instance, e.g. MMAOptimizer(move=0.1)")
@@ -435,7 +512,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     emit = Emitter(listeners_from(on_event, verbose), run_id)
     settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, tol=tol,
                     init=init, check_voxel=check_voxel, check_rounds=check_rounds,
-                    refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions)
+                    refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions,
+                    validate=validate_size)
     if shape_stage:
         settings["stage"] = dict(iters=shape_iters, voxel=shape_voxel, spacing=shape_spacing)
     try:
@@ -448,7 +526,7 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
 def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max, beta_every,
               tol, init,
               check_voxel, check_rounds, refine_iters, check_tol, stress_regions,
-              stage=None) -> GenerationResult:
+              validate=None, stage=None) -> GenerationResult:
     t0 = time.time()
     study = part.to_study()
     probe = Discretization(study)
@@ -482,7 +560,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                      "move": opt.options().get("move"), "tol": tol, "init": init,
                      "check_voxel": check_voxel, "check_rounds": check_rounds,
                      "refine_iters": refine_iters, "check_tol": check_tol,
-                     "stress_regions": stress_regions,
+                     "stress_regions": stress_regions, "validate": validate,
                      "optimizer": {"name": opt.name, **opt.options()},
                      **({"shape_stage": stage} if stage else {})},
         "definition": part.to_dict(),
@@ -626,6 +704,13 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                          check_rounds=check_rounds, round_iters=20, check_tol=check_tol,
                          stress_regions=stress_regions, reinit_every=None, move=0.05, tol=0.01)
         grid = "shape"
+    if validate:
+        result.validate(validate)
+        if emit.active:
+            vertices, triangles, vm = result.validation.surface()
+            emit.emit("validation", {"iterations": len(result.history), **result.validation_data()},
+                      {"vertices": vertices, "triangles": triangles.astype(np.uint32),
+                       "von_mises": vm})
     if emit.active:
         summary = {k: v for k, v in result.to_dict().items() if k not in ("part", "history")}
         emit.finish("converged" if result.converged else "stopped", result.message,

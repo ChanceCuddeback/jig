@@ -11,6 +11,24 @@
   theory; the voxel model is held to 5% there. NAFEMS LE1 converges to
   −0.38% and LE10 to −1.61%. README "The body-fitted check", theory
   manual §11.3.
+* **`generate(validate=...)`.** It runs the body-fitted check on the
+  returned shape after the check rounds, and the report, `sweep` and
+  `jig-run --validate` judge the design on it, with the voxel check beside
+  it. It changes neither the design nor which round is returned.
+* **`jig.validate` refuses supports that leave the part free**, naming
+  the motion as the voxel model does, instead of failing in PARDISO. It
+  holds **loose pieces** of a generated shape (islands that touch no
+  support) still and reports them; a loose piece that carries a load is
+  refused.
+* **fTetWild's mesh differs from run to run**, so the body-fitted beam
+  numbers are now ranges over 15 meshes. The four-point test had held x on
+  a strip no node need lie on, and failed in 1 of 30 runs (a free turn)
+  or read 1.4–1.7% stiff in 2 of 30 (a clamped end). It now holds x by a
+  soft spring at midspan.
+* **Run events 1.5:** a `validation` event carries the body-fitted check's
+  responses and its mesh's surface (vertices, triangles, nodal von Mises),
+  the first surface mesh in the schema. Sections after `check` in
+  docs/icd.md are renumbered.
 * **CalculiX is now a dependency of the tests.** The 10-node element
   matches CalculiX 2.24's C3D10 to its 7 printed digits.
   `uv run jig-install-calculix` installs CalculiX from conda-forge through

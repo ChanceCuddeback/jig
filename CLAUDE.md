@@ -53,7 +53,9 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
   on `dev` and pull requests, and the full suite with coverage plus a wheel
   build on `main`. Push only when the user asks.
 * The **shape check** (`verify`, `generate(check_voxel=...)`) is what a
-  design is judged on, never the density model's own numbers.
+  design is judged on, never the density model's own numbers; the
+  **body-fitted check** (`generate(validate=...)`, `jig.validate`) comes
+  ahead of it when it was run.
 * Physics changes: follow the `physics-change` skill. New responses:
   `add-response`. Math or `docs/theory.md`: `theory-manual`. Results and
   README numbers: `refresh-examples` and `jig-writing`.

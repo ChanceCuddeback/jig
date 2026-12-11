@@ -132,13 +132,19 @@ def execute(obj, out: Path, backend: str = "auto", check_voxel: float | None = N
 
 
 def run(obj, out: Path, backend: str = "auto", check_voxel: float | None = None,
-        maxiter: int | None = None, on_event=None):
+        maxiter: int | None = None, on_event=None, validate: float | None = None):
     """``execute``, printing the run's progress and report: what ``jig-run``
-    does for one target.  Returns the result."""
+    does for one target.  ``validate`` (mm): a Part's body-fitted check
+    (``generate(validate=...)``).  Returns the result."""
     from .events import ConsoleListener, listeners_from
 
     listeners = [ConsoleListener(), *listeners_from(on_event, verbose=False)]
     options = {} if maxiter is None else {"maxiter": maxiter}
+    if validate is not None:
+        if not isinstance(obj, Part):
+            raise ModelError("--validate runs generate's body-fitted check, so it needs a Part; "
+                             "for a Study, call jig.validate(study, result.values) after optimize")
+        options["validate"] = validate
     result, check, mesh = execute(obj, out, backend, check_voxel, options, listeners)
     print(result.report())
     if check is not None:
@@ -156,6 +162,9 @@ def main(argv=None) -> int:
     ap.add_argument("--voxel", type=float, metavar="MM", help="analysis grid (default: the target's own)")
     ap.add_argument("--check-voxel", type=float, metavar="MM",
                     help="re-analyse the result on this (finer) grid")
+    ap.add_argument("--validate", type=float, metavar="MM",
+                    help="a Part: analyse the returned shape on 10-node tetrahedra of this size "
+                         "(the body-fitted check), and judge it on that")
     ap.add_argument("--backend", default="auto",
                     help="auto | numpy | jax | jax-cg (default: auto, see jig.default_analysis_backend)")
     ap.add_argument("--maxiter", type=int, help="optimizer iterations (default: the driver's own)")
@@ -193,7 +202,7 @@ def _main_run(args) -> int:
     viewer = start_viewer(out / "runs") if args.view else None
     recorder = Recorder(out / "runs")
     run(obj, out, backend=args.backend, check_voxel=args.check_voxel, maxiter=args.maxiter,
-        on_event=recorder)
+        on_event=recorder, validate=args.validate)
     print(f"run recorded to {recorder.path}; replay: uv run jig-view {recorder.path}")
     if viewer is not None:
         viewer.wait()                 # keep the window until the user closes it
@@ -244,6 +253,8 @@ def _main_sweep(args) -> int:
               f"{took}", flush=True)
 
     options = {} if args.maxiter is None else {"maxiter": args.maxiter}
+    if args.validate is not None:
+        options["validate"] = args.validate   # generate's; a Study's point reports the error
     result = sweep(build, over, out, check_voxel=args.check_voxel, backend=args.backend,
                    options=options, workers=args.workers, threads=args.threads,
                    rerun=args.rerun, on_point=show)

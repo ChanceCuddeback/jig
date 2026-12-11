@@ -219,6 +219,15 @@ Events: the `check` event gains `method: "voxel" | "tet"` and, for `"tet"`,
 the mesh as arrays (`vertices`, `tets`, nodal `von_mises`); `jig-view`
 draws it. That is an additive change, ICD 1.5, following §10 of the ICD.
 
+*Built (2026-12-11), for `validate=True`:* a separate `validation` event
+(ICD 1.5, §4.7) rather than a `check` with a `method`. A `check` has a
+round, targets and a check grid whose arrays are per voxel (ICD §8, item
+4), and a final validation has none of these. Its arrays are the mesh's
+surface (`vertices`, `triangles` through the midside nodes, nodal
+`von_mises`) rather than the tetrahedra: that is what a viewer draws, and
+it is a fraction of the size. `check="tet"`, if built, can still add
+`method` to `check`.
+
 ## 11. Cost (*estimates*)
 
 The bracket is about 30 cm³. At $\ell$ = 1 mm, fTetWild gives roughly

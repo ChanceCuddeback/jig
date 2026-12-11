@@ -1929,7 +1929,9 @@ step in the history (`slope`, 5th and 95th percentiles).
 `validate(study, values, size)` analyses the shape the STL is written from
 on a mesh that follows its surface, independently of models A and B. The
 element and every step are taken from published methods; nothing in it is
-differentiated, and it never runs inside `optimize` or `generate`.
+differentiated, so it never steers an optimization. `generate(validate=...)`
+runs it once on the returned shape, after the check rounds of §12, as the
+final verdict: it changes neither the design nor which round is returned.
 
 **Mesh.** With target edge $h_t$ (`size`):
 
@@ -2039,6 +2041,14 @@ two rotations about axes in the plane. The whole part is held against
 those three modes only, by the normal displacement of three spread nodes
 nearest the plane. The loads are symmetric, so these holds carry nothing
 but the mesh's own asymmetry (`mesh_info["symmetry_reaction"]`).
+
+**Loose pieces.** A generated shape can hold islands that touch no support.
+The voxel model ties them to the rest through the void stiffness
+$\epsilon$ of (5.3); here, nothing does, and $\mathbf K$ would be singular. A connected piece of
+the mesh with no held or spring DOF is held still: it keeps its volume and
+mass, carries no stress, and is reported (`mesh_info["loose_pieces"]`,
+`["loose_volume"]`), because it would be loose in the part. A loose piece
+that carries a load has no static solution, and the study is refused.
 
 **Responses.** Mass and volume are those of the part's elements
 (inclusions excluded, as in §5.5). Compliance is
@@ -2306,9 +2316,9 @@ The whole pipeline (`tests/test_body_fitted.py`):
 
 | Case | $h_t$ | Deflection | Peak stress (averaged) | Unaveraged | Mass |
 |---|---|---|---|---|---|
-| Four-point bending, aligned | 2 mm | −0.03% | +0.06% | +0.10% | exact |
+| Four-point bending, aligned | 2 mm | −0.11 to −0.03% | −0.01 to +0.05% | −0.00 to +0.20% | exact |
 | | 1 mm | −0.15% | −0.07% | −0.06% | exact |
-| Four-point bending, cut | 2 mm | −0.12% | +0.01% | +0.05% | exact |
+| Four-point bending, cut | 2 mm | −0.13 to −0.03% | −0.04 to +0.12% | −0.02 to +0.18% | exact |
 | | 1 mm | −0.10% | −0.00% | +0.02% | exact |
 | Plate with hole, Kt (Heywood), `symmetry="y"` | 2 mm | n/a | −2.4% | +2.6% | |
 | | 1 mm | n/a | +1.6% | +3.0% | |
@@ -2316,6 +2326,15 @@ The whole pipeline (`tests/test_body_fitted.py`):
 Heywood's formula is a plane-stress approximation; on a plate of finite
 thickness the peak at mid-thickness is somewhat higher, so the plate need
 not converge to it exactly.
+
+fTetWild's mesh differs from run to run, even on one thread, so these
+numbers do too. The 2 mm beam rows are the range over 15 meshes each; the
+other rows are single runs. On the beam the test holds x by a soft spring
+on the midspan section. The voxel model's x-hold, a 0.2 mm strip on the
+neutral axis at one end, holds whichever tetrahedral nodes lie nearest:
+in 1 of 30 runs a single node, which leaves the beam free to turn about z
+(refused, as on the voxel model), and in 2 of 30 nodes at two heights,
+which clamp the end (deflection −1.4 to −1.7%).
 
 ### 13.2 Known limitations
 
@@ -2373,6 +2392,13 @@ not converge to it exactly.
    12 mm (the 0.95% is the boundary faces of item 2). The parametric
    bracket's $k = 8$ mm reads 2.2% light at 1 mm. Renormalizing $\phi$ by
    $|\nabla\phi|$ in the fill should remove it; that is not yet tried.
+14. **The body-fitted mesh is not repeatable** (§11.3). fTetWild meshes
+   differently on every run, even on one thread, so `validate` does too:
+   on the 2 mm beam the peak stress varies by about 0.15% between runs.
+   In 1 of 30 runs (supports as on the voxel model) the beam's peak in the
+   zone of constant moment read +6.8% with normal deflection, 55 mm from
+   any support. That mesh was not kept, and 110 further runs (x held at
+   midspan by a spring) stayed within +0.12%, so its cause is unknown.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
