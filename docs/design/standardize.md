@@ -1,8 +1,11 @@
 # Design: standard methods throughout
 
-Status: **accepted** (2026-12-10). Steps 1 and 2 are done; steps 3 and 4
-below are not built. Decisions are listed in §5. D2 and D3 are decided;
-the rest stand as proposed.
+Status: **accepted** (2026-12-10). Steps 1, 2 and 3 are done: step 3,
+the body-fitted check, is built as `jig.validate` and
+`generate(validate=...)`, and CalculiX is packaged (§2.5). Of step 4,
+order 1 (items 4a, 4e, 4i and 4k, wording only) is done; the rest is not
+built. Decisions are listed in §5. D2 and D3 are decided; the rest stand
+as proposed.
 
 ## 1. The goal, and what "standard" means
 
@@ -32,10 +35,13 @@ Done so far:
   are interpolated, not exact, and a strict `xfail` records it (§3, item
   4b).
 
-What remains is of two kinds. Step 3 adds the one standard piece jig
-lacks: a body-fitted finite-element check with the industry's element.
-Step 4 deals with the adapted and jig's-own rows of §13.4: replace each
-with the standard method, or keep it labelled and say why.
+* **Step 3. The body-fitted check** (§2): `jig.validate` and
+  `generate(validate=...)`, 10-node tetrahedra on a fTetWild mesh,
+  checked against CalculiX C3D10.
+
+What remains is step 4. It deals with the adapted and jig's-own rows of
+§13.4: replace each with the standard method, or keep it labelled and say
+why.
 
 The voxel model stays inside the optimizers. It is what the
 topology-optimization literature uses (top88, top3d), it is what makes
@@ -158,7 +164,8 @@ method's sharp indicator is not differentiable in $\boldsymbol\theta$,
 and parametric optimization needs gradients. After step 3, the fill no
 longer decides whether a design passes. The known bias of the fill
 ($|\nabla\phi| < 1$, §13.2 item 13 and P1) is a separate fix: normalize
-by $|\nabla\phi|$. Results move: no.
+by $|\nabla\phi|$. Results move: no. **Done:** theory (5.2) and §13.4
+class the fill as adapted and kept; `Discretization.inside` says so.
 
 **4b. Dual contouring's crossings: make them exact.** Today each crossing
 is interpolated linearly between the two samples, (11.4). Ju et al. use
@@ -193,7 +200,8 @@ at the mean of its crossings, which is the common "naive surface nets".
 Gibson's method also relaxes the vertices under a constraint. The
 proposal is to keep the method, describe it in §11.1 and the docstring as
 naive surface nets (Gibson 1998 without the relaxation), and keep the
-name `surface-nets` for compatibility. Results move: no.
+name `surface-nets` for compatibility. Results move: no. **Done:** theory
+§11.1 and §13.4, and the `contour` module and `dual_contour` docstrings.
 
 **4f. Filter at a symmetry plane: not included (D3).** The filter
 truncates at the plane and renormalizes (§13.2 item 6), where a full
@@ -218,7 +226,9 @@ $\max(z, 10^{-3})$ lets a void variable come back. Its linearized
 bisection equals top88's for a linear constraint and is needed once the
 projection makes the constraint nonlinear. GCMMA's relative acceptance
 test suits responses normalized to about 1. The conformance tests pin
-both to their sources where they coincide. Results move: no.
+both to their sources where they coincide. Results move: no. **Done:**
+theory §10.3 and §10.4 state each departure and why it is kept, §13.4
+labels both rows, and the `OCOptimizer` and `GCMMA` docstrings say so.
 
 **4j. Region selection: add a direct test.** The tolerance rule of §3.4
 is jig's own and has no standard counterpart, but nothing tests it
@@ -229,18 +239,19 @@ move: no.
 **4k. Continuation schedule: keep, labelled.** The schedule ($\beta$
 doubled, move $\propto 4/\beta$) is jig's choice, in the manner of Wang
 et al. 2011 and later work. Each paper uses its own schedule, so there is
-no standard one to adopt.
+no standard one to adopt. Results move: no. **Done:** theory §9.5 and
+§13.4, and the `generate` and `MMAOptimizer` docstrings.
 
 ## 4. Order and effort
 
-| Order | Item | Size | Moves results |
-|---|---|---|---|
-| 1 | 4e, 4i, 4k, 4a: wording in §11.1, §13.4 and docstrings | hours | no |
-| 2 | 4j: region-selection test | hours | no |
-| 3 | 4b, 4c, then 4d: exact crossings, threshold, label | 1–2 days | dual-contouring meshes |
-| 4 | §2.5: package CalculiX, amend the architecture rule | open until the packaging option is chosen | no |
-| 5 | Step 3: body-fitted check, with §2.2's tests | the body-fitted note's work plan, about 2 weeks (*estimate*) | adds `validate`; existing numbers unchanged when off |
-| 6 | 4g with P8 | open research | yes |
+| Order | Item | Size | Moves results | Status |
+|---|---|---|---|---|
+| 1 | 4e, 4i, 4k, 4a: wording in §11.1, §13.4 and docstrings | hours | no | done |
+| 2 | 4j: region-selection test | hours | no | |
+| 3 | 4b, 4c, then 4d: exact crossings, threshold, label | 1–2 days | dual-contouring meshes | |
+| 4 | §2.5: package CalculiX, amend the architecture rule | open until the packaging option is chosen | no | done (`jig-install-calculix`) |
+| 5 | Step 3: body-fitted check, with §2.2's tests | the body-fitted note's work plan, about 2 weeks (*estimate*) | adds `validate`; existing numbers unchanged when off | done (`jig.validate`, `generate(validate=...)`) |
+| 6 | 4g with P8 | open research | yes | |
 
 Items 1–3 are independent and can run in parallel worktrees. Item 4 must
 land before the first CalculiX test in item 5.

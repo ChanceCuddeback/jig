@@ -209,7 +209,14 @@ class Discretization:
         sub-cell half a sub-cell inside the surface is 7/8 full.
 
         ``shift`` moves the ramp out by ``shift * w``; stress samples use 1, so
-        a point on the surface counts fully.  The JAX backend mirrors this."""
+        a point on the surface counts fully.  The JAX backend mirrors this.
+
+        This is adapted from the finite cell method, whose sharp 0/1
+        indicator is not differentiable in the design parameters (theory
+        (5.2), §13.4).  It assumes ``|grad phi| = 1`` near the surface; where
+        it is less (blends, generated shapes; theory §13.2 item 13) the ramp
+        is wider than ``w``: material reads partly empty and void near it
+        partly full, which can bridge a thin gap.  A separate open fix."""
         w = self.projection_width
         u = np.clip(shift - phi / w, -1.0, 1.0)
         H = np.where(u < 0, 0.5 * (1 + u) ** 2, 1 - 0.5 * (1 - u) ** 2)

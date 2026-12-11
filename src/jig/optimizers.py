@@ -176,8 +176,9 @@ class MMAOptimizer(Optimizer):
     ``move`` is the largest change of a variable per step: by default 0.05
     with a stress constraint, else 0.2.  Once beta passes 4 it shrinks as
     ``move * 4 / beta``, because a steep projection turns small steps in z
-    into large jumps in density.  The asymptotes are reset whenever the
-    problem changes."""
+    into large jumps in density.  This schedule is jig's choice, in the
+    manner of Wang, Lazarov & Sigmund 2011 (theory §9.5).  The asymptotes
+    are reset whenever the problem changes."""
 
     name: ClassVar[str] = "mma"
     move: float | None = None
@@ -266,7 +267,15 @@ class OCOptimizer(Optimizer):
     assumes the objective falls as material is added and the constraint
     rises, which holds for compliance against volume or mass and for nothing
     else here, so ``supports`` refuses other problems.  ``move`` shrinks with
-    beta as MMA's does."""
+    beta as MMA's does.
+
+    Two documented departures from top88 (Andreassen et al. 2011; theory
+    §10.3, §13.4): each variable is floored at 1e-3 before it is scaled
+    (``max(z, 1e-3)``), so one that reached 0 can grow again, where top88's
+    stays at 0; and the bisection meets the *linearized* constraint, which
+    is top88's own test when the constraint is linear in z (density filter,
+    no projection) and is all the optimizer can check once projection makes
+    it nonlinear, since it sees only the constraint and its gradient."""
 
     name: ClassVar[str] = "oc"
     move: float = 0.2

@@ -688,6 +688,17 @@ Earlier ramps failed this test, which is why $H$ was chosen:
 - a linear ramp is $C^0$, so derivatives disagree at ties;
 - smoothstep has zero slope where faces align with samples, so the gradient vanishes there.
 
+**Provenance.** The fill is adapted from the finite cell method, and kept
+(§13.4). The FCM (Parvizian, Düster & Rank 2007) weights each integration
+point by a sharp indicator, 1 inside and 0 outside. That indicator is not
+differentiable in $\boldsymbol\theta$, and parametric optimization (§2.1)
+needs gradients; $H(-\phi/w)$ is the smoothed replacement
+(`Discretization.inside`). It assumes $|\nabla\phi| = 1$ near the surface.
+Where $|\nabla\phi| < 1$ (inside a blend, §13.2 item 13; an unreinitialized
+level set, P1) the ramp widens and the fill credits material that is not
+in $\{\phi \le 0\}$. Normalizing by $|\nabla\phi|$ is the candidate fix; it
+is a separate, open item, not part of this choice.
+
 ### 5.3 Model fields
 
 From the fills, model A defines three element fields:
@@ -1457,6 +1468,13 @@ A steep projection turns small steps in $\boldsymbol\rho$ into large jumps
 in $\bar{\boldsymbol\rho}$. The run stops when $\beta = \beta_{\max}$ and
 $\max|\Delta\rho| <$ `tol`, or at `maxiter`.
 
+**Provenance.** The schedule ($\beta$ doubled, move limit proportional to
+$4/\beta$) is jig's choice, made in the manner of Wang, Lazarov & Sigmund
+(2011) and later work, which raise $\beta$ in steps during the run. Each
+paper uses its own schedule, so there is no standard one to adopt; it is
+kept and labelled (§13.4). It lives in `_generate` (the doubling) and in
+`MMAOptimizer.phase` and `OCOptimizer.phase` (the move limit).
+
 **Grey level**, reported as a diagnostic:
 $\mathcal G = \frac{1}{n}\sum_{e\in\mathcal F} 4\bar\rho_e(1-\bar\rho_e) \in [0,1]$.
 
@@ -1596,8 +1614,29 @@ $\partial_j f_0$ slightly positive. Those variables are moved down to their
 lower bound, which is approximate. With projection, $f_1$ is nonlinear in
 $\mathbf z$, so (10.4) is met only to first order. In practice the true
 volume ends a few per cent under the limit; on the small cantilever of
-`tests/test_generative.py` it was −1.9% after 80 iterations. The floor of
-$10^{-3}$ lets a variable that reached 0 grow again.
+`tests/test_generative.py` it was −1.9% after 80 iterations.
+
+**Departures from top88** (Andreassen et al. 2011), both kept and
+documented (§13.4; `OCOptimizer.step`):
+
+1. **The floor $\max(z_j, 10^{-3})$.** top88 multiplies $z_j$ itself, so a
+   variable that reaches 0 stays at 0 for the rest of the run. jig's floor
+   lets it grow again when its sensitivity calls for material there. On a
+   variable above $10^{-3}$ the floor has no effect.
+2. **Bisection on the linearized constraint (10.4).** top88 bisects on the
+   volume of the filtered candidate itself. With the density filter alone
+   that volume is linear in $\mathbf z$, so (10.4) is exact and the two
+   bisections find the same multiplier. With projection (§9.3) $f_1$ is
+   nonlinear in $\mathbf z$, and the optimizer sees only $f_1$ and
+   $\nabla f_1$ at the current design (the protocol of §10), not the map
+   $\mathbf z \mapsto \bar{\boldsymbol\rho}$, so it bisects on their
+   linearization. The bisection also runs in $\log\lambda_{\text{oc}}$ over
+   $[10^{-12}, 10^{12}]$ to a ratio of $1 + 10^{-9}$, and returns the upper
+   end, the side that meets (10.4); top88 bisects $\lambda$ linearly on
+   $[0, 10^9]$ to a relative gap of $10^{-3}$.
+
+`test_oc_step_is_top88s_update` holds one step to top88's update with the
+density filter, where the two coincide.
 
 ### 10.4 GCMMA (generation, `optimizer="gcmma"`)
 
@@ -1614,8 +1653,14 @@ follows:
 3. Evaluate every $f_i(\hat{\mathbf x})$, with no gradients, through the
    probe of §10. That is one analysis.
 4. If every approximation is conservative,
-   $\tilde f_i(\hat{\mathbf x}) \ge f_i(\hat{\mathbf x}) - 10^{-7}(1 + |f_i|)$,
-   accept $\hat{\mathbf x}$.
+   $\tilde f_i(\hat{\mathbf x}) \ge f_i(\hat{\mathbf x}) - 10^{-7}\big(1 + |f_i(\hat{\mathbf x})|\big)$,
+   accept $\hat{\mathbf x}$. This relative test is jig's departure from
+   Svanberg's GCMMA code, which accepts on an absolute shortfall of at
+   most $\tfrac12\epsilon_{\min}$. It is kept and documented (§13.4;
+   `GCMMA.step`, `conservative_tol`). The functions here are normalized to
+   about 1 (§10.1), and for them the floor of 1 in $1 + |f_i|$ makes the
+   test an absolute one; a function far from 1 is judged relative to its
+   own size. The cantilever of §13.4 holds GCMMA to Svanberg's optimum.
 5. Otherwise, for each $i$ that fell short by
    $\delta_i = f_i(\hat{\mathbf x}) - \tilde f_i(\hat{\mathbf x}) > 0$, set
 
@@ -1741,8 +1786,12 @@ crossed edge becomes a quad joining the vertices of its four cells, wound
 so that its normal points from the inside node to the outside one. The quad
 is split into two triangles along its shorter diagonal.
 
-- `surface-nets` (Gibson 1998) places the vertex at the mean
-  $\mathbf c$ of the cell's crossings.
+- `surface-nets` places the vertex at the mean $\mathbf c$ of the cell's
+  crossings. This is *naive* surface nets: Gibson's (1998) method without
+  its constrained relaxation. Gibson starts each vertex at the cell's
+  centre and then moves it, over several passes, toward the mean of its
+  neighbours, while keeping it inside its cell. jig places each vertex once
+  and does not relax it. The name `surface-nets` is kept for compatibility.
 - `dual-contouring` (Ju et al. 2002) places it at the minimizer of the
   distance to the tangent planes at the crossings:
 
@@ -2478,7 +2527,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 |---|---|---|---|---|
 | 8-node hexahedron, $2\times2\times2$ Gauss (3.3)–(3.4) | `hex8_stiffness` | Liu & Tovar 2014 (`lk_H8`) | Standard. Full integration, no $\bar{\mathbf B}$, which is not Ansys SOLID185's default | Entry for entry against top3d's 14 coefficients at three $\nu$; on 2026-12-10 the whole matrix also matched `top3d.m` to $10^{-16}$ in the same node order |
 | Finite-cell sub-cell basis (5.1) | `subcell_stiffness` | Parvizian, Düster & Rank 2007 | Adapted: $n_c^3$ uniform sub-cells in place of an adaptive octree | $\sum_k\hat{\mathbf K}_k = \hat{\mathbf K}^0$ for $n_c$ = 1 to 4 |
-| Smoothed fill $H(-\phi/w)$ (5.2) | `Discretization.inside` | none | jig's own. The FCM uses a sharp indicator, which is not differentiable in $\boldsymbol\theta$ | `test_validation.py` |
+| Smoothed fill $H(-\phi/w)$ (5.2) | `Discretization.inside` | Parvizian, Düster & Rank 2007 (the indicator it replaces) | Adapted, kept: the FCM's sharp indicator is not differentiable in $\boldsymbol\theta$, so jig smooths it. The bias where $\lvert\nabla\phi\rvert < 1$ is a separate open fix (§13.2 item 13, P1) | `test_validation.py` |
 | Modified SIMP (§6) | `LinearElastic.stiffness_scale` | Sigmund 2007 | Standard | `test_density_interpolation_is_modified_simp` |
 | Supports, springs (3.4b) | `Discretization` | textbook | Standard | `test_springs.py` |
 | Forces spread evenly over a region's nodes | `Discretization` | none | Adapted: nodal, not consistent, loads (§3.4) | none |
@@ -2491,14 +2540,14 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Surface-recovered peak and anchoring rule (8.5) | `surface_stress` | none | jig's own. The standard alternatives are averaged nodal stress and SPR | `test_validation.py` |
 | Density filter (9.2) | `density_filter` | Bruns & Tortorelli 2001; Bourdin 2001 | Standard. Adapted at a symmetry plane: truncated, not mirrored (§13.2 item 6) | Against top88's filter (Andreassen et al. 2011), four radii, two voxel sizes |
 | Projection (9.3) | `project` | Wang, Lazarov & Sigmund 2011 | Standard | Limits and derivative |
-| Continuation: $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase` | none | jig's own schedule, in the manner of the literature | none |
+| Continuation (§9.5): $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase`, `OCOptimizer.phase` | none (in the manner of Wang, Lazarov & Sigmund 2011) | jig's own schedule, kept and labelled. Each paper uses its own schedule, so there is no standard one to adopt | none |
 | MMA (§10.1) | `mma.py` `MMA` | Svanberg 1987, 2007 (`mmasub`) | Standard: `mmasub`'s asymptote rule, clamps and coefficients; `generate` sets the move limit (0.2, 0.05 with a stress limit) | Asymptotes and bounds against `mmasub`'s rules; five steps against SLSQP on the same subproblem; Svanberg's five-segment cantilever, $(6.016, 5.309, 4.494, 3.502, 2.153)$, weight 1.340 |
-| GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 (`gcmmasub`) | Adapted: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f\rvert)$, where `gcmmasub` uses $\tfrac12\epsilon_{\min}$ | The same cantilever |
-| Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted: a variable at 0 can grow again ($\max(z, 10^{-3})$); bisection on the linearized constraint, which is top88's when the constraint is linear | One step against top88's update with the density filter |
+| GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 (`gcmmasub`) | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, a relative test suited to functions normalized to about 1, where `gcmmasub` uses an absolute $\tfrac12\epsilon_{\min}$ | The same cantilever |
+| Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted, kept and documented: a variable at 0 can grow again ($\max(z, 10^{-3})$, where top88's stays at 0); bisection on the linearized constraint (10.4), which is top88's when the constraint is linear (density filter, no projection) and is needed once projection makes it nonlinear | One step against top88's update with the density filter |
 | Check and correct (12.2) | `retarget` | none | jig's own | `test_generative.py`, `test_events.py` |
 | Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
 | `mc-project` (11.5) | `project_to_surface` | none | jig's own | `test_surfaces.py` |
-| Surface nets (§11.1) | `dual_contour(placement="mean")` | Gibson 1998 | Adapted: the vertex stays at the mean of its crossings, without Gibson's constrained relaxation | Brute force, cell by cell |
+| Surface nets (§11.1) | `dual_contour(placement="mean")` | Gibson 1998 | Adapted: naive surface nets, Gibson's method without its constrained relaxation; the vertex stays at the mean of its crossings. The method name `surface-nets` is kept for compatibility | Brute force, cell by cell |
 | Dual contouring (11.6)–(11.7) | `dual_contour(placement="qef")` | Ju et al. 2002 | Adapted: crossings by linear interpolation of the samples, where Ju et al. take exact intersections; eigenvalues of $\mathbf A$ below 0.1 of the largest are dropped | The QEF solve, brute force; a strict `xfail` for the crossings (below) |
 | Cubic B-spline field (11.8) | `spline.evaluate`, `fit` | Unser 1999 | Standard | Against `scipy.ndimage.map_coordinates`; `fit` interpolates |
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice. R-functions are the published alternative | none |

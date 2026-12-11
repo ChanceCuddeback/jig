@@ -8,7 +8,10 @@
 ``mc-lorensen``      marching cubes with the original 1987 tables.
 ``mc-project``       ``mc``, then each vertex moved onto the zero level set
                      with Newton steps along the SDF gradient.
-``surface-nets``     one vertex per cell, at the mean of its edge crossings.
+``surface-nets``     one vertex per cell, at the mean of its edge crossings:
+                     naive surface nets, which is Gibson's (1998) method
+                     without its constrained relaxation.  The name is kept
+                     for compatibility.
 ``dual-contouring``  one vertex per cell, at the point nearest the tangent
                      planes of its edge crossings (Ju et al. 2002), which
                      keeps sharp edges and corners.
@@ -78,7 +81,9 @@ def dual_contour(field: np.ndarray, h: float, placement: str = "mean",
     Every cell that the surface crosses gets one vertex; every crossed grid
     edge becomes a quad joining the vertices of its four cells, split into
     two triangles along the shorter diagonal.  ``placement="mean"`` puts the
-    vertex at the mean of the cell's edge crossings (surface nets);
+    vertex at the mean of the cell's edge crossings (naive surface nets:
+    Gibson 1998 without the constrained relaxation, so each vertex is
+    placed once and never moved toward its neighbours);
     ``"qef"`` puts it at the least-squares point of the tangent planes at
     those crossings (dual contouring), which needs ``shape`` for normals.
     The boundary samples of ``field`` must be outside (positive).

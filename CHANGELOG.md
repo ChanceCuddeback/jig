@@ -37,6 +37,17 @@
   a pinned micromamba, and needs no conda. The first test that needs `ccx`
   runs it.
 * **New dependency:** pytetwild (fTetWild, MPL-2.0).
+* **Departures from the sources, labelled.** The theory manual and the
+  docstrings now say where five methods depart from their sources and why
+  each is kept: `surface-nets` is naive surface nets, Gibson's method
+  without its constrained relaxation (the name stays); optimality
+  criteria's floor `max(z, 1e-3)` and bisection on the linearized
+  constraint (top88's own when the constraint is linear); GCMMA's relative
+  acceptance test; the continuation schedule (beta doubled, move limit
+  proportional to 4/beta), which is jig's choice; and the smoothed fill
+  (5.2), adapted from the finite cell method's sharp indicator. Wording
+  only: no result moves. Theory manual §5.2, §9.5, §10.3, §10.4, §11.1,
+  §13.4.
 
 ## 0.3.0 (2026-12-07)
 

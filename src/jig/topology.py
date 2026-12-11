@@ -446,6 +446,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     ``beta_every`` iterations, or sooner once the design stops changing,
     up to ``beta_max``.  The MMA move limit shrinks as ``move * 4 / beta``
     once beta passes 4, which keeps the sharp-projection phase stable.
+    The schedule is jig's choice, in the manner of Wang, Lazarov & Sigmund
+    2011; papers each use their own (theory §9.5).
     Stops when the largest change in a design variable falls below ``tol``
     at full sharpness, or after ``maxiter``.
 
