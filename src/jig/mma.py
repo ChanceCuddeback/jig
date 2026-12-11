@@ -109,7 +109,13 @@ class GCMMA(MMA):
     underestimates its function there, its ``rho_i`` grows and the subproblem
     is solved again from the same point, until every approximation is
     conservative or ``max_inner`` is reached.  Each inner iteration costs one
-    analysis; ``inner`` is how many the last step made."""
+    analysis; ``inner`` is how many the last step made.
+
+    An approximation counts as conservative when it falls short of its
+    function by at most ``conservative_tol * (1 + |f|)``.  This relative
+    test is a documented departure from Svanberg's code, which uses an
+    absolute tolerance (half its ``epsimin``); it suits functions normalized
+    to about 1, as ``generate``'s are (theory §10.4, §13.4)."""
 
     max_inner: int = 10
     rho_min: float = 1e-5
