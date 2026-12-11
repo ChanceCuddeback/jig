@@ -15,6 +15,8 @@
   returned shape after the check rounds, and the report, `sweep` and
   `jig-run --validate` judge the design on it, with the voxel check beside
   it. It changes neither the design nor which round is returned.
+  `jig-view` draws it in the check panel: the tetrahedral mesh's surface
+  coloured by stress, and its values as diamonds on the chart.
 * **`jig.validate` refuses supports that leave the part free**, naming
   the motion as the voxel model does, instead of failing in PARDISO. It
   holds **loose pieces** of a generated shape (islands that touch no

@@ -8,7 +8,9 @@ run is still going, or replays one that has finished::
 
 The window shows the current design as a surface coloured by von Mises
 stress, the latest shape check (``generate``), and each response against its
-limit over the iterations.  It reads only the run directory
+limit over the iterations.  When the run ends with a body-fitted check
+(``generate(validate=...)``), the check panel shows that instead: the
+surface of the tetrahedral mesh, coloured by its stress.  It reads only the run directory
 (``docs/icd.md``), so it works on a run in another process or copied from
 another machine.
 
@@ -121,11 +123,13 @@ class RunView:
         self.fields = None             # latest of those that carries fields to draw
         self.check = None
         self.checks: dict = {}         # round -> check event
+        self.validation = None         # the body-fitted check, which outranks the checks
         self.finished = None
         self.error: str | None = None
         self.x: list = []
         self.series: dict = {}         # label -> list of values / limit (or / first value)
         self.check_points: dict = {}   # label -> ([iterations], [shape value / limit])
+        self.validation_points: dict = {}  # label -> ([iterations], [value / limit])
         self._dirty = set()
         self._lines: dict = {}
         self._scatters: dict = {}
@@ -157,6 +161,13 @@ class RunView:
                 xs, ys = self.check_points.setdefault(c["label"], ([], []))
                 xs.append(d["iterations"] - 1)
                 ys.append(np.nan if v is None else v / c["limit"])
+            self._dirty |= {"check", "chart"}
+        elif ev.type == "validation":
+            self.validation = ev
+            for c in self.start["constraints"]:
+                v = d["responses"].get(c["label"])
+                self.validation_points[c["label"]] = ([d["iterations"] - 1],
+                                                      [np.nan if v is None else v / c["limit"]])
             self._dirty |= {"check", "chart"}
         elif ev.type == "run.finished":
             self.finished = ev
@@ -229,18 +240,34 @@ class RunView:
         self._dirty |= {"model", "check", "chart", "status"}
 
     def _mesh(self, view: str, ev, grid_id: str, solid: float, title: str):
+        grid = self.grids[grid_id]
+        self._show(view, surface(grid, ev.arrays["rho"], ev.arrays.get("von_mises"), solid=solid),
+                   title)
+
+    def validation_surface(self):
+        """The body-fitted check's surface (``docs/icd.md`` §4.7) as a
+        ``pyvista.PolyData``: the whole part in mm, on no grid."""
+        a = self.validation.arrays
+        tri = np.asarray(a["triangles"], np.int64)
+        faces = np.hstack([np.full((len(tri), 1), 3), tri]).ravel()
+        mesh = _pyvista().PolyData(np.asarray(a["vertices"], float), faces)
+        mesh.point_data["von_mises"] = np.asarray(a["von_mises"], float)
+        return mesh
+
+    def _show(self, view: str, mesh, title: str):
         p = self.plotter
         p.subplot(*self.views[view])
-        grid = self.grids[grid_id]
-        mesh = surface(grid, ev.arrays["rho"], ev.arrays.get("von_mises"), solid=solid)
         if mesh.n_points == 0:
             p.remove_actor(view)
         else:
             lim = self._stress_limit()
             vm = mesh.point_data.get("von_mises")
-            clim = (0.0, lim) if lim else (0.0, float(np.nanmax(vm)) if vm is not None and len(vm) else 1.0)
+            # NaN stress (a validation's vertices that only an inclusion holds) is grey.
+            top = float(np.nanmax(vm)) if vm is not None and np.isfinite(vm).any() else 1.0
+            clim = (0.0, lim) if lim else (0.0, top)
             p.add_mesh(mesh, scalars="von_mises" if vm is not None else None, cmap="viridis",
                        clim=clim, above_color=OVER_LIMIT if lim else None, name=view,
+                       nan_color="#cbd2d9",
                        smooth_shading=True, reset_camera=False,
                        scalar_bar_args={"title": "von Mises (MPa)", "vertical": False,
                                         "n_labels": 3, "fmt": "%.0f", "color": "black"})
@@ -304,6 +331,21 @@ class RunView:
         return "\n".join([f"{what} {d['round']}{returned} ({d['voxel']:g} mm): {verdict}"]
                          + self._response_lines(d["shape"]))
 
+    def _validation_title(self) -> str:
+        d = self.validation.data
+        m = d["mesh"]
+        verdict = "meets the limits" if d["feasible"] else "VIOLATES a limit"
+        rows = [f"Body-fitted check of the returned shape ({d['size']:g} mm, "
+                f"{m['elements']:,} tetrahedra): {verdict}"] + self._response_lines(d["responses"])
+        if m.get("loose_pieces"):
+            rows.append(f"LOOSE: {m['loose_pieces']} piece(s), {m['loose_volume']:.4g} mm^3 "
+                        "touch no support (held still)")
+        if self.check is not None:
+            c = self.check.data
+            rows.append(f"shape check {c['round']} ({c['voxel']:g} mm): "
+                        + ("meets the limits" if c["feasible"] else "VIOLATES a limit"))
+        return "\n".join(rows)
+
     def _update_chart(self):
         x = np.asarray(self.x, float)
         obj = self.start["objective"]["label"]
@@ -323,11 +365,20 @@ class RunView:
                                                            label=f"{label}: shape check")
             else:
                 self._scatters[label].update(xs, ys)
+        for label, (xs, ys) in self.validation_points.items():
+            color = self._lines[label].color if label in self._lines else PALETTE[-1]
+            key = ("validation", label)
+            if key not in self._scatters:
+                self._scatters[key] = self.chart.scatter(xs, ys, color=color, size=11, style="d",
+                                                         label=f"{label}: body-fitted check")
+            else:
+                self._scatters[key].update(xs, ys)
         if len(x):
             self.chart.x_range = [0, max(float(x[-1]), 1.0) * 1.03]
             self._limit_line.update(self.chart.x_range, [1, 1])
             ys = np.concatenate([np.asarray(v, float) for v in self.series.values()] +
                                 [np.asarray(v[1], float) for v in self.check_points.values()] +
+                                [np.asarray(v[1], float) for v in self.validation_points.values()] +
                                 [np.ones(1)])
             ys = ys[np.isfinite(ys)]
             self.chart.y_range = [0, float(min(np.max(ys), 4.0)) * 1.05]
@@ -351,7 +402,9 @@ class RunView:
             grid = self._model_grid(self.fields)
             density = self.kind == "generate" and grid == "analysis"
             self._mesh("model", self.fields, grid, 0.5 if density else 0.05, self._model_title())
-        if "check" in self._dirty and self.check is not None:
+        if "check" in self._dirty and self.validation is not None:   # the final verdict
+            self._show("check", self.validation_surface(), self._validation_title())
+        elif "check" in self._dirty and self.check is not None:
             self._mesh("check", self.check, self.check.data["grid"], 0.05, self._check_title())
         if "chart" in self._dirty:
             self._update_chart()

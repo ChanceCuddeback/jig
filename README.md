@@ -504,9 +504,12 @@ For `generate`, the window has three panels:
 * **Middle:** the latest shape check, the generated shape re-analysed on
   the finer check grid (here 2 mm). When the run ends it shows the check of
   the round `generate` returned. This panel, not the left one, is what the
-  part is judged on.
+  part is judged on. With `generate(validate=...)` it ends on the
+  body-fitted check instead: the surface of the tetrahedral mesh, coloured
+  by its averaged nodal stress, with the voxel check's verdict beneath.
 * **Right:** each constraint over the iterations as value / limit, and the
-  objective as value / initial value. Dots mark the shape checks. The gap
+  objective as value / initial value. Dots mark the shape checks, diamonds
+  the body-fitted check. The gap
   between a dot and its line is the gap between the density model and the
   shape that check-and-correct closes ([theory §12](docs/theory.md)).
 

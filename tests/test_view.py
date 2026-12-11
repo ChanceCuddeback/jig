@@ -123,6 +123,32 @@ def test_optimize_with_a_check_draws_the_check(tmp_path):
     assert v.check.data["round"] == 0 and v._check_title().startswith("Check 0, the returned")
 
 
+def test_a_body_fitted_check_takes_the_check_panel(tmp_path):
+    """1.5: the validation event's surface replaces the voxel check in the
+    check panel, and its constraint values are marked on the chart."""
+    pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
+    part = stress_part()
+    jig.generate(part, maxiter=4, check_voxel=2.5, check_rounds=0, validate=2.0,
+                 verbose=False, on_event=jig.Recorder(tmp_path))
+    v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
+    d = v.validation.data
+    s = v.validation_surface()
+    assert s.n_points == len(v.validation.arrays["vertices"]) and s.n_open_edges == 0
+    assert s.n_cells == len(v.validation.arrays["triangles"])
+    assert "check" in {n for r in v.plotter.renderers for n in r.actors}
+    title = v._validation_title()
+    assert title.startswith(f"Body-fitted check of the returned shape ({d['size']:g} mm, "
+                            f"{d['mesh']['elements']:,} tetrahedra)")
+    assert ("meets the limits" if d["feasible"] else "VIOLATES a limit") in title.splitlines()[0]
+    assert f"shape check {v.check.data['round']}" in title     # the voxel check beside it
+    c = v.start["constraints"][0]
+    xs, ys = v.validation_points[c["label"]]
+    assert xs == [d["iterations"] - 1]
+    assert ys[0] == pytest.approx(d["responses"][c["label"]] / c["limit"])
+    assert ("validation", c["label"]) in v._scatters
+    assert v.plotter.screenshot(return_img=True).std() > 10
+
+
 @pytest.mark.parametrize("how", ["generate", "refine"])
 def test_shape_stage_view_draws_the_stage_on_its_grid(tmp_path, how):
     """1.4: a shape stage's frames are drawn on the "shape" grid, inside
