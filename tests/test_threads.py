@@ -38,7 +38,7 @@ def test_drivers_run_with_one_openblas_thread(driver):
     with threadpool_limits(limits=4, user_api="blas"):
         before = pools("openblas")
         if driver == "generate":
-            jig.generate(build_part(voxel=10.0), maxiter=2, verbose=False, on_event=listen)
+            jig.generate(build_part(voxel=10.0), maxiter=2, verbose=False, on_event=listen, validate=False)
         else:
             from bracket import build_study
             jig.optimize(build_study(voxel=8.0), maxiter=1, rounds=1, verbose=False,

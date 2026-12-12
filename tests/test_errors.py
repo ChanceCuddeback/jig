@@ -97,9 +97,9 @@ def test_driver_options_are_checked_before_the_run():
     from test_generative import small_part
     part = small_part()
     with pytest.raises(jig.ModelError, match="maxiter >= 1"):
-        jig.generate(part, maxiter=0, verbose=False)
+        jig.generate(part, maxiter=0, verbose=False, validate=False)
     with pytest.raises(jig.ModelError, match="unknown analysis backend 'nmpy'"):
-        jig.generate(part, backend="nmpy", verbose=False)
+        jig.generate(part, backend="nmpy", verbose=False, validate=False)
     with pytest.raises(jig.ModelError, match="rounds >= 1"):
         jig.optimize(plate(jig.Fixed(LEFT)), rounds=0, verbose=False)
 

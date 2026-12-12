@@ -17,6 +17,43 @@
   it. It changes neither the design nor which round is returned.
   `jig-view` draws it in the check panel: the tetrahedral mesh's surface
   coloured by stress, and its values as diamonds on the chart.
+* **The body-fitted check is on by default** in `generate`, at half the
+  analysis voxel, coarsened to keep the mesh near 100,000 tetrahedra
+  (`validate=False` or `jig-run --no-validate` skips it). On the examples
+  it took 3.2 to 6.7 minutes at 1.38 to 1.85 mm.
+  A shape it refuses because a load reaches no support is reported as
+  `result.validation_failure` and `[VIOLATED] load path`, not raised
+  (`LoadPathError` is the new error class). **Upgrading:** runs take
+  longer by one tetrahedral analysis, and `sweep` reruns cached points of
+  a Part once, since `validate` is now part of their key.
+* **fTetWild runs in a child process.** It crashed with an access violation
+  in 2 of 130 meshings of the four-point beam (Windows), which ended the
+  Python process and would end a `generate` run now that the body-fitted
+  check is on by default. A crash is now retried in a new process, up to
+  twice. Starting the process costs 1.5–2 s per meshing.
+* **Fixed: the voxel shape check could pass a part in two pieces.** The
+  generated shape's field was scaled density, `(level − x̃)·2r`, not a
+  distance: on the 40 mm test cantilever after 12 iterations, a 6 mm grey
+  gap read 0.375 mm outside, the fill counted it as up to 0.47 solid, and
+  the check passed the design (compliance 8.77 N·mm against 25.7 on the
+  density model). Generated shapes are now reinitialized to a signed
+  distance (theory (11.1b)); the same check reads 3.85e4 N·mm and 332 MPa.
+  Every voxel shape check also tests the **load path** (elements at least
+  5% full must join each loaded node to a support) and fails a round
+  that drops a load. Next to the surface the distance is capped at the
+  nearest crossing interpolated between samples; without the cap, the
+  ridge of a thin member (no gradient) came out several times as thick
+  (0.62 mm became 3.54 mm), and the generative bracket came out at 105 g.
+  **Results move**, through the correction rounds more than the shapes
+  (on the same density, mass and stiffness change by under 2%):
+  * generative bracket: 74.9 → 69.8 g at 1 mm, 122 MPa (was 124), tip
+    0.308 mm (was 0.284), four check rounds instead of two;
+  * `--goal stiffness`: 0.241 → 0.242 mm, 100 → 99.4 g;
+  * motor mount, four cases: 158 → 185 g, returned from round 0. Its
+    torque peak beside the rear bolt bosses, which the density model does
+    not see, failed all three corrections (151 to 178 MPa at 2 mm);
+  * motor mount, vertical case only: 149 → 150 g; still fails the
+    lateral (0.255 mm) and torque (267 MPa) cases.
 * **`jig.validate` refuses supports that leave the part free**, naming
   the motion as the voxel model does, instead of failing in PARDISO. It
   holds **loose pieces** of a generated shape (islands that touch no
@@ -30,7 +67,9 @@
 * **Run events 1.5:** a `validation` event carries the body-fitted check's
   responses and its mesh's surface (vertices, triangles, nodal von Mises),
   the first surface mesh in the schema. Sections after `check` in
-  docs/icd.md are renumbered.
+  docs/icd.md are renumbered. **1.6:** `check` gains `unsupported_loads`
+  (and `feasible` requires a load path); the result gains
+  `validation_failure`, announced by a warning `note`.
 * **CalculiX is now a dependency of the tests.** The 10-node element
   matches CalculiX 2.24's C3D10 to its 7 printed digits.
   `uv run jig-install-calculix` installs CalculiX from conda-forge through

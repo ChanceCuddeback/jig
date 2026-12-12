@@ -17,7 +17,7 @@ import optimizers as B  # noqa: E402
 def record(runs, run_id, optimizer):
     return jig.generate(small_part(), optimizer=optimizer, maxiter=14, beta_every=5,
                         check_voxel=2.5, check_rounds=1, refine_iters=3, verbose=False,
-                        run_id=run_id, on_event=jig.Recorder(runs, fields_every=5))
+                        run_id=run_id, on_event=jig.Recorder(runs, fields_every=5), validate=False)
 
 
 @pytest.fixture(scope="module")

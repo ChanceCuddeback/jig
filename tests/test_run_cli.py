@@ -60,7 +60,7 @@ def test_missing_file_is_an_error_not_a_traceback(tmp_path, capsys):
 def test_run_writes_results_and_records_the_run(tmp_path, target, design):
     out = tmp_path / "out"
     assert main([str(EXAMPLES / target), "--voxel", "8", "--maxiter", "2",
-                 "--backend", "numpy", "--out", str(out)]) == 0
+                 "--backend", "numpy", "--no-validate", "--out", str(out)]) == 0
     assert (out / design).exists() and (out / "result.json").exists()
     assert list(out.glob("*.stl"))
     runs = jig.list_runs(out / "runs")

@@ -23,6 +23,12 @@ class ModelError(JigError, ValueError):
     selects no grid nodes.  The message says what to change."""
 
 
+class LoadPathError(ModelError):
+    """A load reaches no support through the part: a piece of it carries a
+    load and touches no support, so the body-fitted model cannot hold it.
+    ``generate`` reports this as a failed check rather than raising."""
+
+
 class SolverError(JigError, np.linalg.LinAlgError):
     """The linear solver failed on a model that passed jig's checks: the
     stiffness matrix is not positive definite."""

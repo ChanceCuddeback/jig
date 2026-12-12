@@ -165,11 +165,17 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
     for c in obj.constraints:
         v = values[c.response.label]
         violations[c.response.label] = ((v - c.limit) if c.sense == "<=" else (c.limit - v)) / abs(c.limit)
+    # A shape check that drops a load fails whatever its numbers say (the
+    # body-fitted check refuses such a shape outright).
+    load_path = not (isinstance(obj, Part) and result.validation is None and (
+        result.validation_failure
+        or (result.checks and result.checks[result.chosen_round].get("unsupported_loads"))))
     objective = obj.objective.response.label
     return {"objective": {"label": objective, "value": values[objective],
                           "sense": "max" if isinstance(obj.objective, Maximize) else "min"},
             "responses": values, "violations": violations,
-            "feasible": all(v <= tol for v in violations.values()), "judged_on": judged_on}
+            "feasible": load_path and all(v <= tol for v in violations.values()),
+            "judged_on": judged_on}
 
 
 def run_point(task: dict) -> dict:
@@ -355,6 +361,10 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
             raise TypeError(f"the builder returned a {type(obj).__name__}, not a Part or Study")
         kind = "part" if isinstance(obj, Part) else "study"
         opts = {**base, **opts}
+        if kind == "study" and opts.get("validate") is False:
+            del opts["validate"]           # --no-validate: nothing to skip for a Study
+        if kind == "part":                 # explicit, so points run before it was on by
+            opts.setdefault("validate", True)   # default do not count as cached
         bad = set(opts) - driver_options(kind)
         if bad:
             raise ModelError(f"{sorted(bad)} are not options of "

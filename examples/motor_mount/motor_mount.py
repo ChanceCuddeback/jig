@@ -30,9 +30,9 @@ Outputs go to examples/motor_mount/out/<cases>/ (or --out): part.json,
 shape.json, result.json, cases.json (every case on the shape), an STL and
 plots.
 
-Run:  uv run examples/motor_mount/motor_mount.py                  (3.3 mm grid, 2 mm check, about 21 min)
-      uv run examples/motor_mount/motor_mount.py --quick          (5 mm grid, 2.5 mm check, about 8 min)
-      uv run examples/motor_mount/motor_mount.py --cases vertical (designed for gravity alone, about 11 min)
+Run:  uv run examples/motor_mount/motor_mount.py                  (3.3 mm grid, 2 mm check, about 29 min)
+      uv run examples/motor_mount/motor_mount.py --quick          (5 mm grid, 2.5 mm check, about 7 min)
+      uv run examples/motor_mount/motor_mount.py --cases vertical (designed for gravity alone, about 23 min)
       uv run examples/motor_mount/motor_mount.py --record runs    (watch: uv run jig-view runs)
 """
 

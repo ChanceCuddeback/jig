@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.5**
+**Schema:** `jig.events` version **1.6**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -22,7 +22,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.5: surface meshes of evaluations and voxel checks (the
+Out of scope for 1.6: surface meshes of evaluations and voxel checks (the
 body-fitted check's surface is in scope, §4.7), an HTTP or websocket API,
 and authentication. §11 describes how those are meant to sit on top of this
 interface.
@@ -94,13 +94,13 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.5"` |
+| `version` | string | Schema version, `"1.6"` |
 | `kind` | string | `"optimize"`, `"generate"` or (1.4) `"refine"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
 | `name` | string | The study's or part's `name` |
 | `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
-| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. `generate` with its shape stage (1.4): `shape_stage` is `{iters, voxel, spacing}`, `null` where the default applies. `generate` (1.5): `validate`, the body-fitted check's element size in mm, or `null` without one. `refine` (1.4): `iters`, `voxel`, `spacing`, `check_voxel`, … |
+| `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. `generate` with its shape stage (1.4): `shape_stage` is `{iters, voxel, spacing}`, `null` where the default applies. `generate` (1.5): `validate`, the body-fitted check's element size in mm, or `null` without one; (1.6) it is on by default, and then `validate` is `null` and `validate_auto` is `true`: the size is chosen when the check runs, from the design (the `validation` event's `size`). `refine` (1.4): `iters`, `voxel`, `spacing`, `check_voxel`, … |
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |
 | `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
@@ -188,7 +188,8 @@ parametric design at its current values.
 | `targets` | object | label → target the analysis grid aimed at in this round |
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
-| `feasible` | boolean | Every constraint met on the check grid within `check_tol` |
+| `feasible` | boolean | Every constraint met on the check grid within `check_tol` and (1.6) every load carried to a support |
+| `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 
 Arrays: `rho` and `von_mises` on the check grid (§5.3).
@@ -230,7 +231,10 @@ A message for people, with no fixed meaning to programs.
 | `text` | string | The message |
 | `level` | string, *opt.* | `"info"` or `"warning"` |
 
-Schema 1.5 drivers do not emit notes yet; consumers MUST accept them.
+(1.6) `generate` emits a `"warning"` note when the body-fitted check
+refuses its shape because a load reaches no support; there is then no
+`validation` event, and the result has `validation_failure`. Consumers
+MUST accept notes of any text.
 
 ### 4.9 `run.finished`
 
@@ -243,7 +247,7 @@ cancelled.
 | `message` | string | The optimizer's message, or the error |
 | `seconds` | number | Run time |
 | `grid` | string, *opt.* | Grid of the arrays; present when the run completed |
-| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}`. With a body-fitted check (1.5) it has `validation`: the `validation` event's data without `iterations` |
+| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}`. With a body-fitted check (1.5) it has `validation`: the `validation` event's data without `iterations`; (1.6) when that check refused the shape, `validation_failure` instead, the reason as a string |
 
 Arrays, when the run completed: `rho` and `von_mises` of the final design on
 the grid named by `grid`: the analysis grid, or after a shape stage (1.4)
@@ -427,6 +431,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.3 | `optimize` can check its design on a finer grid (`check_voxel`): it emits `check` events, with the new optional field `values`, and `round.started` carries `targets` and `retargeted` (§4.4, §4.6). `check`'s `level` is optional, present for `generate` as before. |
 | 1.4 | The shape stage: the run kind `"refine"`, the grid role `"shape"`, the optional field `stage` on `round.started`, `evaluation` and `check`, and `stage` in the result. `generate(shape_stage=True)` emits the stage's events in its own stream (§4.4, §4.5, §4.6, §4.9). |
 | 1.5 | The body-fitted check: the event type `validation`, with the tetrahedral mesh's surface as arrays (§4.7); `generate`'s setting `validate` (§4.2) and `validation` in the result (§4.9). Section numbers after §4.6 moved down by one. |
+| 1.6 | The load path: `check`'s optional field `unsupported_loads`, and `feasible` false when a load reaches no support (§4.6); `validation_failure` in the result and a warning `note` when the body-fitted check refuses the shape (§4.8, §4.9). `generate`'s `validate` is on by default, with the setting `validate_auto` (§4.2). |
 
 ## 11. Building on this interface (informative)
 
@@ -442,7 +447,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Schema 1.5 carries one surface mesh, the body-fitted check's
+  WebGL. Schema 1.6 carries one surface mesh, the body-fitted check's
   (`validation`, §4.7: vertices, triangles and per-vertex stress). For
   evaluations and voxel checks, the planned addition is the same arrays on a
   `mesh` event as a minor version, extracted from `rho` at 0.5 for

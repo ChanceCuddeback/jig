@@ -8,18 +8,18 @@ decides where material goes, then checks the generated shape on a finer grid.
 ## Run
 
 ```bash
-uv run examples/bracket_generative/bracket_generative.py                   # 2.5 mm grid, checked at 1 mm, about 6 min
-uv run examples/bracket_generative/bracket_generative.py --quick           # 5 mm grid, checked at 2.5 mm, under a minute
-uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 4 min
-uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 11 min
-uv run examples/bracket_generative/bracket_generative.py --mount bolts     # bolt springs and preload, about 17 min
-uv run examples/bracket_generative/bracket_generative.py --material pla --mount inserts  # heat-set inserts, about 14 min
+uv run examples/bracket_generative/bracket_generative.py                   # 2.5 mm grid, checked at 1 mm, about 12 min
+uv run examples/bracket_generative/bracket_generative.py --quick           # 5 mm grid, checked at 2.5 mm, about 1.5 min
+uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # stiffest part for at most 100 g, about 7 min
+uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 12 min
+uv run examples/bracket_generative/bracket_generative.py --mount bolts     # bolt springs and preload, about 18 min
+uv run examples/bracket_generative/bracket_generative.py --material pla --mount inserts  # heat-set inserts, about 15 min
 uv run examples/bracket_generative/bracket_generative.py --backend jax-cg  # same part, JAX CG backend
 ```
 
 The times are for the default backend with the `pardiso` extra installed
 (`uv sync --extra pardiso`): `numpy` with PARDISO. Without it the default is
-`jax-cg` (with JAX installed), on which the same run took 86 minutes
+`jax-cg` (with JAX installed), on which the v0.3 run took 86 minutes
 (stiffness: 24 minutes) and gave the same results. With neither, `numpy`
 falls back to SuperLU, whose factor of the 1 mm check grid (192,000
 elements) may not fit in memory; pass `check_voxel=1.5` or coarser there.
@@ -51,48 +51,56 @@ Same load case and limits as the [parametric bracket](../bracket/) (AlSi10Mg, 3 
 the arm tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa = yield / 1.5,
 tip deflection ≤ 0.6 mm, least mass), but nothing is drawn: four
 `BoltHole`s, a `LoadPad` and a cable-run `KeepOut`. 2.5 mm density grid
-(thinnest member `min_feature` = 6.25 mm), 260 MMA iterations with the shape
-checked at 1 mm, 6.1 minutes (6.0 of them in `generate`) on `numpy` with PARDISO.
+(thinnest member `min_feature` = 6.25 mm), 380 MMA iterations with the shape
+checked at 1 mm in four rounds, then the body-fitted check: 12 minutes on
+`numpy` with PARDISO, 7.2 of them in the optimization and 4.8 in the
+body-fitted check.
 
 The 1 mm check puts 6 voxels through the thinnest member, the resolution at
 which the validation cases read stress within a few percent (README,
-"Analysis model").
+"Analysis model"). The body-fitted check (`generate(validate=...)`, on by
+default) then meshes the shape with 10-node tetrahedra and solves it again;
+at its default size, 1.38 mm here, it is about 100,000 elements.
 
-| | Generated shape, checked at 1 mm | Parametric optimum, checked at 1 mm |
-|---|---|---|
-| Mass | **75 g** | 114 g |
-| Peak surface von Mises | 124 MPa (≤ 133) | 131 MPa (≤ 133) |
-| Tip deflection | 0.284 mm (≤ 0.6) | 0.392 mm (≤ 0.6) |
+| | Generated shape, checked at 1 mm | Same shape, body-fitted at 1.38 mm | Parametric optimum, checked at 1 mm |
+|---|---|---|---|
+| Mass | **70 g** | 69.8 g | 114 g |
+| Peak surface von Mises | 122 MPa (≤ 133) | 104 MPa (131 unaveraged) | 131 MPa (≤ 133) |
+| Tip deflection | 0.308 mm (≤ 0.6) | 0.307 mm | 0.392 mm (≤ 0.6) |
 
 The run renders this shape to `out/mass/bracket_generative.png` and writes it
 as `out/mass/bracket_generative.stl`.
 
 It found a truss on its own: a top chord from the upper bolts to the pad, a
 lower chord that turns into a long diagonal passing under the cable run, and
-an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 34%
+an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 39%
 lighter than the sized parametric design, and both pass their 1 mm checks. The holes in the exported STL are the exact
 cylinders, not voxels.
+
+In v0.3 the same example returned 74.9 g (124 MPa, 0.284 mm at 1 mm). The
+difference is the reinitialization of the generated shape to a signed
+distance (theory (11.1b)), which this release added: the correction rounds
+see slightly different shapes and take a different path, here to a lighter
+part.
 
 **Mass and deflection converge; peak stress does not.** The same shape on
 other grids:
 
 | Check grid | 2 mm | 1.25 mm | 1 mm | 0.8 mm |
 |---|---|---|---|---|
-| Mass | 74.9 g | 74.8 g | 74.9 g | 74.9 g |
-| Peak von Mises | 102 MPa | 116 MPa | 124 MPa | 134 MPa |
-| Tip deflection | 0.285 mm | 0.286 mm | 0.284 mm | 0.285 mm |
+| Mass | 69.8 g | 69.7 g | 69.8 g | 69.8 g |
+| Peak von Mises | 104 MPa | 121 MPa | 122 MPa | 127 MPa |
+| Tip deflection | 0.308 mm | 0.309 mm | 0.308 mm | 0.309 mm |
 
-The peak sits at the end face of the lower bolt bosses (x ≈ 8.5 mm, 8 mm
-deep bosses, about 5 mm off the bolt axis), with a near-equal one at the
-upper bosses, 8.5 mm from the clamped faces. It climbs by a little more each
-time the grid refines, which is what a sharp re-entrant edge does: elastic
-stress there has no finite limit, so the reading is set by the grid. That
-is likely the junction of the boss and the member it feeds. At 0.8 mm the
-shape reads 134 MPa, 0.6% over the limit. Treat the stress at the bosses as
-unresolved: round that edge (a larger `boss`, or a fillet on the generated
-shape) before relying on it. An earlier release reported this check as
-converged at 2 mm (128 MPa, 125 at 1.67 mm); that was a different shape,
-generated on a 3.3 mm grid.
+The peak sits at the bolt bosses (x ≈ 8.4 mm, 8.4 mm from the clamped
+faces): the upper ones at 1.25 and 1 mm (z ≈ 73 mm), the lower ones at
+0.8 mm (z ≈ 14 mm). It climbs each time the grid refines, which is what a
+sharp re-entrant edge does: elastic stress there has no finite limit, so
+the reading is set by the grid. That is likely the junction of the boss and
+the member it feeds. At 0.8 mm the shape reads 127 MPa, 4.5% under the
+limit, and the body-fitted check's unaveraged peak is 131 MPa. Treat the
+stress at the bosses as unresolved: round that edge (a larger `boss`, or a
+fillet on the generated shape) before relying on it.
 
 ## How stress is constrained
 
@@ -112,13 +120,16 @@ generated on a 3.3 mm grid.
   than 10% slack), then refines. It returns the lightest round that passed,
   marked `OK*` in the report if it is within `check_tol` (2%) of a limit.
   The density model reads stress well below the shape (its element-centre
-  stress has no surface recovery yet; roadmap item 2), so it takes one
-  correction here, checked at 1 mm:
+  stress has no surface recovery yet; roadmap item 2), so the first
+  correction tightens the target, and the next two loosen it again from
+  the slack, checked at 1 mm:
 
-  | Round | Model target | Shape stress | Shape deflection |
-  |---|---|---|---|
-  | 0 | 133 MPa | 262 MPa (fails) | 0.477 mm |
-  | 1 (returned) | 67.8 MPa | 124 MPa | 0.284 mm |
+  | Round | Model target | Shape mass | Shape stress | Shape deflection |
+  |---|---|---|---|---|
+  | 0 | 133 MPa | 50.2 g | 313 MPa (fails) | 0.495 mm |
+  | 1 | 57.0 MPa | 88.0 g | 98.9 MPa | 0.235 mm |
+  | 2 | 66.3 MPa | 75.3 g | 107 MPa | 0.281 mm |
+  | 3 (returned) | 74.0 MPa | 69.8 g | 122 MPa | 0.308 mm |
 
   `out/mass/bracket_generative_history.png` plots the rounds.
 
@@ -129,25 +140,32 @@ Caveats:
   `Process(min_feature=...)` to 2.5 to 3 voxels. Thinner members read 3 to 9
   times low on the shape, and the corrections then oscillate.
 * **The result is conservative, not optimal.** The correction works on
-  ratios, so it lands below the limit (124 of 133 MPa here), and here
-  deflection ends well inside its limit (0.284 of 0.6 mm) because stress
+  ratios, so it lands below the limit (122 of 133 MPa here), and here
+  deflection ends well inside its limit (0.308 of 0.6 mm) because stress
   governs. More `check_rounds` narrow the gap, each at the cost of 60 more
-  iterations and a 1 mm check (the whole run here, 260 iterations and two
-  checks, took 6 minutes).
+  iterations and a 1 mm check (the optimization here, 380 iterations and
+  four checks, took 7.2 minutes).
 * **The design is sensitive to rounding.** A run is bitwise repeatable,
   but hundreds of iterations amplify last-bit differences: on the earlier
   3.3 mm setup, the same code with the solver rounding differently returned
-  shapes that check at 125 to 130 MPa. Here `numpy` with PARDISO and
-  `jax-cg` returned the same shape to the printed digits. Expect a few
-  percent on other hardware or library versions.
-* The check is a finite-cell analysis with surface recovery (see [Analysis
-  model](../../README.md#analysis-model)), not a sign-off: confirm with a body-fitted solver.
+  shapes that check at 125 to 130 MPa. In v0.3, `numpy` with PARDISO and
+  `jax-cg` returned the same shape to the printed digits (not re-run for
+  this release). Expect a few percent on other hardware or library
+  versions, and more where a correction round lands near a limit.
+* The voxel check is a finite-cell analysis with surface recovery (see
+  [Analysis model](../../README.md#analysis-model)). The body-fitted check
+  after it is a second, independent model of the same shape. Neither is a
+  sign-off for a stress at a sharp edge: the two agree on deflection
+  (0.308 and 0.307 mm) but not on the boss peak (122 and 104 MPa, 131
+  unaveraged), because neither resolves it.
 
 `--goal stiffness` (least compliance for at most 100 g; stress monitored,
-not constrained; 200 iterations, 3.5 minutes) writes to
-`out/stiffness/`. Checked at 1 mm it reaches 0.241 mm at 100 g, stiffer
-than the stress-limited part, but peaks at 136 MPa, over the 133 MPa limit:
-a stiffness optimum is not a strength optimum. That peak was not
+not constrained; 200 iterations, 6.5 minutes, 3.2 of them in the
+body-fitted check) writes to `out/stiffness/`. Checked at 1 mm it reaches
+0.242 mm at 99.4 g, stiffer than the stress-limited part, but peaks at
+136 MPa, over the 133 MPa limit: a stiffness optimum is not a strength
+optimum. The body-fitted check (1.55 mm) agrees on deflection, 0.244 mm,
+and reads the peak at 106 MPa (131 unaveraged). That peak was not
 grid-studied; read it with the boss-edge caveat above.
 
 ## How it is held: `--mount`
@@ -168,28 +186,42 @@ By default the four bolt faces are rigid clamps. `--mount` changes that:
 
 The model analyses half the bracket, so the limits are on the two fixings
 in that half (`lr` lower, `ur` upper). Every number is the returned shape's,
-checked at 1 mm. The clamped AlSi10Mg column is a re-run on the same machine
-as the bolted one; the clamped PLA column is from "Printed in PLA" below.
+checked at 1 mm, with the body-fitted check's stress below it. The clamped
+columns are the runs above and in "Printed in PLA" below.
 
 | | Clamped (AlSi10Mg) | `--mount bolts` (AlSi10Mg) | Clamped (PLA) | `--mount inserts` (PLA) |
 |---|---|---|---|---|
-| Mass | 75 g | 71 g | 33 g | 27 g |
-| Stress | 124.8 MPa | 129.5 MPa (≤ 133) | index 0.500 | index 0.644 (≤ 0.667) |
-| Tip deflection | 0.284 mm | 0.301 mm | 0.589 mm | 0.603 mm |
-| Fixings, upper | — | tension 6.13 kN (≤ 7.78), clamp 3.77 kN (≥ 1) | — | pull-out 191 N (≤ 1000) |
-| Fixings, lower | — | tension 5.88 kN, clamp 8.24 kN | — | pushed in, 178 N |
-| Iterations, time | 260, 6.6 min | 380, 17 min | 380, 11 min | 380, 14 min |
+| Mass | 70 g | 70 g | 25 g | 30 g |
+| Stress, voxel check at 1 mm | 122 MPa | 117 MPa (≤ 133) | index 0.610 | index 0.663 (≤ 0.667) |
+| Stress, body-fitted (unaveraged) | 104 MPa (131) | 103 MPa (122) | index 0.589 (0.722) | index **0.891 (1.17): fails** |
+| Tip deflection | 0.308 mm | 0.308 mm | 0.804 mm | 0.576 mm |
+| Fixings, upper | — | tension 6.13 kN (≤ 7.78), clamp 3.73 kN (≥ 1) | — | pull-out 181 N (≤ 1000) |
+| Fixings, lower | — | tension 5.85 kN, clamp 8.25 kN | — | pushed in, 182 N |
+| Iterations, time | 380, 12 min | 380, 18 min | 380, 12 min | 320, 15 min |
 
 None of the fixing limits binds: stress and deflection size this bracket.
 The 3 kN at the tip pulls the upper bolts by only 0.13 kN over their
-preload and takes 2.23 kN off the upper faces' clamp: a load factor
-$\Phi$ = 0.13 / (0.13 + 2.23) = 0.055. The
-inserts see 190 N each. The bolted version comes out 4.8% lighter
-(71.3 g against 74.9 g) because a bolt holding the seat is a second
-support beside the clamped face; the
-PLA version with inserts, because the brass stiffens the bosses and its
-last check round landed closer to the stress limit. Bolt springs cost 15%
-per solve, and the four reaction limits another 13%.
+preload and takes 2.27 kN off the upper faces' clamp: a load factor
+$\Phi$ = 0.13 / (0.13 + 2.27) = 0.054. The inserts see about 180 N each.
+**The PLA bracket with inserts fails its body-fitted check.** The voxel
+check passes it at 0.663, 0.6% under the limit, but three meshings of
+the same shape at 1.35 mm read the failure index at 0.891, 0.785 and 0.765
+(unaveraged 1.17, 1.11 and 0.772): fTetWild's mesh differs from run to
+run, and every reading is over 0.667. In the third, the peak is not at an
+insert but on the top face of the top chord, mid-span (x ≈ 41 to 46 mm,
+1.2 mm below the top of the design space at z = 80 mm), a smooth surface
+where the voxel check reads 13 to 26% lower. That is likely the domain
+boundary, where a face loses half its fill ramp (theory §13.2).
+`generate` reports the design as `[VIOLATED]`. The correction rounds
+retarget from the voxel check only, so they cannot see this; until they
+can retarget from the body-fitted check, tighten the limit by the ratio
+(about 0.667 × 0.663 / 0.891 = 0.50) and run again, and treat the 30 g as
+unproven.
+
+The bolted version comes out at 69.5 g against the clamped 69.8 g: the
+same within the scatter of the correction rounds (in v0.3 it was 4.8%
+lighter, 71.3 g against 74.9 g). Bolt springs cost 15% per solve, and the
+four reaction limits another 13% (measured in v0.3).
 
 ## Printed in PLA
 
@@ -210,16 +242,19 @@ The failure index measures stress against the strength in each direction
 (47 MPa along the rasters, 30 MPa across them and across the layers), so
 it sees that a print is weakest across its layers; von Mises would not.
 
-On the 2.5 mm grid (380 iterations, 656 s), the shape checked at 1 mm is
-feasible: 33.2 g, failure index 0.500 (limit 0.667), tip deflection
-0.589 mm (limit 1.0). Round 3 is the most sensitive to rounding: changing
-how the adjoints are solved, which changes only the last bits of the
-gradients, moved its index from 0.493 to 0.500 and left rounds 0 to 2
-unchanged. It is conservative, not optimal. Rounds 1 and 2
-checked at 0.892 and 0.937, over the limit, at 23 to 25 g. The density model
-read the index 37 to 66% low against the shape, so round 3's correction
-over-shot to a heavier, safer part. The `--quick` run (5 mm grid, checked
-at 2.5 mm, 51 s) is also feasible: 40 g, index 0.635, 0.591 mm.
+On the 2.5 mm grid (380 iterations, 12 minutes: 8.0 in the optimization,
+4.2 in the body-fitted check), the run returns its first round, checked at
+1 mm: 25.0 g, failure index 0.610 (limit 0.667), tip deflection 0.804 mm
+(limit 1.0). The body-fitted check at 1.27 mm agrees on deflection
+(0.803 mm) and reads the index at 0.589, but its unaveraged peak, 0.722,
+is over the limit: the averaged and unaveraged readings straddle the limit,
+so treat the margin as unresolved. Rounds 1 and 2 checked at 0.965 and
+1.04, over the limit, at 23 to 24 g; round 3 over-corrected to 33.0 g at
+0.420. The density model read the index 28 to 67% low against the shape.
+
+In v0.3 this run returned round 3 at 33.2 g (index 0.500). The shape is
+now reinitialized to a signed distance (theory (11.1b)), which moves the
+checks and so the path of the correction rounds.
 
 Treat the PLA result as a demonstration. The PLA card is **provisional**:
 its strengths are placeholders until checked against Song et al. (2017) or

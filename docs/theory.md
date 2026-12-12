@@ -421,8 +421,12 @@ idealizations with singular stress at the region's edge (§8.5).
 
 **Region selection.** A region selects the nodes $\mathbf x_a$ with
 $\phi_{\text{sel}}(\mathbf x_a) \le 10^{-6} + 0.01h$. If none qualify, the
-tolerance falls back to the nearest node layer within $h/2$. With symmetry
-(§3.5), this fallback searches both halves together.
+tolerance falls back to the nearest node layer within $h/2$: with $d$ the
+smallest $\phi_{\text{sel}}$ over the nodes, the region selects every node
+with $\phi_{\text{sel}} \le d + 0.01h$, so two layers that are within
+$0.01h$ of equally near are both taken. With symmetry (§3.5), this
+fallback searches both halves together. (`Discretization._select`,
+`tests/test_regions.py`.)
 
 ### 3.5 Mirror symmetry
 
@@ -694,10 +698,13 @@ point by a sharp indicator, 1 inside and 0 outside. That indicator is not
 differentiable in $\boldsymbol\theta$, and parametric optimization (§2.1)
 needs gradients; $H(-\phi/w)$ is the smoothed replacement
 (`Discretization.inside`). It assumes $|\nabla\phi| = 1$ near the surface.
-Where $|\nabla\phi| < 1$ (inside a blend, §13.2 item 13; an unreinitialized
-level set, P1) the ramp widens and the fill credits material that is not
-in $\{\phi \le 0\}$. Normalizing by $|\nabla\phi|$ is the candidate fix; it
-is a separate, open item, not part of this choice.
+Where $|\nabla\phi| < 1$ (inside a blend, §13.2 item 13; the shape stage's
+spline between reinitializations, §11.2) the ramp widens and the fill
+credits material that is not in $\{\phi \le 0\}$. Generated shapes are
+reinitialized to a distance before they are analysed (11.1b), which
+removes the worst case: a grey gap that read as material.
+Normalizing by $|\nabla\phi|$ is the candidate fix for the rest; it is a
+separate, open item, not part of this choice.
 
 ### 5.3 Model fields
 
@@ -1654,9 +1661,11 @@ follows:
    probe of §10. That is one analysis.
 4. If every approximation is conservative,
    $\tilde f_i(\hat{\mathbf x}) \ge f_i(\hat{\mathbf x}) - 10^{-7}\big(1 + |f_i(\hat{\mathbf x})|\big)$,
-   accept $\hat{\mathbf x}$. This relative test is jig's departure from
-   Svanberg's GCMMA code, which accepts on an absolute shortfall of at
-   most $\tfrac12\epsilon_{\min}$. It is kept and documented (§13.4;
+   accept $\hat{\mathbf x}$. Svanberg (2007), the description of GCMMA
+   that jig implements, states the test exactly,
+   $\tilde f_i(\hat{\mathbf x}) \ge f_i(\hat{\mathbf x})$; the tolerance is
+   jig's, so that rounding in the analysis cannot keep the inner loop
+   running. It is kept and documented (§13.4;
    `GCMMA.step`, `conservative_tol`). The functions here are normalized to
    about 1 (§10.1), and for them the floor of 1 in $1 + |f_i|$ makes the
    test an absolute one; a function far from 1 is judged relative to its
@@ -1707,8 +1716,40 @@ exported, re-analysed with model A, and composed with exact interfaces.
    \tag{11.1}
    $$
    Since $\tilde\rho$ ramps from 0 to 1 over about the filter diameter $2r$,
-   this has the right sign everywhere and about unit slope near the surface.
-   It is not a distance far from the surface.
+   this has the right sign everywhere and about unit slope near a sharp
+   surface. It is not a distance where $\tilde\rho$ is flat: a grey region
+   just past the level reads as barely outside. A 6 mm gap with
+   $\tilde\rho \approx \tau - 0.05$ and $r = 3.75$ mm reads
+   $\phi_{\text{gen}} = 0.375$ mm at its middle. The fill (5.2) of the
+   voxel check then credits the gap with material, and a part in two pieces
+   passed that check with a compliance of 8.8 N·mm.
+2a. **Reinitialization.** So the samples of (11.1) are replaced by the
+   signed distance to their zero set (Osher & Fedkiw 2003, ch. 7):
+   $$
+   \phi_{\text{gen}} \leftarrow
+   \begin{cases}
+   \operatorname{sgn}(\phi_{\text{gen}})\,\min\!\Big(\dfrac{|\phi_{\text{gen}}|}{|\nabla_h\phi_{\text{gen}}|},\ \min_{\mathbf o}\ \theta_{\mathbf o}\,|\mathbf o|\,h\Big) & \text{a sample of the other sign among the 26 neighbours}\\[1mm]
+   \operatorname{EDT}_h(\phi_{\text{gen}}) & \text{otherwise}
+   \end{cases}
+   \tag{11.1b}
+   $$
+   $\nabla_h$ is the central difference. The first term is the first-order
+   distance, exact for a linear field. The second caps it at the nearest
+   crossing found by linear interpolation towards a neighbour of the other
+   sign at offset $\mathbf o \in \{-1,0,1\}^3$,
+   $\theta_{\mathbf o} = \phi_i / (\phi_i - \phi_{i+\mathbf o})$, the
+   initialization of fast marching (Sethian 1999): a point of the surface
+   is about that close. The cap matters on the ridge of a thin member, where
+   $\nabla_h\phi_{\text{gen}}$ vanishes. Uncapped, a member 0.62 mm thick
+   between its crossings came out 3.5 mm thick, and a 2.5 mm design came
+   out at 105 g where it was 75 g, because the level search took the
+   inflated material back from the other members. On a scaled sphere the
+   first line is right to $0.01h$. $\operatorname{EDT}_h$ is the exact
+   Euclidean distance transform of the inside region (Maurer, Qi &
+   Raghavan 2003), offset by $h/2$ to the boundary between samples, so it is
+   right to $h/2$. The gap above then reads 3–3.5 mm at its middle, and its
+   elements are empty (`spline.redistance_samples`). The level search of
+   step 4 cuts the reinitialized field.
 3. **Composition with interfaces.**
    $$
    \phi_\tau = \operatorname{smax}\Big(\operatorname{smin}_{k}\big(\phi_{\text{gen}},\ \min_j\phi_{\text{solid},j}\big),\ -\min_j\phi_{\text{void},j}\Big),
@@ -1978,9 +2019,15 @@ step in the history (`slope`, 5th and 95th percentiles).
 `validate(study, values, size)` analyses the shape the STL is written from
 on a mesh that follows its surface, independently of models A and B. The
 element and every step are taken from published methods; nothing in it is
-differentiated, so it never steers an optimization. `generate(validate=...)`
-runs it once on the returned shape, after the check rounds of §12, as the
+differentiated, so it never steers an optimization. `generate` runs it by
+default (`validate=True`: size $h/2$, half the analysis voxel, which puts
+about five elements through the thinnest member `Process.min_feature`
+allows; coarsened to $(10\,V/N_{\max})^{1/3}$ when the shape's volume $V$
+would take more than $N_{\max} = 10^5$ tetrahedra, to bound the cost)
+once on the returned shape, after the check rounds of §12, as the
 final verdict: it changes neither the design nor which round is returned.
+A shape with a loaded piece that touches no support (see "Loose pieces"
+below) fails it, recorded as `validation_failure`, rather than raising.
 
 **Mesh.** With target edge $h_t$ (`size`):
 
@@ -2154,7 +2201,16 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
 1. Extract $\Omega_\tau$ (§11) and analyse it with model A at $h_c$, which
    gives $g^A_i$ with the recovered stress peak (8.5).
 2. Record the round. Mark it feasible if every constraint has violation
-   $v_i = \sigma_i(g^A_i - \bar g_i)/|\bar g_i| \le t_{\text{check}}$.
+   $v_i = \sigma_i(g^A_i - \bar g_i)/|\bar g_i| \le t_{\text{check}}$
+   and every load reaches a support. **Load path:** the elements at least
+   5% full (the threshold that anchors a stress reading, §8.7) are joined
+   when they share a node; a loaded node must lie in a piece that holds a
+   `Fixed` or `Spring` node. The symmetry plane's normal constraint does
+   not count, and with symmetric supports the half model is connected
+   exactly when the whole part is (`Discretization.unsupported_loads`).
+   Model A cannot see a missing load path itself: its void stiffness
+   $E_{\min}$ and partly full elements still carry load, so a part in two
+   pieces can read finite, even small, responses.
 3. Re-aim each target, holding $\mu_i$ fixed at its measured value. The
    target becomes the model value that would put the shape on its limit:
    $$
@@ -2448,6 +2504,17 @@ which clamp the end (deflection −1.4 to −1.7%).
    zone of constant moment read +6.8% with normal deflection, 55 mm from
    any support. That mesh was not kept, and 110 further runs (x held at
    midspan by a spring) stayed within +0.12%, so its cause is unknown.
+   One full test run failed the same beam test with PARDISO error −4 (not
+   positive definite, in single and double precision); 130 further
+   meshings did not repeat it, and its cause is unknown too. In those 130
+   meshings fTetWild itself crashed twice with an access violation inside
+   `pytetwild.tetrahedralize`. It now runs in a child process, and a crash
+   is retried up to twice (`tetwild.py`); input that is not a closed
+   triangle surface also crashes it rather than raising. Once, a full test
+   run read the spring-supported bar's end displacement 14.3% low; 36
+   further runs read +0.05 to +0.06%, so the cause, again, is unknown. The
+   same shape meshed three times read the PLA bracket's failure index at
+   0.891, 0.785 and 0.765: on a stress peak, mesh scatter can exceed 10%.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -2542,9 +2609,11 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Projection (9.3) | `project` | Wang, Lazarov & Sigmund 2011 | Standard | Limits and derivative |
 | Continuation (§9.5): $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase`, `OCOptimizer.phase` | none (in the manner of Wang, Lazarov & Sigmund 2011) | jig's own schedule, kept and labelled. Each paper uses its own schedule, so there is no standard one to adopt | none |
 | MMA (§10.1) | `mma.py` `MMA` | Svanberg 1987, 2007 (`mmasub`) | Standard: `mmasub`'s asymptote rule, clamps and coefficients; `generate` sets the move limit (0.2, 0.05 with a stress limit) | Asymptotes and bounds against `mmasub`'s rules; five steps against SLSQP on the same subproblem; Svanberg's five-segment cantilever, $(6.016, 5.309, 4.494, 3.502, 2.153)$, weight 1.340 |
-| GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 (`gcmmasub`) | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, a relative test suited to functions normalized to about 1, where `gcmmasub` uses an absolute $\tfrac12\epsilon_{\min}$ | The same cantilever |
+| GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, where Svanberg 2007 states the exact test $\tilde f_i \ge f_i$; the tolerance keeps rounding from holding the inner loop | The same cantilever |
 | Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted, kept and documented: a variable at 0 can grow again ($\max(z, 10^{-3})$, where top88's stays at 0); bisection on the linearized constraint (10.4), which is top88's when the constraint is linear (density filter, no projection) and is needed once projection makes it nonlinear | One step against top88's update with the density filter |
 | Check and correct (12.2) | `retarget` | none | jig's own | `test_generative.py`, `test_events.py` |
+| Reinitialization of a generated shape (11.1b) | `spline.redistance_samples` | Osher & Fedkiw 2003 (signed distance by reinitialization); Sethian 1999 (crossings along grid lines); Maurer, Qi & Raghavan 2003 (exact EDT, SciPy) | Standard: first-order distance next to the surface, capped at the interpolated crossing; exact distance transform elsewhere | Scaled sphere to $h/2$ (to $0.01h$ next to the surface); a thin ridge keeps its width; a grey gap reads far outside |
+| Load path of a shape check (§12.2) | `Discretization.unsupported_loads` | none | jig's own: connected components of the elements $\ge 5\%$ full | A cut beam, whole and half model; the two-piece cantilever |
 | Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
 | `mc-project` (11.5) | `project_to_surface` | none | jig's own | `test_surfaces.py` |
 | Surface nets (§11.1) | `dual_contour(placement="mean")` | Gibson 1998 | Adapted: naive surface nets, Gibson's method without its constrained relaxation; the vertex stays at the mean of its crossings. The method name `surface-nets` is kept for compatibility | Brute force, cell by cell |
@@ -2611,7 +2680,7 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
 | $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
-| $\tau,\ \phi_{\text{gen}}$ | `level`, `_shape_at_level` | `density_to_shape` |
+| $\tau,\ \phi_{\text{gen}}$; (11.1b) | `level`, `_shape_at_level`; `redistance_samples` | `density_to_shape`; `spline.py` |
 | $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
 | $m = m_0\min(1, 4/\beta)$, asymptote reset | `MMAOptimizer.phase` | `optimizers.py` |
@@ -2657,12 +2726,15 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
 - Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
 - Lorensen, W. E., Cline, H. E. (1987). Marching cubes: a high resolution 3D surface construction algorithm. *Computer Graphics (SIGGRAPH '87)* 21, 163–169.
+- Maurer, C. R., Qi, R., Raghavan, V. (2003). A linear time algorithm for computing exact Euclidean distance transforms of binary images in arbitrary dimensions. *IEEE Trans. Pattern Anal. Mach. Intell.* 25, 265–270.
 - MSC Software. *MSC Nastran Quick Reference Guide*, bulk data entry RBE3 (interpolation constraint element).
 - NAFEMS (1990). *The Standard NAFEMS Benchmarks*, rev. 3 (TNSB). NAFEMS, Glasgow. Tests LE1 (elliptic membrane) and LE10 (thick plate under pressure).
+- Osher, S., Fedkiw, R. (2003). *Level Set Methods and Dynamic Implicit Surfaces.* Springer, New York.
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
+- Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
 - Svanberg, K. (1987). The method of moving asymptotes: a new method for structural optimization. *Int. J. Numer. Methods Eng.* 24, 359–373.

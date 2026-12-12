@@ -38,9 +38,9 @@ mount is analysed (no `symmetry`).
 ## Run
 
 ```bash
-uv run examples/motor_mount/motor_mount.py                   # 3.3 mm grid, checked at 2 mm, about 21 min
-uv run examples/motor_mount/motor_mount.py --cases vertical  # designed for gravity alone, about 11 min
-uv run examples/motor_mount/motor_mount.py --quick           # 5 mm grid, checked at 2.5 mm, about 8 min
+uv run examples/motor_mount/motor_mount.py                   # 3.3 mm grid, checked at 2 mm, about 29 min
+uv run examples/motor_mount/motor_mount.py --cases vertical  # designed for gravity alone, about 23 min
+uv run examples/motor_mount/motor_mount.py --quick           # 5 mm grid, checked at 2.5 mm, about 7 min (no round passes at 5 mm)
 ```
 
 The times are for `numpy` with PARDISO. Four load cases cost little in the
@@ -72,28 +72,40 @@ Both designs on a 3.3 mm density grid (thinnest member `min_feature` =
 
 | | Designed for all four cases | Designed for `vertical` only |
 |---|---|---|
-| Mass | **158 g** | 149 g |
-| Peak von Mises, `vertical` | 53.8 MPa | 65.5 MPa |
-| Peak von Mises, `fore_aft` | 35.1 MPa | 41.6 MPa |
-| Peak von Mises, `lateral` | 58.9 MPa | 84.9 MPa |
-| Peak von Mises, `torque` | 129.9 MPa (≤ 133) | 292 MPa (**fails**, 2.2×) |
-| Motor movement, `vertical` | 0.096 mm (≤ 0.1) | 0.096 mm |
-| Motor movement, `fore_aft` | 0.027 mm | 0.038 mm |
-| Motor movement, `lateral` | 0.096 mm (≤ 0.1) | 0.268 mm (**fails**, 2.7×) |
-| Run time | 21 min (20 in `generate`), 260 iterations, one correction round | 11 min (10 in `generate`), 200 iterations |
+| Mass | **185 g** | 150 g |
+| Peak von Mises, `vertical` | 28.3 MPa | 34.1 MPa |
+| Peak von Mises, `fore_aft` | 22.6 MPa | 36.0 MPa |
+| Peak von Mises, `lateral` | 23.6 MPa | 79.3 MPa |
+| Peak von Mises, `torque` | 106 MPa (≤ 133) | 267 MPa (**fails**, 2.0×) |
+| Motor movement, `vertical` | 0.068 mm (≤ 0.1) | 0.094 mm |
+| Motor movement, `fore_aft` | 0.018 mm | 0.038 mm |
+| Motor movement, `lateral` | 0.060 mm (≤ 0.1) | 0.255 mm (**fails**, 2.5×) |
+| Body-fitted check (default size) | 1.85 mm: worst peak 129 MPa (138 unaveraged), movement 0.071 / 0.019 / 0.066 mm | 1.71 mm: movement `vertical` 0.096 mm |
+| Run time | 29 min: 24 in the optimization (380 iterations, four check rounds; round 0 returned), 4.7 in the body-fitted check | 23 min: 15 in the optimization (380 iterations, four rounds), 6.7 in the body-fitted check |
 
 The mount designed for gravity alone is two flat A-frames, one at each side,
 from the bolt bosses up to the flange plate, with nothing between them. They
 carry the vertical case and pass it. Sideways and in twist the two
-frames bend about their weak axis, so the motor sways 0.27 mm under 3 g of
-cornering and the torque case reaches 292 MPa.
+frames bend about their weak axis, so the motor sways 0.26 mm under 3 g of
+cornering and the torque case reaches 267 MPa.
 
-Designed for all four cases, the mount keeps the same two A-frames and adds
-bracing between them: a horizontal tie across the back of the flange at
-about z = 60 mm, an inverted V of diagonals rising from the rear bolts to
-that tie, and diagonals crossing between the bolt rows. Those members cost
-9 g (6%) and meet every limit on the check grid. Three constraints are
-active at once: torque stress and the vertical and lateral motor movement.
+Designed for all four cases, the mount keeps the two A-frames and adds
+bracing between them. Those members cost 35 g (23%) and meet every limit
+on the check grid, with room to spare: no constraint is active. The run
+returned its first round. Its three corrections each loosened the
+movement targets and read the torque peak over the limit (165, 178 and
+151 MPa at 2 mm), so the lightest round that passed was the first.
+
+That peak sits beside the rear bolt bosses, at about (57, 7, 9) mm, in
+every round, and the density model does not see it: the shape read 106,
+165, 178 and 151 MPa in rounds 0 to 3 where the model read 67, 96, 78 and
+58 MPa, a ratio that grew from 1.6 to 2.6. The corrections work on that
+ratio, so they cannot fix it. In v0.3 the first correction happened to pass
+(158 g, 130 MPa at 2 mm, but 177 MPa at 1.5 mm). This release reinitializes
+the generated shape to a signed distance (theory (11.1b)). On the same
+density that changes the shape's mass and movement by under 2% but this
+peak by up to 14% (a `--quick` run, checked both ways each round), enough to
+send the corrections down a different path.
 
 ### Grid study
 
@@ -101,35 +113,34 @@ The same two shapes on other check grids:
 
 | Check grid | 2.5 mm | 2 mm | 1.67 mm | 1.5 mm |
 |---|---|---|---|---|
-| All four: mass | 153.9 g | 157.9 g | 156.3 g | 155.2 g |
-| All four: peak von Mises, `torque` | 137 MPa | 130 MPa | 151 MPa | 177 MPa |
-| All four: motor movement, `vertical` | 0.0988 mm | 0.0960 mm | 0.0996 mm | 0.0995 mm |
-| All four: motor movement, `lateral` | 0.0984 mm | 0.0962 mm | 0.1011 mm | 0.1016 mm |
-| `vertical` only: motor movement, `lateral` | 0.264 mm | 0.268 mm | 0.277 mm | 0.283 mm |
-| `vertical` only: peak von Mises, `torque` | 218 MPa | 292 MPa | 388 MPa | 455 MPa |
+| All four: mass | 182.0 g | 185.1 g | 183.9 g | 183.0 g |
+| All four: peak von Mises, `torque` | 96.0 MPa | 106 MPa | 110 MPa | 122 MPa |
+| All four: motor movement, `vertical` | 0.0698 mm | 0.0683 mm | 0.0694 mm | 0.0699 mm |
+| All four: motor movement, `lateral` | 0.0603 mm | 0.0599 mm | 0.0613 mm | 0.0620 mm |
+| `vertical` only: motor movement, `lateral` | 0.249 mm | 0.255 mm | 0.263 mm | 0.268 mm |
+| `vertical` only: peak von Mises, `torque` | 238 MPa | 267 MPa | 359 MPa | 294 MPa |
 
 **Mass and movement converge; the torque peak does not.**
 
-* Mass agrees within 3% across grids, and movement within 6%. The 2 mm
-  check reads movement about 4% low: at 1.5 mm the lateral movement is
-  0.102 mm, 1.6% over the limit.
-* The torque peak climbs from 130 MPa at 2 mm to 177 MPa at 1.5 mm, 33%
-  over the limit. It sits at (69.8, 87.8, 24.8) mm, where a strut meets
-  the back of the 4 mm flange plate: a sharp inside corner, whose elastic
-  stress has no finite limit, so the reading is set by the grid (the
-  [generative bracket](../bracket_generative/)'s bolt bosses do the same).
-  Treat the stress there as unresolved, and round that junction before
-  relying on it. Checking at 1.5 mm inside `generate` would make the
-  correction rounds see it, at about 6 minutes per check on this machine.
+* Mass agrees within 2% across grids, and movement within 4%.
+* The torque peak climbs from 96 MPa at 2.5 mm to 122 MPa at 1.5 mm,
+  still 8% under the limit there. It sits beside the rear bolt bosses
+  (about (57, 7, 9) mm at 2 mm and 1.5 mm, (59, 89, 9) mm on the other
+  side at 1.67 mm): a sharp inside corner where a member meets a boss,
+  whose elastic stress has no finite limit, so the reading is set by the
+  grid (the [generative bracket](../bracket_generative/)'s bolt bosses do
+  the same). The body-fitted check reads the worst case at 129 MPa (138
+  unaveraged). Treat the stress there as unresolved, and round that
+  junction before relying on it.
 * The single-case design fails for a reason no grid changes: its lateral
-  movement is 2.6 to 2.8 times the limit on every grid.
+  movement is 2.5 to 2.7 times the limit on every grid.
 
-The STL holds, besides the part, 10 detached slivers about 0.5 mm thick
-(640 of its 75,016 triangles) on the side face y ≈ 2 mm, where members run
-along the edge of the design space. They carry no load; delete them before
-printing. They come from cutting the density field into a shape next to
-the domain boundary, where the fill ramp is cut in half (theory §13.2), not
-from the load cases.
+The four-case STL holds, besides the part, one detached sliver about
+0.5 mm thick (16 of its 81,556 triangles) on the side face y ≈ 2 mm, where
+members run along the edge of the design space. It carries no load;
+delete it before printing. It comes from cutting the density field into a
+shape next to the domain boundary, where the fill ramp is cut in half
+(theory §13.2), not from the load cases. The single-case STL is one piece.
 
 ## How the loads are declared
 

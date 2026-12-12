@@ -113,8 +113,9 @@ class GCMMA(MMA):
 
     An approximation counts as conservative when it falls short of its
     function by at most ``conservative_tol * (1 + |f|)``.  This relative
-    test is a documented departure from Svanberg's code, which uses an
-    absolute tolerance (half its ``epsimin``); it suits functions normalized
+    tolerance is jig's: Svanberg (2007) states the test exactly,
+    ``f_approx >= f``, and the tolerance keeps rounding in the analysis from
+    holding the inner loop.  It suits functions normalized
     to about 1, as ``generate``'s are (theory §10.4, §13.4)."""
 
     max_inner: int = 10

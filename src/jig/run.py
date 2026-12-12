@@ -132,15 +132,20 @@ def execute(obj, out: Path, backend: str = "auto", check_voxel: float | None = N
 
 
 def run(obj, out: Path, backend: str = "auto", check_voxel: float | None = None,
-        maxiter: int | None = None, on_event=None, validate: float | None = None):
+        maxiter: int | None = None, on_event=None, validate: "float | bool | None" = None):
     """``execute``, printing the run's progress and report: what ``jig-run``
-    does for one target.  ``validate`` (mm): a Part's body-fitted check
-    (``generate(validate=...)``).  Returns the result."""
+    does for one target.  ``validate``: a Part's body-fitted check
+    (``generate(validate=...)``): ``None`` keeps generate's default (on),
+    ``False`` skips it, a number is the element size in mm.  Returns the
+    result."""
     from .events import ConsoleListener, listeners_from
 
     listeners = [ConsoleListener(), *listeners_from(on_event, verbose=False)]
     options = {} if maxiter is None else {"maxiter": maxiter}
-    if validate is not None:
+    if validate is False:
+        if isinstance(obj, Part):
+            options["validate"] = False
+    elif validate is not None:
         if not isinstance(obj, Part):
             raise ModelError("--validate runs generate's body-fitted check, so it needs a Part; "
                              "for a Study, call jig.validate(study, result.values) after optimize")
@@ -163,8 +168,11 @@ def main(argv=None) -> int:
     ap.add_argument("--check-voxel", type=float, metavar="MM",
                     help="re-analyse the result on this (finer) grid")
     ap.add_argument("--validate", type=float, metavar="MM",
-                    help="a Part: analyse the returned shape on 10-node tetrahedra of this size "
-                         "(the body-fitted check), and judge it on that")
+                    help="a Part: the element size of the body-fitted check, which analyses the "
+                         "returned shape on 10-node tetrahedra and judges it on that "
+                         "(default: on, at half the analysis voxel)")
+    ap.add_argument("--no-validate", action="store_true",
+                    help="a Part: skip the body-fitted check")
     ap.add_argument("--backend", default="auto",
                     help="auto | numpy | jax | jax-cg (default: auto, see jig.default_analysis_backend)")
     ap.add_argument("--maxiter", type=int, help="optimizer iterations (default: the driver's own)")
@@ -194,6 +202,13 @@ def main(argv=None) -> int:
 USER_ERRORS = (JigError, FileNotFoundError, ImportError)
 
 
+def _validate_arg(args):
+    """``--validate MM`` / ``--no-validate`` as ``run``'s ``validate``."""
+    if args.no_validate and args.validate is not None:
+        raise ModelError("give --validate MM or --no-validate, not both")
+    return False if args.no_validate else args.validate
+
+
 def _main_run(args) -> int:
     from .recorder import Recorder
 
@@ -202,7 +217,7 @@ def _main_run(args) -> int:
     viewer = start_viewer(out / "runs") if args.view else None
     recorder = Recorder(out / "runs")
     run(obj, out, backend=args.backend, check_voxel=args.check_voxel, maxiter=args.maxiter,
-        on_event=recorder, validate=args.validate)
+        on_event=recorder, validate=_validate_arg(args))
     print(f"run recorded to {recorder.path}; replay: uv run jig-view {recorder.path}")
     if viewer is not None:
         viewer.wait()                 # keep the window until the user closes it
@@ -253,8 +268,9 @@ def _main_sweep(args) -> int:
               f"{took}", flush=True)
 
     options = {} if args.maxiter is None else {"maxiter": args.maxiter}
-    if args.validate is not None:
-        options["validate"] = args.validate   # generate's; a Study's point reports the error
+    validate = _validate_arg(args)
+    if validate is not None:
+        options["validate"] = validate   # generate's; a Study's point reports the error
     result = sweep(build, over, out, check_voxel=args.check_voxel, backend=args.backend,
                    options=options, workers=args.workers, threads=args.threads,
                    rerun=args.rerun, on_point=show)

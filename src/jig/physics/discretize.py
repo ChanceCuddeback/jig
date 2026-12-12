@@ -426,6 +426,39 @@ class Discretization:
         a = self.symmetry_axis
         return np.abs(self.nodes[:, a] - self.grid.origin[a]) < 1e-9
 
+    def unsupported_loads(self, fill: np.ndarray, solid: float = 0.05) -> int:
+        """How many loaded nodes reach no support through material: the
+        load-path test of a shape check (theory §12.2).
+
+        Material is the elements at least ``solid`` full, the threshold that
+        anchors a stress reading (``surface_von_mises``).  Two elements are
+        joined when they share a node.  A node counts as supported if a
+        ``Fixed`` or ``Spring`` holds it; the symmetry plane's normal
+        constraint does not count, and with symmetric supports the half
+        model is connected exactly when the whole part is.  The voxel model
+        cannot see a missing load path itself: its void stiffness and
+        partly full elements still carry some load."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        n = self.grid.n_nodes
+        el = (self.edof[:, ::3] // 3)[np.asarray(fill, float).ravel() >= solid]   # (Nm, 8)
+        rows = el.ravel()
+        cols = np.repeat(el[:, 0], el.shape[1])
+        _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
+                                        directed=False)
+        in_material = np.zeros(n, bool)
+        in_material[rows] = True
+        held = np.zeros(self.ndof, bool)
+        held[self.fixed] = True
+        if self.springs is not None:
+            held |= self.springs > 0
+        a = self.symmetry_axis
+        if a is not None:
+            held[3 * np.flatnonzero(self._on_plane()) + a] = False
+        supported = np.unique(label[held.reshape(-1, 3).any(1) & in_material])
+        loaded = np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
+        return int(np.count_nonzero(loaded & ~(in_material & np.isin(label, supported))))
+
     def stress_measure(self, response) -> StressMeasure:
         """A ``StressResponse``'s measure for this study's material."""
         return response.measure(self.material)

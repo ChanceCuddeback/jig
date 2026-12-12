@@ -30,7 +30,7 @@ def cantilever(budget: float = 1200.0, material=jig.materials.AL6061_T6, tip=(37
         constraints=[jig.Volume() <= budget])
 
 
-FAST = {"maxiter": 30, "beta_every": 10}
+FAST = {"maxiter": 30, "beta_every": 10, "validate": False}
 
 
 # -- points and routing -----------------------------------------------------------
@@ -172,7 +172,7 @@ def test_jig_run_sweeps_a_script(tmp_path, capsys):
     out = tmp_path / "out"
     code = main([str(EXAMPLES / "bracket_generative" / "bracket_generative.py"),
                  "--sweep", "material=alsi10mg,pla", "--voxel", "10", "--maxiter", "2",
-                 "--backend", "numpy", "--workers", "1", "--out", str(out)])
+                 "--backend", "numpy", "--workers", "1", "--no-validate", "--out", str(out)])
     assert code == 0
     rows = list(csv.DictReader(open(out / "summary.csv", encoding="utf-8")))
     assert [r["material"] for r in rows] == ["alsi10mg", "pla"]

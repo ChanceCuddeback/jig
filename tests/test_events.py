@@ -35,7 +35,7 @@ def stress_part():
 def generated():
     seen = []
     res = jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1,
-                       refine_iters=3, verbose=False, on_event=seen.append)
+                       refine_iters=3, verbose=False, on_event=seen.append, validate=False)
     return res, seen
 
 
@@ -129,6 +129,7 @@ def test_generate_stream_follows_the_icd(generated):
     for e, c in zip(checks, res.checks):
         assert e.data["shape"] == pytest.approx(c["check"])
         assert grids[e.data["grid"]]["role"] == "check" and grids[e.data["grid"]]["h"] == 2.5
+        assert e.data["unsupported_loads"] == c["unsupported_loads"] == 0     # 1.6: load path
     rounds = [e for e in seen if e.type == "round.started"]
     assert rounds[0].data["retargeted"] == [] and len(rounds) == len(checks)
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.rho)
@@ -143,7 +144,7 @@ def test_generate_with_load_cases_streams_the_stress_envelope():
     part.monitor = [jig.Compliance(case="side")]
     seen = []
     res = jig.generate(part, maxiter=3, beta_every=4, check_voxel=2.5, check_rounds=1,
-                       refine_iters=1, verbose=False, on_event=seen.append)
+                       refine_iters=1, verbose=False, on_event=seen.append, validate=False)
     check_stream(seen, res.history)
     labels = [r["label"] for r in seen[0].data["responses"]]
     assert "compliance[side]" in labels and "s_side" in labels
@@ -163,7 +164,7 @@ def test_generate_with_a_shape_stage_streams_both_stages():
     seen = []
     res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, check_rounds=1,
                        shape_stage=True, shape_iters=3, shape_voxel=2.5, verbose=False,
-                       on_event=seen.append)
+                       on_event=seen.append, validate=False)
     grids = check_stream(seen, res.history)
     assert seen[0].data["settings"]["shape_stage"] == {"iters": 3, "voxel": 2.5, "spacing": None}
     stage = [e for e in seen if e.type == "evaluation" and e.data.get("stage") == "shape"]
@@ -219,12 +220,20 @@ def test_generate_with_a_body_fitted_check_streams_its_surface():
 
 
 def test_validate_takes_true_or_a_size():
+    """On by default, at half the analysis voxel (2.5 mm here)."""
+    import inspect
     from jig.topology import validation_size
-    assert validation_size(True) == 1.0 and validation_size(1.5) == 1.5
-    assert validation_size(False) is None and validation_size(None) is None
+    part = stress_part()
+    assert inspect.signature(jig.generate).parameters["validate"].default is True
+    assert validation_size(True, part) == 1.25 and validation_size(1.5, part) == 1.5
+    # A design too big for half a voxel is coarsened to about DEFAULT_TETRAHEDRA elements.
+    assert validation_size(True, part, volume=2000.0) == 1.25
+    assert validation_size(True, part, volume=1e6) == pytest.approx(
+        (jig.topology.TETRAHEDRA_PER_EDGE_CUBE * 1e6 / jig.topology.DEFAULT_TETRAHEDRA) ** (1 / 3))
+    assert validation_size(False, part) is None and validation_size(None, part) is None
     for bad in (0, -1.0, "1"):
         with pytest.raises(jig.ModelError):
-            validation_size(bad)
+            validation_size(bad, part)
 
 
 def test_refine_streams_a_run_that_continues_the_history(generated):

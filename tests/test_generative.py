@@ -232,9 +232,98 @@ def test_regional_boxes_partition_the_elements():
 
 # -- end to end -----------------------------------------------------------------------
 
+# -- density -> shape: a true distance, and the load path -----------------------
+
+def test_redistancing_keeps_the_surface_and_measures_distance():
+    """theory §11.2: a scaled field (|grad phi| = 0.2) becomes the distance
+    to the same surface, to h/2 everywhere and closer near the surface."""
+    from jig import spline
+    h = 0.5
+    x = np.arange(-5, 5.01, h)
+    X, Y, Z = np.meshgrid(x, x, x, indexing="ij")
+    r = np.sqrt(X**2 + Y**2 + Z**2)
+    d = spline.redistance_samples(0.2 * (r - 3.0), h)
+    assert np.array_equal(d <= 0, r <= 3.0)
+    assert np.abs(d - (r - 3.0)).max() <= 0.5 * h
+    near = np.abs(r - 3.0) < h
+    assert np.abs(d - (r - 3.0))[near].max() < 0.1 * h
+
+
+def test_redistancing_keeps_a_thin_member_thin():
+    """The ridge of a member just past the cut level has no gradient; the
+    estimate there is capped at the crossings, or the member (0.62 mm
+    between crossings) came out 3.54 mm thick and distorted the design."""
+    from jig import spline
+    h, r = 2.5, 6.25
+    x = np.arange(-6, 7) * h
+    phi = np.broadcast_to(((0.48 - 0.5 * np.exp(-(x / 4.0) ** 2)) * 2 * r)[:, None, None],
+                          (x.size, 5, 5))
+    d = spline.redistance_samples(phi, h)[:, 2, 2]
+    xs = np.linspace(x[0], x[-1], 20001)
+    width = lambda f: np.count_nonzero(np.interp(xs, x, f) <= 0) * (xs[1] - xs[0])
+    assert width(phi[:, 2, 2]) == pytest.approx(0.62, abs=0.01)
+    assert width(d) < 0.8
+
+
+def test_a_grey_gap_reads_as_far_outside():
+    """The case that let a part in two pieces pass the voxel check: a flat
+    field just past the cut level (0.05 below it, times 2r) across a 6 mm
+    gap read 0.375 mm outside.  Redistanced, its middle is 3 mm out."""
+    from jig import spline
+    h, r = 1.0, 3.75
+    xt = np.full((31, 9, 9), 0.0)
+    xt[2:-2, 2:-2, 2:-2] = 0.9                       # material ...
+    xt[12:19, 2:-2, 2:-2] = 0.35                     # ... with a grey 6 mm gap (x = 12..18)
+    raw = (0.4 - xt) * 2 * r
+    d = spline.redistance_samples(raw, h)
+    assert raw[15, 4, 4] == pytest.approx(0.375)
+    assert d[15, 4, 4] == pytest.approx(3.5, abs=0.5 * h)   # midway; surface at ~11.6 and ~18.4
+
+
+def beam_study(gap: bool, symmetry=None):
+    """A 30 x 6 x 6 mm beam held at x = 0, loaded at x = 30; with ``gap``, a
+    4 mm cut at its middle leaves the loaded end loose."""
+    body = G.box_between((0, 0, 0), (30, 6, 6))
+    if gap:
+        body = G.Difference(body, G.box_between((13, -1, -1), (17, 7, 7)))
+    wall = jig.Region("wall", G.box_between((-0.1, -1, -1), (0.1, 7, 7)))
+    tip = jig.Region("tip", G.box_between((29.9, -1, -1), (30.1, 7, 7)))
+    return jig.Study(geometry=body, material=jig.materials.AL6061_T6,
+                     domain=jig.Domain((0, 0, 0), (30, 6, 6), voxel=1.0, symmetry=symmetry),
+                     supports=[jig.Fixed(wall, "xyz")], loads=[jig.Force(tip, (0, 0, -10))],
+                     objective=jig.Minimize(jig.Compliance()))
+
+
+@pytest.mark.parametrize("symmetry", [None, "y"])
+def test_load_path_finds_a_load_that_reaches_no_support(symmetry):
+    """theory §12.3: a loaded end cut off from the wall is found, on the half
+    model too (the plane's held normal is no support); the whole beam is
+    connected."""
+    for gap, loose in ((False, False), (True, True)):
+        an = beam_study(gap, symmetry).analysis("numpy")
+        ev = an.run({}, gradients=False)
+        n = an.discretization.unsupported_loads(ev.fields["rho"])
+        assert (n > 0) == loose
+
+
+def test_a_shape_in_two_pieces_fails_both_checks():
+    """The 40 mm cantilever after 12 iterations is two pieces: the voxel
+    check's load path and the body-fitted check both fail it, and the
+    report says why."""
+    pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
+    from test_events import stress_part
+    res = jig.generate(stress_part(), maxiter=12, check_voxel=2.5, check_rounds=0, verbose=False)
+    assert res.checks[0]["unsupported_loads"] > 0 and not res.checks[0]["feasible"]
+    assert res.validation is None and "touches no support" in res.validation_failure
+    report = res.report()
+    assert "[VIOLATED] load path" in report and "NO LOAD PATH" in report
+    from jig.sweep import judge
+    assert not judge(res.part, res, check_voxel=2.5)["feasible"]
+
+
 def test_generate_finds_a_stiff_layout_within_budget(tmp_path):
     part = small_part()
-    res = jig.generate(part, maxiter=120, beta_every=20, verbose=False)
+    res = jig.generate(part, maxiter=120, beta_every=20, verbose=False, validate=False)
     budget = part.constraints[0].limit
     assert res.final.responses["volume"] <= 1.03 * budget
     assert res.final.responses["compliance"] < 0.5 * res.initial.responses["compliance"]
@@ -265,7 +354,7 @@ def test_stress_constrained_generation_holds_on_the_shape():
     part.objective = jig.Minimize(jig.Volume())
     limit = 60.0
     part.constraints = [jig.MaxVonMises(ignore_near_bcs=2.5) <= limit]
-    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False, validate=False)
     assert res.checks and res.checks[res.chosen_round]["feasible"]
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < res.initial.responses["volume"]
@@ -289,7 +378,7 @@ def test_failure_index_constrained_generation_of_a_print_holds_on_the_shape():
     part.objective = jig.Minimize(jig.Volume())
     limit = 0.6
     part.constraints = [jig.MaxFailureIndex(ignore_near_bcs=2.5) <= limit]
-    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False)
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False, validate=False)
     assert res.checks and res.checks[res.chosen_round]["feasible"]
     assert res.checked["max_failure_index"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < res.initial.responses["volume"]
@@ -309,7 +398,7 @@ def test_stress_constrained_generation_saves_material_when_resolved():
     limit = 60.0
     part.constraints = [jig.MaxVonMises(ignore_near_bcs=1.25) <= limit]
     res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=0.833,
-                      check_rounds=2, verbose=False)
+                      check_rounds=2, verbose=False, validate=False)
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < 0.85 * res.initial.responses["volume"]
 
@@ -321,7 +410,7 @@ def test_report_keeps_responses_whose_label_has_brackets():
     pad = part.interfaces[1]
     part.monitor = [jig.Displacement(pad.region)]
     part.constraints = [jig.MaxVonMises() <= 500.0, jig.Volume() <= 1200.0]
-    res = jig.generate(part, maxiter=3, verbose=False)
+    res = jig.generate(part, maxiter=3, verbose=False, validate=False)
     report = res.report()
     assert "displacement[tip]" in report
     assert "max_von_mises[" not in report
@@ -332,7 +421,7 @@ def test_generate_does_not_change_the_part():
     part = small_part()
     part.constraints = [jig.MaxVonMises() <= 500.0]
     before = part.content_hash()
-    jig.generate(part, maxiter=3, verbose=False)
+    jig.generate(part, maxiter=3, verbose=False, validate=False)
     assert part.content_hash() == before
 
 

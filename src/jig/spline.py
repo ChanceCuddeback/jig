@@ -22,6 +22,8 @@ Two evaluators share the weights below:
 
 from __future__ import annotations
 
+import itertools
+
 import numpy as np
 from scipy import ndimage, sparse
 
@@ -167,6 +169,52 @@ def signed_distance(inside: np.ndarray, h: float) -> np.ndarray:
     distance is right to about ``h / 2``."""
     d = (ndimage.distance_transform_edt(~inside) - ndimage.distance_transform_edt(inside)) * h
     return d + np.where(inside, 0.5 * h, -0.5 * h)
+
+
+def redistance_samples(phi: np.ndarray, h: float) -> np.ndarray:
+    """The signed distance to the zero level set of a field sampled at
+    spacing ``h`` (a ``SampledField``'s values), at the same samples: the
+    reinitialization of a generated shape (theory §11.2).
+
+    Samples next to the surface (a sample of the other sign among their 26
+    neighbours) take the first-order estimate ``phi / |grad phi|`` (central
+    differences), capped at the nearest crossing interpolated linearly
+    towards those neighbours, ``min theta |o| h``: a point of the surface
+    is about that close.
+    The cap matters on the ridge of a thin member, where the gradient
+    vanishes; uncapped, a member 0.6 mm thick came out 3.5 mm thick.  The
+    crossings along grid lines are the usual initialization of fast
+    marching (Sethian 1999).  The rest take the exact Euclidean distance
+    transform of the inside region (``signed_distance``), right to about
+    ``h / 2``."""
+    phi = np.asarray(phi, float)
+    inside = phi <= 0
+    d = signed_distance(inside, h)
+    nearest = np.full(phi.shape, np.inf)          # distance to the nearest crossing
+    n = phi.ndim
+    for off in itertools.product((-1, 0, 1), repeat=n):
+        if not any(off):
+            continue
+        other = np.roll(phi, [-o for o in off], axis=range(n))
+        valid = np.ones(phi.shape, bool)          # no wrap-around at the ends
+        for a, o in enumerate(off):
+            edge = [slice(None)] * n
+            edge[a] = slice(-1, None) if o == 1 else slice(0, 1) if o == -1 else slice(0, 0)
+            valid[tuple(edge)] = False
+        cross = valid & ((other <= 0) != inside)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            theta = phi / (phi - other)
+        length = h * np.sqrt(sum(o * o for o in off))
+        nearest = np.where(cross, np.minimum(nearest, theta * length), nearest)
+    near = np.isfinite(nearest)
+    hi = nearest[near]                            # a point of the surface is this close
+    g = np.linalg.norm(np.stack(np.gradient(phi, h)), axis=0)[near]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        est = np.abs(phi[near]) / g               # first order, exact for a linear field
+    est = np.where(np.isfinite(est), est, hi)
+    d[near] = np.sign(phi[near]) * np.minimum(est, hi)
+    d[near & (phi == 0)] = 0.0
+    return d
 
 
 def fit_region(sdf, origin, h: float, shape: tuple, sigma: float = 0.0, fine: int = 4) -> np.ndarray:

@@ -45,17 +45,13 @@ removed (``_symmetry_holds``).
 
 from __future__ import annotations
 
-import os
-import tempfile
-import threading
 import time
-from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from .backends.base import Evaluation
-from .errors import ModelError
+from .errors import LoadPathError, ModelError
 from .physics.fem import VON_MISES
 from .physics.tet import (TetElastic, TetMesh, boundary_faces, face_areas, face_loads, nodal_average,
                           tet10_from_tet4, triangle_functions, TRI_L, TRI_W)
@@ -149,16 +145,16 @@ def tet_mesh(shape, values: dict, verts: np.ndarray, faces: np.ndarray, size: fl
     (an inclusion's) for the elements to conform to.  fTetWild then keeps
     its whole background mesh, cut along every surface, and the elements
     inside ``shape`` are kept by their centroids."""
-    import pytetwild
+    from . import tetwild
     from .backends.contour import project_to_surface
     diag = float(np.linalg.norm(verts.max(0) - verts.min(0)))
     for v, f in interfaces:
         faces = np.concatenate([faces, f + len(verts)]).astype(np.int32)
         verts = np.concatenate([verts, v])
-    with _scratch_cwd():     # fTetWild writes __tracked_surface.stl to the working directory
-        nodes, tets = pytetwild.tetrahedralize(verts, faces, edge_length_abs=size,
-                                               epsilon=envelope / diag, quiet=True,
-                                               disable_filtering=bool(interfaces))
+    # In a child process: fTetWild occasionally crashes, which would end ours (tetwild.py).
+    nodes, tets = tetwild.tetrahedralize(verts, faces, edge_length_abs=size,
+                                         epsilon=envelope / diag,
+                                         disable_filtering=bool(interfaces))
     if interfaces:
         tets = tets[shape.evaluate(nodes[tets].mean(1), values) < 0]
     if len(tets) == 0:
@@ -182,22 +178,6 @@ def tet_mesh(shape, values: dict, verts: np.ndarray, faces: np.ndarray, size: fl
                                  0.5 * size, iters=3)
     on = np.concatenate([corners, mids])
     return _move_keeping_valid(mesh, on, X[on])
-
-
-_CWD_LOCK = threading.Lock()
-
-
-@contextmanager
-def _scratch_cwd():
-    """Run the block in a temporary working directory (process-wide, so
-    one block at a time), for libraries that write files there."""
-    with _CWD_LOCK, tempfile.TemporaryDirectory(prefix="jig-") as d:
-        old = os.getcwd()
-        os.chdir(d)
-        try:
-            yield
-        finally:
-            os.chdir(old)
 
 
 # Normals further apart than this make a sharp edge (CAD's usual feature angle).
@@ -571,7 +551,7 @@ def _loose_pieces(mesh: TetMesh, fixed: np.ndarray, springs: np.ndarray, F: np.n
     if not loose.size:
         return loose, np.zeros(0)
     if np.abs(F.reshape(len(F), n, 3)[:, loose]).max() > 0:
-        raise ModelError("a piece of the part that carries a load touches no support: it would be "
+        raise LoadPathError("a piece of the part that carries a load touches no support: it would be "
                          "loose, so the body-fitted model cannot hold it")
     el_label = label[mesh.tets[:, 0]]
     pieces = np.unique(el_label[free[mesh.tets[:, 0]]])

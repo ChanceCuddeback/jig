@@ -19,6 +19,46 @@ O, BL, BA = 0.3, 10.0, 4.0
 AREA = BA * BA
 
 
+def cube_surface():
+    """A 4 mm cube's closed triangle surface."""
+    v = np.array([[x, y, z] for x in (0, 4) for y in (0, 4) for z in (0, 4)], float)
+    f = np.array([[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+                  [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]], np.int32)
+    return v, f
+
+
+def test_a_crash_of_ftetwild_is_retried_in_a_new_process(monkeypatch, tmp_path):
+    """fTetWild crashes now and then (2 in 130 meshings); it runs in a child
+    process, and a crash is retried there.  A Python error is reported,
+    not retried."""
+    import subprocess
+    from jig import tetwild
+    real, calls = subprocess.run, []
+
+    def crash_once(*a, **k):
+        calls.append(a)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(a[0], 0xC0000005, "", "access violation")
+        return real(*a, **k)
+
+    monkeypatch.setattr(tetwild.subprocess, "run", crash_once)
+    nodes, tets = tetwild.tetrahedralize(*cube_surface(), edge_length_abs=2.0, epsilon=1e-3)
+    assert len(calls) == 2 and len(tets) > 0
+    np.testing.assert_allclose(nodes.min(0), 0, atol=1e-6)
+    np.testing.assert_allclose(nodes.max(0), 4, atol=1e-6)
+
+    monkeypatch.setattr(tetwild.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a[0], 0xC0000005, "", "access violation"))
+    with pytest.raises(jig.SolverError, match="crashed 3 times"):
+        tetwild.tetrahedralize(*cube_surface(), edge_length_abs=2.0, epsilon=1e-3)
+
+    # The child reports a Python error (here: no input) as exit code 2, which
+    # is not retried.  (Bad input, such as faces that are not triangles,
+    # crashes fTetWild itself.)
+    assert tetwild._main(str(tmp_path)) == tetwild._PYTHON_ERROR
+    assert (tmp_path / "error.txt").read_text().startswith("FileNotFoundError")
+
+
 def face(name, axis, at, pad=0.1):
     lo, hi = [-99.0] * 3, [99.0] * 3
     lo[axis], hi[axis] = at - pad, at + pad

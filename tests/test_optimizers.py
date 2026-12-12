@@ -15,7 +15,7 @@ def stress_part():
     return p
 
 
-RUN = dict(maxiter=7, beta_every=2, verbose=False)
+RUN = dict(maxiter=7, beta_every=2, verbose=False, validate=False)
 
 
 def same_run(a, b):
@@ -95,7 +95,7 @@ def test_a_new_optimizer_plugs_in_through_the_hooks(monkeypatch):
     monkeypatch.setitem(O._OPTIMIZERS, "spy", Spy)
     seen = []
     res = jig.generate(stress_part(), optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
-                       check_rounds=1, refine_iters=2, verbose=False, on_event=seen.append)
+                       check_rounds=1, refine_iters=2, verbose=False, on_event=seen.append, validate=False)
     start = seen[0].data
     assert start["settings"]["optimizer"] == {"name": "spy", "step_size": 0.05}
     assert start["settings"]["move"] is None
@@ -118,7 +118,7 @@ def test_hooks_are_called_in_order_with_the_problem(monkeypatch):
     part = stress_part()
     part.constraints[0] = jig.MaxVonMises(name="s") <= 20.0    # fails a check: forces a round
     res = jig.generate(part, optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
-                       check_rounds=1, refine_iters=2, verbose=False)
+                       check_rounds=1, refine_iters=2, verbose=False, validate=False)
     calls = made[0].calls
     assert calls[0][0] == "setup" and calls[0][1] == res.design_map.n
     assert calls[0][2] == 8 + 1                       # 8 regional stress rows + compliance
@@ -199,7 +199,7 @@ def test_gcmma_through_generate_counts_its_inner_analyses():
 def test_oc_lowers_compliance_and_keeps_the_volume_limit():
     seen = []
     res = jig.generate(small_part(), optimizer="oc", maxiter=30, beta_every=8, verbose=False,
-                       on_event=seen.append)
+                       on_event=seen.append, validate=False)
     assert res.final.responses["volume"] <= 1200.0 * 1.005
     assert res.final.responses["compliance"] < 0.5 * res.history[0]["compliance"]
     assert all(e.data["optimizer"]["probes"] == 0 for e in seen if e.type == "evaluation")

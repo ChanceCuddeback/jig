@@ -213,7 +213,7 @@ def test_held_weights_drop_only_the_stress_weight_term():
 @pytest.fixture(scope="module")
 def density_result():
     part = small_part()
-    return jig.generate(part, maxiter=10, verbose=False)
+    return jig.generate(part, maxiter=10, verbose=False, validate=False)
 
 
 def test_refine_returns_a_spline_part_and_leaves_the_input_alone(density_result):

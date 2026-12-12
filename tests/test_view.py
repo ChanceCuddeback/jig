@@ -66,7 +66,7 @@ def test_void_stress_never_colours_the_surface():
 def recorded(tmp_path_factory):
     root = tmp_path_factory.mktemp("runs")
     jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1,
-                 refine_iters=3, verbose=False, on_event=jig.Recorder(root, fields_every=3))
+                 refine_iters=3, verbose=False, on_event=jig.Recorder(root, fields_every=3), validate=False)
     jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=2, verbose=False,
                  on_event=jig.Recorder(root))
     runs = jig.list_runs(root)
@@ -156,9 +156,9 @@ def test_shape_stage_view_draws_the_stage_on_its_grid(tmp_path, how):
     "analysis" grid)."""
     if how == "generate":
         jig.generate(stress_part(), maxiter=3, check_voxel=2.5, check_rounds=0, shape_stage=True,
-                     shape_iters=2, shape_voxel=2.5, verbose=False, on_event=jig.Recorder(tmp_path))
+                     shape_iters=2, shape_voxel=2.5, verbose=False, on_event=jig.Recorder(tmp_path), validate=False)
     else:
-        res = jig.generate(stress_part(), maxiter=3, verbose=False)
+        res = jig.generate(stress_part(), maxiter=3, verbose=False, validate=False)
         jig.refine(res, iters=2, voxel=2.5, check_voxel=2.5, check_rounds=0, verbose=False,
                    on_event=jig.Recorder(tmp_path))
     v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))

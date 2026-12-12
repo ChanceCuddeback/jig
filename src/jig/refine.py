@@ -27,7 +27,8 @@ from .optimize import retarget, verify
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .responses import Maximize, StressResponse
 from .threads import serial_blas
-from .topology import GenerationResult, _value, _violation, compose, generated_field, split_stress
+from .topology import (GenerationResult, _value, _violation, compose, generated_field, judge_check,
+                       split_stress)
 
 
 @dataclass(eq=False)
@@ -336,17 +337,18 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         for rnd in range(check_rounds + 1):
             ev = verify(part.to_study(shape), {}, check_voxel, backend)
             model = {c_.response.label: _value(final, c_.response.label) for c_ in part.constraints}
-            shape_vals = {k: _value(ev, k) for k in ev.responses}
-            viol = [_violation(c_, shape_vals[c_.response.label]) for c_ in part.constraints]
-            feasible = all(v <= check_tol for v in viol)
+            verdict = judge_check(part.constraints, ev, check_tol)
+            shape_vals, feasible = verdict["check"], verdict["feasible"]
             checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
-                           "model": model, "check": shape_vals, "feasible": feasible})
+                           "model": model, **verdict})
             if emit.active:
                 cgrid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", sym)
                 emit.emit("check", {"round": rnd, "stage": "shape", "iterations": len(history),
                                     "voxel": check_voxel, "grid": cgrid,
                                     "targets": targets_by_label(), "model": model,
-                                    "shape": shape_vals, "feasible": feasible}, fields_of(ev))
+                                    "shape": shape_vals, "feasible": feasible,
+                                    "unsupported_loads": verdict["unsupported_loads"]},
+                          fields_of(ev))
             score = sign * shape_vals[obj]
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, final, shape, converged, message)
