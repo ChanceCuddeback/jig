@@ -775,9 +775,11 @@ the compressed side of the beam and σ/X_x on the stretched side, within
 
 The generative example runs in printed PLA with `--material pla` (300 N,
 failure index ≤ 1/1.5, 1 mm). Its shape checks feasible at 1 mm, at
-25.0 g (index 0.610); the body-fitted check's unaveraged peak, 0.722, is
-over the limit. With heat-set inserts (`--mount inserts`) the voxel check
-passes at 0.663 and the body-fitted check fails it (0.77 to 0.89). See
+25.0 g (index 0.610); the body-fitted check reads 0.538 (unaveraged
+0.628), though an earlier meshing's unaveraged peak, 0.722, was over the
+limit. With heat-set inserts (`--mount inserts`) the voxel check passes
+at 0.663 and the body-fitted check fails it (0.75 to 0.89 over seven
+meshings). See
 [its README](examples/bracket_generative/README.md#printed-in-pla).
 
 ### Symmetry
@@ -857,7 +859,7 @@ deflection ≤ 0.6 mm, least mass.
 The generated shape's peak is not converged: it sits on a sharp edge at its
 bolt bosses and climbs as the grid refines, 104 MPa at 2 mm to 127 MPa at
 0.8 mm. The body-fitted check that `generate` runs after it agrees on mass
-and deflection (69.8 g, 0.307 mm) and reads the peak at 104 MPa (131
+and deflection (69.8 g, 0.307 mm) and reads the peak at 108 MPa (138
 unaveraged). Each example's README has the grid study.
 
 The parametric design's peak, on the underside of its strut, scatters

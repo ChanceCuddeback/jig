@@ -80,7 +80,7 @@ Both designs on a 3.3 mm density grid (thinnest member `min_feature` =
 | Motor movement, `vertical` | 0.068 mm (≤ 0.1) | 0.094 mm |
 | Motor movement, `fore_aft` | 0.018 mm | 0.038 mm |
 | Motor movement, `lateral` | 0.060 mm (≤ 0.1) | 0.255 mm (**fails**, 2.5×) |
-| Body-fitted check (default size) | 1.85 mm: worst peak 129 MPa (138 unaveraged), movement 0.071 / 0.019 / 0.066 mm | 1.71 mm: movement `vertical` 0.096 mm |
+| Body-fitted check (default size) | 1.85 mm: worst peak 122 MPa (137 unaveraged), movement 0.071 / 0.019 / 0.066 mm | 1.71 mm: movement `vertical` 0.097 mm |
 | Run time | 29 min: 24 in the optimization (380 iterations, four check rounds; round 0 returned), 4.7 in the body-fitted check | 23 min: 15 in the optimization (380 iterations, four rounds), 6.7 in the body-fitted check |
 
 The mount designed for gravity alone is two flat A-frames, one at each side,
@@ -129,8 +129,9 @@ The same two shapes on other check grids:
   side at 1.67 mm): a sharp inside corner where a member meets a boss,
   whose elastic stress has no finite limit, so the reading is set by the
   grid (the [generative bracket](../bracket_generative/)'s bolt bosses do
-  the same). The body-fitted check reads the worst case at 129 MPa (138
-  unaveraged). Treat the stress there as unresolved, and round that
+  the same). The body-fitted check reads the worst case at 122 MPa (137
+  unaveraged; an earlier meshing read 129 and 138). Treat the stress
+  there as unresolved, and round that
   junction before relying on it.
 * The single-case design fails for a reason no grid changes: its lateral
   movement is 2.5 to 2.7 times the limit on every grid.
@@ -141,6 +142,10 @@ members run along the edge of the design space. It carries no load;
 delete it before printing. It comes from cutting the density field into a
 shape next to the domain boundary, where the fill ramp is cut in half
 (theory §13.2), not from the load cases. The single-case STL is one piece.
+The body-fitted check's surface, contoured at 0.92 mm, has six such
+slivers, 0.6 to 0.95 mm thick, near y = 1.7 mm; fTetWild keeps four of
+them (5.7 mm³ in all), and the report lists them as `LOOSE`: held still
+and counted in the mass (about 0.04 g), they change no reading.
 
 ## How the loads are declared
 

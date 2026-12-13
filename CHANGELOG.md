@@ -11,8 +11,17 @@
   five shapes from 0.43% to 0.27% at 1 mm. On smooth convex surfaces the
   mesh now sits slightly outside (sphere: +0.25% volume at 1 mm, was
   +0.13%). Non-manifold edges are unchanged. The body-fitted check builds
-  its surface this way; on the generated brackets its readings moved
-  within the fTetWild mesh scatter (theory §13.2 item 14).
+  its surface this way; on the generated brackets its stress readings
+  moved by −13% to +18%, against a scatter of about 15% between fTetWild
+  meshings of one surface (theory §13.2 item 14), so one meshing each
+  cannot tell the surface's effect from the mesh's. The examples'
+  body-fitted readings, re-run on the same shapes at the same sizes:
+  bracket 104 → 108 MPa (unaveraged 131 → 138); `--goal stiffness`
+  106 → 107 MPa; `--mount bolts` 103 → 122 MPa (122 → 126); PLA index
+  0.589 → 0.538 (unaveraged 0.722 → 0.628, now under the limit); PLA with
+  inserts 0.891 → 0.776, still failing; motor mount 129 → 122 MPa, with
+  four loose slivers (5.7 mm³) now kept in its mesh. Deflections and
+  masses moved by under 1%.
 * **`method="surface-nets"` is removed.** Nothing used it; use
   `"dual-contouring"` or `"mc"`.
 * **`jig.validate`: the body-fitted check.** It analyses the exported

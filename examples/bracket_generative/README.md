@@ -65,7 +65,7 @@ at its default size, 1.38 mm here, it is about 100,000 elements.
 | | Generated shape, checked at 1 mm | Same shape, body-fitted at 1.38 mm | Parametric optimum, checked at 1 mm |
 |---|---|---|---|
 | Mass | **70 g** | 69.8 g | 114 g |
-| Peak surface von Mises | 122 MPa (≤ 133) | 104 MPa (131 unaveraged) | 131 MPa (≤ 133) |
+| Peak surface von Mises | 122 MPa (≤ 133) | 108 MPa (138 unaveraged) | 131 MPa (≤ 133) |
 | Tip deflection | 0.308 mm (≤ 0.6) | 0.307 mm | 0.392 mm (≤ 0.6) |
 
 The run renders this shape to `out/mass/bracket_generative.png` and writes it
@@ -98,7 +98,7 @@ faces): the upper ones at 1.25 and 1 mm (z ≈ 73 mm), the lower ones at
 sharp re-entrant edge does: elastic stress there has no finite limit, so
 the reading is set by the grid. That is likely the junction of the boss and
 the member it feeds. At 0.8 mm the shape reads 127 MPa, 4.5% under the
-limit, and the body-fitted check's unaveraged peak is 131 MPa. Treat the
+limit, and the body-fitted check's unaveraged peak is 138 MPa, over it. Treat the
 stress at the bosses as unresolved: round that edge (a larger `boss`, or a
 fillet on the generated shape) before relying on it.
 
@@ -156,16 +156,19 @@ Caveats:
   [Analysis model](../../README.md#analysis-model)). The body-fitted check
   after it is a second, independent model of the same shape. Neither is a
   sign-off for a stress at a sharp edge: the two agree on deflection
-  (0.308 and 0.307 mm) but not on the boss peak (122 and 104 MPa, 131
-  unaveraged), because neither resolves it.
+  (0.308 and 0.307 mm) but not on the boss peak (122 and 108 MPa, 138
+  unaveraged), because neither resolves it. The body-fitted readings
+  also scatter from one meshing to the next: 104 MPa (131) before dual
+  contouring's crossings were made exact, 108 MPa (138) after, on the
+  same shape at the same size (theory §13.2 item 14).
 
 `--goal stiffness` (least compliance for at most 100 g; stress monitored,
 not constrained; 200 iterations, 6.5 minutes, 3.2 of them in the
 body-fitted check) writes to `out/stiffness/`. Checked at 1 mm it reaches
 0.242 mm at 99.4 g, stiffer than the stress-limited part, but peaks at
 136 MPa, over the 133 MPa limit: a stiffness optimum is not a strength
-optimum. The body-fitted check (1.55 mm) agrees on deflection, 0.244 mm,
-and reads the peak at 106 MPa (131 unaveraged). That peak was not
+optimum. The body-fitted check (1.55 mm) agrees on deflection, 0.246 mm,
+and reads the peak at 107 MPa (132 unaveraged). That peak was not
 grid-studied; read it with the boss-edge caveat above.
 
 ## How it is held: `--mount`
@@ -193,7 +196,7 @@ columns are the runs above and in "Printed in PLA" below.
 |---|---|---|---|---|
 | Mass | 70 g | 70 g | 25 g | 30 g |
 | Stress, voxel check at 1 mm | 122 MPa | 117 MPa (≤ 133) | index 0.610 | index 0.663 (≤ 0.667) |
-| Stress, body-fitted (unaveraged) | 104 MPa (131) | 103 MPa (122) | index 0.589 (0.722) | index **0.891 (1.17): fails** |
+| Stress, body-fitted (unaveraged) | 108 MPa (138) | 122 MPa (126) | index 0.538 (0.628) | index **0.776 (0.815): fails** |
 | Tip deflection | 0.308 mm | 0.308 mm | 0.804 mm | 0.576 mm |
 | Fixings, upper | — | tension 6.13 kN (≤ 7.78), clamp 3.73 kN (≥ 1) | — | pull-out 181 N (≤ 1000) |
 | Fixings, lower | — | tension 5.85 kN, clamp 8.25 kN | — | pushed in, 182 N |
@@ -204,10 +207,12 @@ The 3 kN at the tip pulls the upper bolts by only 0.13 kN over their
 preload and takes 2.27 kN off the upper faces' clamp: a load factor
 $\Phi$ = 0.13 / (0.13 + 2.27) = 0.054. The inserts see about 180 N each.
 **The PLA bracket with inserts fails its body-fitted check.** The voxel
-check passes it at 0.663, 0.6% under the limit, but three meshings of
-the same shape at 1.35 mm read the failure index at 0.891, 0.785 and 0.765
-(unaveraged 1.17, 1.11 and 0.772): fTetWild's mesh differs from run to
-run, and every reading is over 0.667. In the third, the peak is not at an
+check passes it at 0.663, 0.6% under the limit, but every meshing of the
+same shape reads the failure index over 0.667: 0.776 (unaveraged 0.815)
+at 1.35 mm with the current surface; 0.891, 0.785 and 0.765 at 1.35 mm
+before dual contouring's crossings were made exact; and 0.753 to 0.808
+at 1.25 to 1.45 mm with either. fTetWild's mesh differs from run to run,
+so the reading scatters by about 15%. In one meshing the peak is not at an
 insert but on the top face of the top chord, mid-span (x ≈ 41 to 46 mm,
 1.2 mm below the top of the design space at z = 80 mm), a smooth surface
 where the voxel check reads 13 to 26% lower. That is likely the domain
@@ -215,7 +220,8 @@ boundary, where a face loses half its fill ramp (theory §13.2).
 `generate` reports the design as `[VIOLATED]`. The correction rounds
 retarget from the voxel check only, so they cannot see this; until they
 can retarget from the body-fitted check, tighten the limit by the ratio
-(about 0.667 × 0.663 / 0.891 = 0.50) and run again, and treat the 30 g as
+(about 0.667 × 0.663 / 0.891 = 0.50, from the highest reading) and run
+again, and treat the 30 g as
 unproven.
 
 The bolted version comes out at 69.5 g against the clamped 69.8 g: the
@@ -246,9 +252,11 @@ On the 2.5 mm grid (380 iterations, 12 minutes: 8.0 in the optimization,
 4.2 in the body-fitted check), the run returns its first round, checked at
 1 mm: 25.0 g, failure index 0.610 (limit 0.667), tip deflection 0.804 mm
 (limit 1.0). The body-fitted check at 1.27 mm agrees on deflection
-(0.803 mm) and reads the index at 0.589, but its unaveraged peak, 0.722,
-is over the limit: the averaged and unaveraged readings straddle the limit,
-so treat the margin as unresolved. Rounds 1 and 2 checked at 0.965 and
+(0.803 mm) and reads the index at 0.538 (unaveraged 0.628), both under
+the limit. An earlier meshing of the same shape, before dual
+contouring's crossings were made exact, read 0.589 with an unaveraged
+peak of 0.722, over it; with mesh scatter of that size, treat the margin
+as unresolved. Rounds 1 and 2 checked at 0.965 and
 1.04, over the limit, at 23 to 24 g; round 3 over-corrected to 33.0 g at
 0.420. The density model read the index 28 to 67% low against the shape.
 
