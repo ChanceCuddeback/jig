@@ -33,7 +33,7 @@ def test_every_method_gives_a_closed_outward_mesh(method):
 
 
 def test_realize_takes_the_method_and_rejects_unknown_ones():
-    mesh = jig.realize(SPHERE, {}, DOMAIN, resolution=2.0, method="surface-nets")
+    mesh = jig.realize(SPHERE, {}, DOMAIN, resolution=2.0, method="dual-contouring")
     assert isinstance(mesh, TriMesh) and len(mesh.faces) > 0
     with pytest.raises(ValueError, match="method must be one of"):
         jig.realize(SPHERE, {}, DOMAIN, resolution=2.0, method="nope")

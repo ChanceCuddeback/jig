@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* **Dual contouring follows Ju et al. (2002).** Each edge crossing is now
+  the root of the SDF on the edge (Illinois method), not the linear
+  interpolation of the two samples, and the QEF drops singular values
+  below 0.1 as the paper does, not eigenvalues below 10% of the largest.
+  The median distance from sharp edges to the mesh falls from about
+  0.05 h to 0.003–0.008 h, and the mean volume error over the benchmark's
+  five shapes from 0.43% to 0.27% at 1 mm. On smooth convex surfaces the
+  mesh now sits slightly outside (sphere: +0.25% volume at 1 mm, was
+  +0.13%). Non-manifold edges are unchanged. The body-fitted check builds
+  its surface this way; on the generated brackets its readings moved
+  within the fTetWild mesh scatter (theory §13.2 item 14).
+* **`method="surface-nets"` is removed.** Nothing used it; use
+  `"dual-contouring"` or `"mc"`.
 * **`jig.validate`: the body-fitted check.** It analyses the exported
   shape again on 10-node tetrahedra that follow its surface, using
   published methods only: dual contouring, fTetWild, SOLID187/C3D10

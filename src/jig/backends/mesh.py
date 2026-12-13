@@ -76,8 +76,8 @@ def realize_mesh(shape, values: dict, domain, resolution: float = 1.0,
     """Mesh the zero level set of ``shape`` inside the domain box.
 
     ``method`` is one of ``contour.METHODS``: ``"mc"`` (marching cubes, the
-    default), ``"mc-lorensen"``, ``"mc-project"``, ``"surface-nets"`` or
-    ``"dual-contouring"``; see ``jig.backends.contour``."""
+    default), ``"mc-lorensen"``, ``"mc-project"`` or ``"dual-contouring"``;
+    see ``jig.backends.contour``."""
     from . import contour
 
     if method not in contour.METHODS:
@@ -95,9 +95,7 @@ def realize_mesh(shape, values: dict, domain, resolution: float = 1.0,
         if method == "mc-project":
             verts = contour.project_to_surface(shape, values, verts, h)
     else:
-        verts, faces = contour.dual_contour(
-            field, h, "qef" if method == "dual-contouring" else "mean",
-            shape=shape, values=values, origin=origin)
+        verts, faces = contour.dual_contour(field, h, shape, values, origin)
     mesh = TriMesh(verts, faces)
     if mesh.volume() < 0:  # make normals point outward
         mesh.faces = mesh.faces[:, ::-1].copy()

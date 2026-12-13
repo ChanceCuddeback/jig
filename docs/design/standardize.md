@@ -3,9 +3,9 @@
 Status: **accepted** (2026-12-10). Steps 1, 2 and 3 are done: step 3,
 the body-fitted check, is built as `jig.validate` and
 `generate(validate=...)`, and CalculiX is packaged (§2.5). Of step 4,
-order 1 (items 4a, 4e, 4i and 4k, wording only) is done; the rest is not
-built. Decisions are listed in §5. D2 and D3 are decided; the rest stand
-as proposed.
+orders 1 to 3 (items 4a to 4e, 4i to 4k) are done; 4g (order 6) is not
+built. Decisions are listed in §5. D2, D3 and D4 are decided; the rest
+stand as proposed.
 
 ## 1. The goal, and what "standard" means
 
@@ -177,6 +177,16 @@ per step, on the crossed edges only. The strict `xfail` in
 `benchmarks/surfaces.py` is re-run, and theory §11.1 item 4 and §13.2
 item 12 take the new numbers. Results move: only meshes made with
 `method="dual-contouring"`, which is not the default. No analysis moves.
+**Done (2026-12-12):** `edge_roots`, the Illinois method (Dowell &
+Jarratt 1971), up to 16 steps with an early stop; edges to the closing
+layer keep (11.4). The `xfail` passes. Benchmark, mean of five shapes at
+1 mm: edge median 0.050 → 0.008 h, volume error 0.43% → 0.27%; but the
+sphere's volume error rose from +0.13% to +0.25% (tangent planes of
+exact crossings meet outside a convex surface). *Correction:* analysis
+does move, because the body-fitted check (step 3, built since) contours
+with dual contouring. On the PLA-with-inserts bracket, three meshings
+read 0.762, 0.774, 0.753 before and 0.787, 0.760, 0.808 after; fTetWild
+alone gave 0.762 and 0.890 at the same size, so no change is resolved.
 
 **4c. Dual contouring's truncation threshold.** jig drops eigenvalues of
 $\mathbf A$ below 0.1 of the largest. Ju et al. truncate small singular
@@ -184,7 +194,11 @@ values of the QEF's matrix, and the eigenvalues of $\mathbf A$ are those
 singular values squared. The proposal is to read Ju et al. §2.3 and
 Lindstrom (2000), which it cites, for the exact rule, and match it; if
 they differ, state the difference in §11.1. Results move: dual-contouring
-meshes only.
+meshes only. **Done (2026-12-12):** Ju et al. §2.3 truncate singular values
+"with a magnitude of less than 0.1", absolute, citing Kobbelt et al. 2001
+and Lindstrom 2000; jig now drops eigenvalues of $\mathbf A$ below 0.01
+(`QEF_TRUNCATION`). Alone it changes the benchmark's volume errors by at
+most 0.013 points; the crossings (4b) make the difference.
 
 **4d. Non-manifold dual contouring: label the method experimental.**
 Manifold dual contouring (Schaefer, Ju & Warren 2007) is the published
@@ -193,7 +207,11 @@ proposal is to mark `dual-contouring` experimental in `realize`'s
 docstring and the README. Implement the manifold version only if a user
 needs sharp edges and a printable mesh together. PicoGK's OpenVDB meshing
 (Museth 2013) is the other route once its backend has been run (it is
-written but has never been run).
+written but has never been run). **Done differently (D4):** not labelled
+experimental, since the default body-fitted check depends on it; the
+`contour` docstring, theory §11.1 and the README say it is closed but not
+always manifold, fine for analysis (fTetWild accepts it) and not always
+for printing.
 
 **4e. "Surface nets": rename to what it is.** The code places each vertex
 at the mean of its crossings, which is the common "naive surface nets".
@@ -202,6 +220,7 @@ proposal is to keep the method, describe it in §11.1 and the docstring as
 naive surface nets (Gibson 1998 without the relaxation), and keep the
 name `surface-nets` for compatibility. Results move: no. **Done:** theory
 §11.1 and §13.4, and the `contour` module and `dual_contour` docstrings.
+**Superseded (D4):** `surface-nets` was later dropped; nothing used it.
 
 **4f. Filter at a symmetry plane: not included (D3).** The filter
 truncates at the plane and renormalizes (§13.2 item 6), where a full
@@ -247,8 +266,8 @@ no standard one to adopt. Results move: no. **Done:** theory §9.5 and
 | Order | Item | Size | Moves results | Status |
 |---|---|---|---|---|
 | 1 | 4e, 4i, 4k, 4a: wording in §11.1, §13.4 and docstrings | hours | no | done |
-| 2 | 4j: region-selection test | hours | no | |
-| 3 | 4b, 4c, then 4d: exact crossings, threshold, label | 1–2 days | dual-contouring meshes | |
+| 2 | 4j: region-selection test | hours | no | done |
+| 3 | 4b, 4c, then 4d: exact crossings, threshold, label | 1–2 days | dual-contouring meshes, so the body-fitted check | done; `surface-nets` dropped (D4) |
 | 4 | §2.5: package CalculiX, amend the architecture rule | open until the packaging option is chosen | no | done (`jig-install-calculix`) |
 | 5 | Step 3: body-fitted check, with §2.2's tests | the body-fitted note's work plan, about 2 weeks (*estimate*) | adds `validate`; existing numbers unchanged when off | done (`jig.validate`, `generate(validate=...)`) |
 | 6 | 4g with P8 | open research | yes | |
@@ -267,10 +286,12 @@ land before the first CalculiX test in item 5.
   packaged is open (§2.5).
 * **D3. Symmetry filter (4f).** Decided 2026-12-10: not included. The
   filter keeps truncating at the plane, documented as adapted.
-* **D4. Dual contouring (4b–4d).** Proposed: fix the crossings and the
-  threshold, and label the method experimental. The alternative is to
-  drop `dual-contouring` and `surface-nets` and keep only marching cubes
-  (scikit-image), which is standard as it is.
+* **D4. Dual contouring (4b–4d).** Decided 2026-12-12: fix the crossings
+  and the threshold, and drop `surface-nets`. Dual contouring stays,
+  because the body-fitted check builds its surface with it (it keeps the
+  sharp edges marching cubes bevels). It is labelled as closed but not
+  always manifold, fine for analysis and not always for printing, rather
+  than experimental, since the default check depends on it.
 * **D5. Reference codes.** top3d ("educational use") and mmapy (GPL-3.0)
   are not copied into the repo. The tests restate their formulas and
   constants. Proposed: keep it that way. Do not add mmapy as a test

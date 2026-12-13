@@ -18,7 +18,7 @@ from scipy.optimize import minimize
 
 from jig.backends.contour import dual_contour
 from jig.backends.mesh import sample_sdf
-from jig.geometry import box_between
+from jig.geometry import Sphere, box_between
 from jig.mma import GCMMA, MMA
 from jig.optimizers import ConstraintInfo, OCOptimizer, Problem
 from jig.physics.discretize import remote_nodal_forces
@@ -345,47 +345,22 @@ def test_spline_field_is_scipys_cubic_b_spline():
 
 
 # ---------------------------------------------------------------------------
-# Surface extraction: surface nets (Gibson 1998), dual contouring (Ju et al. 2002)
+# Surface extraction: dual contouring (Ju et al. 2002)
 # ---------------------------------------------------------------------------
 
 _CELL_EDGES = [((0, 0, 0), a, (o1, o2)) for a in range(3) for o1 in (0, 1) for o2 in (0, 1)]
 
 
-def surface_nets_vertices(f):
-    """One vertex per cell the surface crosses, at the mean of the
-    crossings (linear interpolation) on the cell's twelve edges."""
-    out = []
-    for cell in np.ndindex(*(np.array(f.shape) - 1)):
-        pts = []
-        for _, a, (o1, o2) in _CELL_EDGES:
-            b, c = (a + 1) % 3, (a + 2) % 3
-            n0 = np.array(cell)
-            n0[b] += o1
-            n0[c] += o2
-            n1 = n0.copy()
-            n1[a] += 1
-            f0, f1 = f[tuple(n0)], f[tuple(n1)]
-            if (f0 < 0) != (f1 < 0):
-                pts.append(n0 + (f0 / (f0 - f1)) * (n1 - n0))
-        if pts:
-            out.append(np.mean(pts, 0))
-    return np.array(out)
-
-
-def test_surface_nets_put_each_vertex_at_the_mean_of_its_crossings():
-    rng = np.random.default_rng(4)
-    f = rng.normal(size=(7, 6, 8)) + 0.3
-    f[[0, -1]] = f[:, [0, -1]] = f[:, :, [0, -1]] = 1.0             # outside at the border
-    verts, _ = dual_contour(f, 1.0, "mean")
-    np.testing.assert_allclose(verts, surface_nets_vertices(f), atol=1e-12)
-
-
 def qef_vertices(f, origin, shape):
-    """Dual contouring's vertices restated (theory manual (11.6)-(11.7)):
+    """Dual contouring's vertices restated (theory manual (11.4)-(11.7)):
     per crossed cell, the minimizer of sum_i (n_i . (x - p_i))^2 about the
-    mass point c, x = c + A^+ (b - A c), with A's eigenvalues below 0.1 of
-    its largest dropped, clamped to the cell.  The crossings p_i are
-    interpolated linearly; n_i is the SDF's normal there."""
+    mass point c, x = c + A^+ (b - A c), clamped to the cell.  Ju et al.
+    (2002, §2.3) truncate the singular values below 0.1 of the matrix whose
+    rows are the n_i, so A = sum n_i n_i^T drops eigenvalues below 0.01.
+    The crossings p_i are the exact roots of the SDF on each edge (Brent's
+    method here); n_i is the SDF's unit normal there."""
+    from scipy.optimize import brentq
+
     from jig.backends.contour import sdf_gradient
     out = []
     for cell in np.ndindex(*(np.array(f.shape) - 1)):
@@ -399,7 +374,10 @@ def qef_vertices(f, origin, shape):
             n1[a] += 1
             f0, f1 = f[tuple(n0)], f[tuple(n1)]
             if (f0 < 0) != (f1 < 0):
-                pts.append(n0 + (f0 / (f0 - f1)) * (n1 - n0))
+                x0, x1 = n0 + origin, n1 + origin
+                t = brentq(lambda s: shape.evaluate((x0 + s * (x1 - x0))[None], {})[0],
+                           0.0, 1.0, xtol=1e-14)
+                pts.append(n0 + t * (n1 - n0))
         if not pts:
             continue
         p = np.array(pts)
@@ -408,35 +386,53 @@ def qef_vertices(f, origin, shape):
         A = nrm.T @ nrm
         rhs = (nrm * np.einsum("ij,ij->i", nrm, p)[:, None]).sum(0)
         w, V = np.linalg.eigh(A)
-        winv = np.where(w > 0.1 * w[-1], 1 / np.where(w > 0.1 * w[-1], w, 1), 0)
+        winv = np.where(w >= 0.01, 1 / np.where(w >= 0.01, w, 1), 0)
         mean = p.mean(0)
         x = mean + V @ (winv * (V.T @ (rhs - A @ mean)))
         out.append(np.clip(x, cell, np.array(cell) + 1) + origin)
     return np.array(out)
 
 
-def test_dual_contouring_vertices_minimize_the_qef():
+@pytest.mark.parametrize("which", ["box", "sphere"])
+def test_dual_contouring_vertices_minimize_the_qef(which):
+    """On the box only whole directions are dropped; on the sphere the
+    normals of a cell spread by about h / R, which is where an absolute and
+    a relative truncation differ.  Both shapes stay clear of the border
+    samples, whose edges keep the linear crossing."""
     lo, hi = np.array([1.3, 1.4, 1.35]), np.array([6.3, 5.45, 4.7])
-    box = box_between(lo, hi)
-    field, origin = sample_sdf(box, {}, lo - 1.17, hi + 1.0, 1.0)    # no node on a face
-    verts, _ = dual_contour(field, 1.0, "qef", shape=box, values={}, origin=origin)
-    np.testing.assert_allclose(verts, qef_vertices(field, origin, box), atol=1e-12)
+    shape = box_between(lo, hi) if which == "box" else Sphere((3.8, 3.43, 3.02), 1.8)
+    field, origin = sample_sdf(shape, {}, lo - 1.17, hi + 1.0, 1.0)  # no node on a face
+    verts, _ = dual_contour(field, 1.0, shape, {}, origin)
+    np.testing.assert_allclose(verts, qef_vertices(field, origin, shape), atol=1e-7)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "crossings are interpolated linearly between samples; Ju et al. take exact "
-    "intersections (Hermite data). Where the SDF bends along a grid edge, near "
-    "the box's edges, a crossing lands up to 0.08 h off the face and the "
-    "vertex up to 0.15 h off the box (theory manual §13.4)"))
 def test_dual_contouring_puts_every_vertex_on_a_box_and_one_on_each_corner():
     """Ju et al. (2002): with exact Hermite data, flat-face vertices stay on
     their face, edge vertices move onto the edge and corner vertices onto
-    the corner."""
+    the corner.  (Linear crossings left vertices up to 0.15 h off this box.)"""
     lo, hi = np.array([1.3, 1.4, 1.35]), np.array([6.3, 5.45, 4.7])
     box = box_between(lo, hi)
     field, origin = sample_sdf(box, {}, lo - 1.17, hi + 1.0, 1.0)    # no node on a face
-    verts, _ = dual_contour(field, 1.0, "qef", shape=box, values={}, origin=origin)
-    np.testing.assert_allclose(box.evaluate(verts, {}), 0.0, atol=1e-6)
+    verts, _ = dual_contour(field, 1.0, box, {}, origin)
+    np.testing.assert_allclose(box.evaluate(verts, {}), 0.0, atol=1e-9)
     corners = np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
     nearest = np.linalg.norm(corners[:, None] - verts[None], axis=2).min(1)
-    np.testing.assert_allclose(nearest, 0.0, atol=1e-6)
+    # the box's zero set is rounded by 1e-6 mm at its corners: ops.length
+    # takes sqrt(s + 1e-12), so each corner vertex lands 1e-6 in along every axis
+    np.testing.assert_allclose(nearest, np.sqrt(3) * 1e-6, atol=1e-8)
+
+
+def test_edge_roots_converge_where_false_position_stalls():
+    """The Illinois method (Dowell & Jarratt 1971) on g(t) = sqrt(t^2 + d^2) - r
+    with the root near the minimum, the near-tangent edge that regula falsi
+    alone takes hundreds of steps on; and on a linear g, one step."""
+    from jig.backends.contour import edge_roots
+    d, r = np.array([0.05, 0.3, 0.0]), np.array([0.0501, 0.9, 0.5])
+    root = np.sqrt(r**2 - d**2)
+    g = lambda k, t: np.sqrt(t**2 + d[k] ** 2) - r[k]        # noqa: E731
+    t = edge_roots(g, g(np.arange(3), np.zeros(3)), g(np.arange(3), np.ones(3)), 1e-12)
+    np.testing.assert_allclose(t, root, atol=1e-9)
+    calls = []
+    lin = lambda k, t: (calls.append(1), t - 0.3)[1]           # noqa: E731
+    np.testing.assert_allclose(edge_roots(lin, np.array([-0.3]), np.array([0.7]), 1e-12), 0.3)
+    assert len(calls) == 1

@@ -210,16 +210,17 @@ the sampled SDF becomes triangles. The methods are defined in
 shapes whose volume, area and edges are known exactly. The shapes are a
 sphere, a cylinder, and a box, a plate with a bolt hole and a 1.5 mm wall,
 the last three turned off the grid axes. The table gives means over those
-five shapes from one run of the script. Distances are in units of `h`.
+five shapes from one run of the script; the `dual-contouring` rows are
+from a later run, after its crossings were made exact. Distances are in
+units of `h`.
 
 | `method` | h | Volume error | Hausdorff | Median distance from sharp edges | Slivers (< 10°) | Valid on all 5 shapes |
 |---|---|---|---|---|---|---|
 | `mc` (default) | 1 mm | 1.50% | 0.53 h | 0.37 h | 10% | yes |
 | | 0.25 mm | 0.095% | 0.47 h | 0.37 h | 12% | yes |
 | `mc-project` | 0.25 mm | 0.085% | 0.46 h | 0.35 h | 12% | yes |
-| `surface-nets` | 0.25 mm | 0.16% | 0.57 h | 0.49 h | 0.1% | **no** |
-| `dual-contouring` | 1 mm | 0.43% | 0.29 h | 0.050 h | 1.0% | **no** |
-| | 0.25 mm | 0.025% | 0.23 h | 0.052 h | 0.2% | **no** |
+| `dual-contouring` | 1 mm | 0.27% | 0.20 h | 0.008 h | 0.7% | **no** |
+| | 0.25 mm | 0.016% | 0.21 h | 0.003 h | 0.2% | **no** |
 
 * **Marching cubes chamfers sharp edges.** Volume error falls as h² on
   every shape. The distance from sharp edges to the mesh, though, stays at
@@ -228,8 +229,13 @@ five shapes from one run of the script. Distances are in units of `h`.
   `mc-lorensen` gives the same results except in ambiguous cells.
   `mc-project`'s Newton step improves volume error by about 10%, because it
   moves vertices onto the surface but not out to the edges.
-* **Dual contouring keeps edges, but its meshes are not manifold.** Its
-  volume error is 3.5 to 3.8 times lower at 1 mm and finer. But one vertex per cell
+* **Dual contouring keeps edges, but its meshes are not manifold.** It
+  finds each edge crossing exactly, as Ju et al. do, so its vertices land
+  on sharp edges to within 0.003 to 0.008 h (median). Its volume error is
+  about 6 times lower than `mc`'s at 1 mm and finer. On smooth convex
+  surfaces it sits slightly outside the surface (sphere: +0.25% volume at
+  1 mm, +0.056% at 0.5 mm), because its vertices lie where tangent planes
+  meet. But one vertex per cell
   cannot represent a cell that two sheets of the surface cross. On the
   rotated box, the plate and the thin wall it leaves 3 to 30 non-manifold
   edges, and their number grows as the grid is refined (box: 3, 4, 9, 15
@@ -237,7 +243,9 @@ five shapes from one run of the script. Distances are in units of `h`.
   booleans and some slicers, may reject or repair such an STL.
   [Manifold dual contouring](docs/theory.md#111-surface-extraction) is the
   known fix; jig does not implement it yet. On the bracket's smooth, blended
-  geometry no method produced a non-manifold edge.
+  geometry no method produced a non-manifold edge. The body-fitted check
+  builds its surface with dual contouring for its edges; fTetWild accepts
+  non-manifold input, so it is fine for analysis.
 * **Under-resolved walls are lost by every method.** At h = 2 mm, the 1.5 mm
   wall loses 37% to 65% of its volume, whichever method is used.
 * **Cost:** sampling the SDF dominates at fine grids. Dual contouring

@@ -1796,7 +1796,9 @@ $$
 \tag{11.4}
 $$
 
-which is exact when $\phi$ is linear along the edge.
+which is exact when $\phi$ is linear along the edge. Marching cubes uses
+(11.4) as it stands; dual contouring refines it to the root of $\phi$ on
+the edge (below).
 
 **Marching cubes** (`mc`: Lewiner et al. 2003 tables; `mc-lorensen`:
 Lorensen & Cline 1987). One vertex per crossed edge, at (11.4), and
@@ -1822,62 +1824,74 @@ derivatives in $\boldsymbol\theta$, not in $\mathbf x$, and a
 chamfers, because it moves vertices toward the nearest surface rather than
 toward the features.
 
-**Dual methods.** Every cell with a crossed edge gets one vertex. Every
-crossed edge becomes a quad joining the vertices of its four cells, wound
-so that its normal points from the inside node to the outside one. The quad
-is split into two triangles along its shorter diagonal.
+**Dual contouring** (`dual-contouring`; Ju et al. 2002). Every cell with a
+crossed edge gets one vertex. Every crossed edge becomes a quad joining the
+vertices of its four cells, wound so that its normal points from the
+inside node to the outside one. The quad is split into two triangles along
+its shorter diagonal.
 
-- `surface-nets` places the vertex at the mean $\mathbf c$ of the cell's
-  crossings. This is *naive* surface nets: Gibson's (1998) method without
-  its constrained relaxation. Gibson starts each vertex at the cell's
-  centre and then moves it, over several passes, toward the mean of its
-  neighbours, while keeping it inside its cell. jig places each vertex once
-  and does not relax it. The name `surface-nets` is kept for compatibility.
-- `dual-contouring` (Ju et al. 2002) places it at the minimizer of the
-  distance to the tangent planes at the crossings:
+*Crossings.* Ju et al. take the exact intersection of the surface with each
+crossed edge. jig finds it as the root of
+$g(t) = \phi(\mathbf x_a + t(\mathbf x_b - \mathbf x_a))$ on $[0, 1]$ by the
+Illinois variant of regula falsi (Dowell & Jarratt 1971). The first step
+is (11.4); each later step is a false-position step on the current
+bracket, with the function value at an end that has been kept twice in a
+row halved, which keeps the root bracketed and the convergence
+superlinear where plain false position stalls. An edge stops when
+$|g(t)| \le 10^{-9}h_m$, all edges after 16 evaluations. On a sphere of
+radius $1.8h_m$ the linear crossing is up to $0.36h_m$ off; 4 steps
+bring the median edge to round-off, and the worst, nearly tangent edge
+needs 12. An edge to a sample in the outermost layer keeps (11.4), because
+that sample was set to $+h_m$ to close the part and is not $\phi$.
 
-  $$
-  E(\mathbf x) = \sum_i \big(\mathbf n_i\cdot(\mathbf x - \mathbf p_i)\big)^2,
-  \qquad
-  \mathbf n_i = \frac{\nabla\phi(\mathbf p_i)}{|\nabla\phi(\mathbf p_i)|},
-  \tag{11.6}
-  $$
+*Vertices.* The vertex is the minimizer of the distance to the tangent
+planes at the crossings:
 
-  solved about the mass point as
+$$
+E(\mathbf x) = \sum_i \big(\mathbf n_i\cdot(\mathbf x - \mathbf p_i)\big)^2,
+\qquad
+\mathbf n_i = \frac{\nabla\phi(\mathbf p_i)}{|\nabla\phi(\mathbf p_i)|},
+\tag{11.6}
+$$
 
-  $$
-  \mathbf x = \mathbf c + \mathbf A^{+}(\mathbf b - \mathbf A\mathbf c),
-  \qquad
-  \mathbf A = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T},
-  \quad
-  \mathbf b = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T}\mathbf p_i .
-  \tag{11.7}
-  $$
+solved about the mass point $\mathbf c$, the centroid of the crossings, as
 
-  The pseudo-inverse $\mathbf A^{+}$ drops eigenvalues below $0.1$ times
-  the largest. On a flat face $\mathbf A$ has rank 1, and the vertex stays
-  at $\mathbf c$ in the tangent directions. Along an edge it has rank 2,
-  and the vertex moves onto the edge. At a corner it has rank 3, and the
-  vertex moves onto the corner. The result is then clamped to the cell.
+$$
+\mathbf x = \mathbf c + \mathbf A^{+}(\mathbf b - \mathbf A\mathbf c),
+\qquad
+\mathbf A = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T},
+\quad
+\mathbf b = \sum_i \mathbf n_i\mathbf n_i^{\mathsf T}\mathbf p_i .
+\tag{11.7}
+$$
 
-Dual contouring is approximate in four ways:
+Ju et al. (§2.3) form the pseudo-inverse by truncating the singular values
+below 0.1 of the matrix $\mathbf N$ whose rows are the $\mathbf n_i$.
+$\mathbf A = \mathbf N^{\mathsf T}\mathbf N$, so its eigenvalues are those
+singular values squared, and $\mathbf A^{+}$ drops eigenvalues below
+$0.01$. The threshold is absolute: a direction is kept when the normals
+spread enough along it, whatever the largest eigenvalue. On a flat face
+$\mathbf A$ has rank 1, and the vertex stays at $\mathbf c$ in the tangent
+directions. Along an edge it has rank 2, and the vertex moves onto the
+edge. At a corner it has rank 3, and the vertex moves onto the corner.
+jig then clamps the result to the cell, which Ju et al. do not; the
+truncation is their safeguard against a vertex far outside its cell.
+
+Dual contouring is approximate in three ways:
 
 1. **One vertex per cell.** A cell crossed by two sheets of the surface (a
    wall thinner than $h_m$, or two faces near a sharp edge) gets a single
    shared vertex. The mesh then has non-manifold edges, and it is closed
    but is not a 2-manifold. Manifold dual contouring (Schaefer, Ju & Warren
    2007) fixes this by giving such cells one vertex per sheet. jig does not
-   implement it.
+   implement it. Such a mesh is fine for the body-fitted check, because
+   fTetWild accepts non-manifold input (§11.3), but not always for
+   printing: mesh Booleans and some slicers reject or repair it.
 2. **Corners.** A corner is recovered only if its cell has crossings on all
    three faces that meet there. Otherwise it is clamped short of the
    corner.
 3. **Normals at the crossings.** At a crossing next to a medial kink, the
    normal comes from whichever face is nearer.
-4. **Crossings by interpolation.** Ju et al. take exact intersections of
-   the surface with the grid edges. jig takes (11.4), which is exact only
-   where $\phi$ is linear along the edge. Near a sharp edge of $\Omega$ it
-   is not, and on a box at $h_m = 1$ mm a vertex lands up to 0.147 mm
-   inside the box (§13.4).
 
 `benchmarks/surfaces.py` measures these effects against shapes with known
 volume, area and edges. `mesh_topology` checks the result: closed means
@@ -2484,8 +2498,13 @@ which clamp the end (deflection −1.4 to −1.7%).
 12. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
    edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
-   contouring brings it to about $0.05\,h_m$. But on the rotated box, plate
-   and thin wall of `benchmarks/surfaces.py` it leaves 3 to 30 non-manifold
+   contouring, with exact crossings, brings it to $0.003$ to $0.008\,h_m$
+   (it was about $0.05\,h_m$ with the linear crossings (11.4)). On smooth
+   convex surfaces its vertices, where tangent planes meet, sit slightly
+   outside: the sphere's volume reads $+0.25\%$ at $h_m = 1$ mm and
+   $+0.056\%$ at 0.5 mm, against $+0.13\%$ and $+0.025\%$ with linear
+   crossings, whose chords had partly cancelled that error. But on the
+   rotated box, plate and thin wall of `benchmarks/surfaces.py` it leaves 3 to 30 non-manifold
    edges at every $h_m$ from 1 to 0.25 mm, and the count does not fall as
    the grid is refined (box: 4, 9, 15). At 2 mm the 1.5 mm wall has 89, and
    every method loses 37 to 65% of its volume.
@@ -2515,6 +2534,11 @@ which clamp the end (deflection −1.4 to −1.7%).
    further runs read +0.05 to +0.06%, so the cause, again, is unknown. The
    same shape meshed three times read the PLA bracket's failure index at
    0.891, 0.785 and 0.765: on a stress peak, mesh scatter can exceed 10%.
+   Part of that is fTetWild alone: at the same target edge, 1.35 mm, and
+   the same surface, two runs read 0.890 and 0.762. Six more meshings at
+   1.25 to 1.45 mm, three before the exact crossings of §11.1 and three
+   after, read 0.753 to 0.808, so a change of the surface mesher smaller
+   than about 7% cannot be resolved with three meshings.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -2616,21 +2640,24 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Load path of a shape check (§12.2) | `Discretization.unsupported_loads` | none | jig's own: connected components of the elements $\ge 5\%$ full | A cut beam, whole and half model; the two-piece cantilever |
 | Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
 | `mc-project` (11.5) | `project_to_surface` | none | jig's own | `test_surfaces.py` |
-| Surface nets (§11.1) | `dual_contour(placement="mean")` | Gibson 1998 | Adapted: naive surface nets, Gibson's method without its constrained relaxation; the vertex stays at the mean of its crossings. The method name `surface-nets` is kept for compatibility | Brute force, cell by cell |
-| Dual contouring (11.6)–(11.7) | `dual_contour(placement="qef")` | Ju et al. 2002 | Adapted: crossings by linear interpolation of the samples, where Ju et al. take exact intersections; eigenvalues of $\mathbf A$ below 0.1 of the largest are dropped | The QEF solve, brute force; a strict `xfail` for the crossings (below) |
+| Dual contouring (11.6)–(11.7) | `contour.dual_contour` | Ju et al. 2002 | Standard: exact crossings (roots of $\phi$ on each edge, `edge_roots`, Illinois method: Dowell & Jarratt 1971), singular values below 0.1 truncated. Kept and documented: the vertex is clamped to its cell; edges to the closing layer keep (11.4) | The QEF solve, brute force against Brent roots, on a box and a sphere; every vertex on a box and one on each corner; the root search on a near-tangent edge |
 | Cubic B-spline field (11.8) | `spline.evaluate`, `fit` | Unser 1999 | Standard | Against `scipy.ndimage.map_coordinates`; `fit` interpolates |
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice. R-functions are the published alternative | none |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
 
-**The departure the conformance tests found.** Dual contouring takes each
-crossing $\mathbf p_i$ from (11.4), which is exact only where $\phi$ is
-linear along the grid edge. Ju et al. assume exact intersections. On a box
-at $h_m = 1$ mm, a grid edge next to the box's edge has its inside sample
-nearer another face. There $\phi$ bends along the edge, the crossing lands
-0.076 mm off its face, and the cell's vertex lands 0.147 mm inside the box.
+**The departure the conformance tests found, and its fix.** Dual
+contouring used to take each crossing $\mathbf p_i$ from (11.4), which is
+exact only where $\phi$ is linear along the grid edge; Ju et al. assume
+exact intersections. On a box at $h_m = 1$ mm, a grid edge next to the
+box's edge has its inside sample nearer another face. There $\phi$ bends
+along the edge, the crossing landed 0.076 mm off its face, and the cell's
+vertex 0.147 mm inside the box. With the crossings found by root search
+(§11.1), every vertex of that box is on its surface to $10^{-9}$ mm and
+each corner is recovered to $1.7\times10^{-6}$ mm, which is the rounding
+of the box's own $\phi$ at its corners (`ops.length` adds $10^{-12}$ under
+the square root).
 `test_dual_contouring_puts_every_vertex_on_a_box_and_one_on_each_corner`
-records this as a strict `xfail`. Finding each crossing by a root search
-on $\phi$ along the edge would remove it. It is item 4b of the plan.
+was a strict `xfail` and now passes.
 
 ---
 
@@ -2688,7 +2715,7 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 | $\lambda_{\text{oc}},\ \zeta$ (10.3) | `lam`, `OCOptimizer.damping` | `optimizers.py` |
 | $\varrho_i$, $\delta_i$, $d$ (10.5) | `rho0`/`rho`, `short0`/`short`, `dist` | `mma.py` `GCMMA.step` |
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
-| $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
+| $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `edge_roots`, `QEF_TRUNCATION`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 | (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients`; `ops.interp_bspline` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
 | $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
 | (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
@@ -2712,9 +2739,9 @@ on $\phi$ along the edge would remove it. It is item 4b of the plan.
 - Bruggi, M. (2008). On an alternative approach to stress constraints relaxation in topology optimization. *Struct. Multidisc. Optim.* 36, 125–141.
 - Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
+- Dowell, M., Jarratt, P. (1971). A modified regula falsi method for computing the root of an equation. *BIT Numerical Mathematics* 11, 168–174.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Dunavant, D. A. (1985). High degree efficient symmetrical Gaussian quadrature rules for the triangle. *Int. J. Numer. Methods Eng.* 21, 1129–1148.
-- Gibson, S. F. F. (1998). Constrained elastic surface nets: generating smooth surfaces from binary segmented data. *MICCAI 1998*, LNCS 1496, 888–898.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
