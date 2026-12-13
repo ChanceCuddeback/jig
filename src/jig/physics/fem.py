@@ -43,6 +43,11 @@ def elasticity_matrix(E: float, nu: float) -> np.ndarray:
     return D
 
 
+def shape_functions(xi: np.ndarray) -> np.ndarray:
+    """The trilinear N_a at natural points ``xi`` (..., 3): (..., 8)."""
+    return 0.125 * np.prod(1.0 + _NODES * np.asarray(xi, float)[..., None, :], axis=-1)
+
+
 def shape_gradients(xi: np.ndarray, h: float) -> np.ndarray:
     """d(N_a)/dx at natural points ``xi`` (..., 3) of a cube of side h: (..., 8, 3)."""
     xi = np.asarray(xi, float)[..., None, :]          # (..., 1, 3)
@@ -120,6 +125,17 @@ def subcell_stiffness(h: float, elastic, cells: int) -> tuple[np.ndarray, np.nda
     w = (h / 2.0) ** 3 / cells ** 3                           # Jacobian x Gauss weight
     K = np.einsum("qgai,ab,qgbj->qij", B, D, B) * w
     return K, centres, strain_matrix(centres, h)
+
+
+def scalar_stiffness(h: float, k_hat: np.ndarray, cells: int) -> np.ndarray:
+    """Finite-cell basis (Q, 8, 8) of a scalar field equation
+    ``-div(k grad T)`` for the unit property matrix ``k_hat`` (3, 3), one
+    matrix per sub-cell, integrated as ``subcell_stiffness``; they sum to
+    the full element's."""
+    g = np.sign(subcell_points(2)) / (np.sqrt(3.0) * cells)
+    dN = shape_gradients(subcell_points(cells)[:, None, :] + g[None], h)      # (Q, 8, 8, 3)
+    w = (h / 2.0) ** 3 / cells ** 3
+    return np.einsum("qgai,ij,qgbj->qab", dN, k_hat, dN) * w
 
 
 # Most right-hand sides per solver call, in bytes.  Solving many at once costs
@@ -211,7 +227,9 @@ class VoxelGrid:
         kk = ids // (nx * ny)
         return self.origin + self.h * (np.stack([ii, jj, kk], 1) + 0.5)
 
-    def element_dofs(self) -> np.ndarray:
+    def element_dofs(self, per_node: int = 3) -> np.ndarray:
+        """The unknowns of each element, (Ne, 8 * per_node): node ``n`` holds
+        ``per_node * n`` up."""
         nx, ny, nz = self.shape
         NX, NY = nx + 1, ny + 1
         ids = np.arange(self.n_elements)
@@ -221,20 +239,20 @@ class VoxelGrid:
         off = ((_NODES + 1) / 2).astype(int)  # (8,3) in {0,1}
         nodes = (ii[:, None] + off[None, :, 0]) + NX * (
             (jj[:, None] + off[None, :, 1]) + NY * (kk[:, None] + off[None, :, 2]))
-        return (3 * nodes[:, :, None] + np.arange(3)[None, None, :]).reshape(-1, 24)
+        return (per_node * nodes[:, :, None]
+                + np.arange(per_node)[None, None, :]).reshape(-1, 8 * per_node)
 
 
-class LinearElastic:
-    """Assemble / solve / adjoint on a voxel grid.  ``F`` is one load vector
-    (ndof,) or one per load case (C, ndof); every case shares the supports,
-    so one factorization serves them all."""
+class LinearVoxel:
+    """Assemble / solve / adjoint of a linear, symmetric field equation on a
+    voxel grid, ``K_e = E * sum_q scale[e, q] * basis[q]``, with ``E`` the
+    reference value of its property and ``basis`` (Q, k, k) the element
+    matrices of a unit one (k = 8 times the unknowns per node).  ``F`` is
+    one load vector (ndof,) or one per load case (C, ndof); every case
+    shares the supports, so one factorization serves them all."""
 
-    def __init__(self, grid: VoxelGrid, E: float, elastic, penal: float = 3.0,
-                 emin: float = 1e-6, basis: np.ndarray | None = None, solver: str | None = None):
-        """``E``: reference modulus (MPa).  ``elastic``: Poisson's ratio
-        (isotropic) or the unit elasticity matrix, so that D = E * D_hat
-        (``ElasticMaterial.elasticity`` gives both)."""
-        self.grid, self.E, self.penal, self.emin = grid, E, penal, emin
+    def __init__(self, grid: VoxelGrid, E: float, basis: np.ndarray, solver: str | None = None):
+        self.grid, self.E = grid, E
         # Sparse solver: "pardiso", "superlu", or None / "auto" for the default
         # (sparse.default_sparse_solver: PARDISO when installed).
         self.solver = resolve_solver(solver)
@@ -242,12 +260,10 @@ class LinearElastic:
         # around the code that builds this model (verify: "single").
         self.pardiso_start = pardiso_start_mode()
         self._factor = None
-        self.ke, self.B0, D1 = hex8_stiffness(grid.h, elastic)
-        self.D0 = D1 * E
-        # Unit-modulus stiffness basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q].
-        self.basis = self.ke[None] if basis is None else np.asarray(basis)
-        self.edof = grid.element_dofs()
-        self.ndof = 3 * grid.n_nodes
+        self.basis = np.asarray(basis)
+        per_node = self.basis.shape[-1] // 8
+        self.edof = grid.element_dofs(per_node)
+        self.ndof = per_node * grid.n_nodes
         self.fixed = np.zeros(0, int)
         self.springs = None
         self.F = np.zeros(self.ndof)
@@ -266,11 +282,6 @@ class LinearElastic:
         self._factor = None  # the free block's pattern changed
 
     # -- forward ---------------------------------------------------------------
-    def stiffness_scale(self, rho):
-        s = self.emin + (1 - self.emin) * rho ** self.penal
-        ds = (1 - self.emin) * self.penal * rho ** (self.penal - 1)
-        return s, ds
-
     def factorize(self, scale: np.ndarray) -> None:
         """Assemble K for per-element weights ``scale`` on the stiffness basis,
         shape (Ne,) or (Ne, Q), and factor its free block.  ``adjoint`` and
@@ -282,18 +293,13 @@ class LinearElastic:
         self.scale = scale
         Q = self.basis.shape[0]
         sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
+        if not self.free.size:
+            return
         if self._factor is None:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
             self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes,
                                        self.pardiso_start)
         self._factor.factor(sK, self.springs)
-
-    def solve(self, rho: np.ndarray) -> np.ndarray:
-        self.rho = rho
-        self.s, self.ds = self.stiffness_scale(rho)
-        self.factorize(self.s)
-        self.u = self.solve_rhs(self.F)
-        return self.u
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
         """K x = rhs with x = 0 at fixed DOFs, using the current factors.
@@ -302,6 +308,8 @@ class LinearElastic:
         zeros.  A single row takes the one-vector path, so one load case
         gives bitwise the same answer as a plain vector."""
         rhs = np.asarray(rhs)
+        if not self.free.size:      # every unknown is prescribed
+            return np.zeros(rhs.shape)
         if rhs.ndim == 1:
             x = np.zeros(self.ndof)
             x[self.free] = self._factor.solve(rhs[self.free])
@@ -339,6 +347,32 @@ class LinearElastic:
         if ae.ndim == 2:
             return np.einsum("ei,qij,ej->eq", ae, self.basis, be, optimize=True) * self.E
         return np.einsum("cei,qij,cej->eq", ae, self.basis, be, optimize=True) * self.E
+
+
+class LinearElastic(LinearVoxel):
+    """Linear elasticity on a voxel grid: three displacements per node."""
+
+    def __init__(self, grid: VoxelGrid, E: float, elastic, penal: float = 3.0,
+                 emin: float = 1e-6, basis: np.ndarray | None = None, solver: str | None = None):
+        """``E``: reference modulus (MPa).  ``elastic``: Poisson's ratio
+        (isotropic) or the unit elasticity matrix, so that D = E * D_hat
+        (``ElasticMaterial.elasticity`` gives both)."""
+        self.penal, self.emin = penal, emin
+        self.ke, self.B0, D1 = hex8_stiffness(grid.h, elastic)
+        self.D0 = D1 * E
+        super().__init__(grid, E, self.ke[None] if basis is None else basis, solver)
+
+    def stiffness_scale(self, rho):
+        s = self.emin + (1 - self.emin) * rho ** self.penal
+        ds = (1 - self.emin) * self.penal * rho ** (self.penal - 1)
+        return s, ds
+
+    def solve(self, rho: np.ndarray) -> np.ndarray:
+        self.rho = rho
+        self.s, self.ds = self.stiffness_scale(rho)
+        self.factorize(self.s)
+        self.u = self.solve_rhs(self.F)
+        return self.u
 
     def dK_contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """Per-element a^T (dK/drho_e) b, for the density model (after ``solve``)."""

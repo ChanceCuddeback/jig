@@ -346,20 +346,22 @@ def test_every_adjoint_is_solved_in_one_call(backend, monkeypatch):
         assert len(shapes) == 1, shapes
 
 
-def test_adjoint_term_with_an_explicit_partial():
-    """``explicit - lam . (dK/d scale) u`` with K lam = rhs, as a response
-    gets it back from the batched solve."""
+def test_state_partials_come_back_with_an_explicit_one():
+    """A response that depends on the displacement and directly on a field:
+    the batched adjoint gives ``explicit - lam . (dK/d scale) u`` with
+    K lam = dR/du, and leaves the explicit partial of ``vol`` alone."""
     part = cantilever({"down": DOWN, "side": SIDE}).to_study()
     an = part.analysis("numpy")
     an.run_density(generic_rho(part))
-    fem = an.fem
+    fem, u = an.fem, an.states["displacement"]
     rhs = np.random.default_rng(8).standard_normal((2, fem.ndof))
+    second = np.stack([np.zeros(fem.ndof), rhs[1]])
     explicit = np.random.default_rng(9).standard_normal((fem.grid.n_elements, 1))
-    out = {"a": (1.0, {"scale": an.adjoint_term(rhs, fem.u, explicit=explicit)}, None),
-           "b": (2.0, {"scale": an.adjoint_term(rhs[1], fem.u[1])}, None)}
-    got = an._solve_adjoints(out, gradients=True)
+    d_vol = np.ones(fem.grid.n_elements)
+    got = an._pull_back({"a": (1.0, {"displacement": rhs, "scale": explicit, "vol": d_vol}, None),
+                         "b": (2.0, {"displacement": second}, None)})
     lam = np.stack([fem.solve_rhs(r) for r in rhs])
-    for want, have in [(explicit - fem.contract(lam, fem.u), got["a"][1]["scale"]),
-                       (-fem.contract(lam[1], fem.u[1]), got["b"][1]["scale"])]:
+    for want, have in [(explicit - fem.contract(lam, u), got["a"][1]["scale"]),
+                       (-fem.contract(lam[1], u[1]), got["b"][1]["scale"])]:
         np.testing.assert_allclose(have, want, rtol=1e-9, atol=1e-12 * np.abs(want).max())
-    assert an._solve_adjoints(out, gradients=False)["a"][1] == {}
+    assert got["a"][1]["vol"] is d_vol and "displacement" not in got["a"][1]

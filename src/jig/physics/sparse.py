@@ -230,11 +230,12 @@ def nested_dissection(nodes: tuple[int, int, int], leaf: int = 8) -> np.ndarray:
     return np.concatenate(parts)
 
 
-def nested_dissection_dofs(nodes: tuple[int, int, int], free: np.ndarray) -> np.ndarray:
+def nested_dissection_dofs(nodes: tuple[int, int, int], free: np.ndarray,
+                           per_node: int = 3) -> np.ndarray:
     """``order[k]`` = free-local index of the k-th unknown in nested-dissection
-    order (three DOFs per node, kept together)."""
-    dofs = (3 * nested_dissection(nodes)[:, None] + np.arange(3)).ravel()
-    local = np.full(3 * int(np.prod(nodes)), -1)
+    order (``per_node`` unknowns per node, kept together)."""
+    dofs = (per_node * nested_dissection(nodes)[:, None] + np.arange(per_node)).ravel()
+    local = np.full(per_node * int(np.prod(nodes)), -1)
     local[free] = np.arange(free.size)
     order = local[dofs]
     return order[order >= 0]
@@ -245,9 +246,9 @@ def nested_dissection_dofs(nodes: tuple[int, int, int], free: np.ndarray) -> np.
 class FreeBlockPattern:
     """CSR pattern of the free-DOF block of K, and where each element entry goes.
 
-    ``edof`` (Ne, k) holds each element's k DOFs, three per node
-    (``3 * node + axis``; k = 24 for the voxel hexahedron, 30 for the
-    10-node tetrahedron), and the stacked element matrices are flattened
+    ``edof`` (Ne, k) holds each element's k unknowns (displacements:
+    ``3 * node + axis``, k = 24 for the voxel hexahedron and 30 for the
+    10-node tetrahedron; temperatures: one per node), and the stacked element matrices are flattened
     as (element, row, column), as ``LinearElastic`` assembles them.  With
     ``order`` the free unknowns are renumbered (``order[k]`` is the
     free-local index placed at position k); with ``upper`` only the upper
@@ -303,7 +304,8 @@ class SuperLUFactor:
     name = "superlu"
 
     def __init__(self, edof, free, ndof, nodes):
-        self.order = None if nodes is None else nested_dissection_dofs(nodes, free)
+        self.order = None if nodes is None else nested_dissection_dofs(
+            nodes, free, ndof // int(np.prod(nodes)))
         self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order)
         self._lu = None
 

@@ -127,6 +127,13 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\phi'_{ek}$ | Derivative of the composed SDF with respect to the spline at sample $(e,k)$ (11.9) |
 | $\lambda_{\text{oc}},\ \zeta$ | Optimality-criteria multiplier and damping exponent (§10.3) |
 | $\varrho_i$ | GCMMA's conservatism weight for function $i$ (Svanberg's $\rho_i$, §10.4) |
+| $\Theta(\mathbf x),\ \boldsymbol\Theta$; $\Theta_0$ | Temperature (°C) and its nodal values; the stress-free temperature (§3.8, §7.6) |
+| $\mathbf k = k_0\hat{\mathbf k}$ | Conductivity matrix (diagonal in grid axes), its largest entry $k_0$ and unit matrix (3.8) |
+| $\mathbf K_\Theta,\ \hat{\mathbf G}_k,\ s^\Theta_{ek}$ | Global conduction matrix, its sub-cell basis and its weights (3.9) |
+| $\mathbf q,\ \mathbf C_\Theta,\ \Theta_\infty,\ h_\infty$ | Nodal heat input, nodal film conductances (diagonal), ambient temperature, film coefficient (3.9) |
+| $\boldsymbol\alpha_T$ | Thermal expansion coefficients as a Voigt strain per kelvin (the fills $\alpha_{ek}$ are unrelated) |
+| $\mathbf f_\Theta,\ \mathbf g_{ka}$ | Load of thermal strain, and its basis: the load per kelvin of node $a$ over sub-cell $k$ (7.6a) |
+| $\mathbf X_s,\ \boldsymbol\Psi$ | A physics' states and the material fields, where physics are chained (§7.8) |
 
 ---
 
@@ -585,6 +592,83 @@ directions; the cases are what make it robust to them.
 Supports per case (a part held differently in different cases) would need a
 factorization per case. They are not supported (§13.2).
 
+### 3.8 Steady heat conduction
+
+A study with a thermal condition (`FixedTemperature`, `HeatSource`,
+`Convection`) also solves for the temperature $\Theta$:
+
+$$
+-\nabla\!\cdot(\mathbf k\nabla\Theta) = 0\ \text{ in }\Omega,
+\qquad
+\Theta = \bar\Theta\ \text{ on } \Gamma_\Theta,
+\qquad
+\mathbf n\!\cdot\mathbf k\nabla\Theta =
+\begin{cases}
+\dot q & \text{where heat enters},\\
+-h_\infty(\Theta - \Theta_\infty) & \text{on a film},\\
+0 & \text{elsewhere}.
+\end{cases}
+\tag{3.8}
+$$
+
+$\mathbf k = k_0\hat{\mathbf k}$ is diagonal in grid axes: isotropic, or
+one value per material axis (§3.1). It is constant: no property depends on
+temperature. Radiation, transients and heat generated inside the part are
+not modelled.
+
+**Units.** Declarations are in W, W/(m K), W/(m² K) and °C. Inside, with mm
+and N, power is in mW (N mm/s): a conductivity keeps its number, since
+1 W/(m K) = 1 mW/(mm K), and a power or a conductance in W/K is multiplied
+by 1000.
+
+**Discretization.** The temperature is trilinear on the same grid, one
+unknown per node, with the sub-cell integration of §5.1:
+
+$$
+\big(\mathbf K_\Theta + \mathbf C_\Theta\big)\boldsymbol\Theta = \mathbf q + \mathbf C_\Theta\Theta_\infty,
+\qquad
+\mathbf K_\Theta = k_0\sum_e\sum_{k=1}^{Q} s^\Theta_{ek}\,\mathsf A_e\big(\hat{\mathbf G}_k\big),
+\qquad
+\hat{\mathbf G}_k = \int_{\text{sub-cell }k}\nabla\mathbf N^{\mathsf T}\,\hat{\mathbf k}\,\nabla\mathbf N\,\mathrm dV .
+\tag{3.9}
+$$
+
+The weights follow the material as the stiffness weights do, with a void
+ratio of their own, $\epsilon_\Theta = 10^{-6}$ (`HeatConduction.void_ratio`):
+$s^\Theta_{ek} = \epsilon_\Theta + (1-\epsilon_\Theta)\,\alpha^{\text{p}}_{ek}$
+for a shape (5.3) and
+$s^\Theta_{e1} = \epsilon_\Theta + (1-\epsilon_\Theta)\,\bar\rho_e^{\,p}$
+for a density (6.1), the interpolation Bendsøe & Sigmund (2003) use for
+conduction. An inclusion adds $\beta_{ek}\,\bar k_I/k_0$, with $\bar k_I$ the
+mean of its conductivities, as in (5.6) and (6.3).
+
+**Conditions** act on regions, which select nodes as in §3.4:
+
+- a held region's nodes take $\bar\Theta$. The system is solved for the
+  other nodes with $\mathbf K_\Theta\bar{\boldsymbol\Theta}$ moved to the
+  right-hand side;
+- a source's power is spread evenly over its region's nodes, by the shares
+  $w_a$ of §3.5;
+- a film's total conductance $h_\infty A$ is spread the same way onto the
+  diagonal $\mathbf C_\Theta$. The area $A$ is the user's, because a region
+  selects nodes, not faces. It does not follow the design.
+
+Something must take the heat out: without a held region or a film,
+$\mathbf K_\Theta$ is singular (constant $\Theta$), and the study is refused.
+Sources may differ between load cases (§3.7); held temperatures and films
+are shared by all, so one factorization serves every case. With symmetry,
+the conditions of each kind must equal their mirror image, or the study is
+refused; the plane is adiabatic, which is the natural condition.
+
+A shape that cuts a source off from every sink still has a finite, very
+high temperature, carried by the void's $\epsilon_\Theta$. The load-path
+test of a shape check (§12.2) therefore also asks that heated nodes reach a
+held or film node through material.
+
+The solver behind (3.9) is `LinearVoxelSolver`, which takes any element
+matrices and conditions. Every field equation of this form (electrical
+conduction, diffusion, Darcy flow) uses it unchanged.
+
 ---
 
 ## 4. Geometry: signed distance functions
@@ -1040,6 +1124,153 @@ The adjoint load $-\tilde{\mathbf K}\boldsymbol\gamma$ does not depend on
 $\mathbf u$, so JAX may run the forward and adjoint host solves at the same
 time, on different threads. They share one factorization, and the host
 solve takes a lock to keep them one at a time (§14).
+
+### 7.6 Thermal strain
+
+When a study has a temperature (§3.8) and its material expands, the strain
+that makes stress is the total strain less the thermal one:
+
+$$
+\boldsymbol\sigma = \mathbf D\big(\mathbf B\mathbf u_e - \boldsymbol\alpha_T(\Theta - \Theta_0)\big),
+\qquad
+\Theta - \Theta_0 = \sum_{a=1}^{8} N_a\,(\Theta_a - \Theta_0),
+\tag{7.6}
+$$
+
+with $\boldsymbol\alpha_T = (\alpha_x, \alpha_y, \alpha_z, 0, 0, 0)$ and $\Theta_0$
+`Elasticity.stress_free_temperature`, 20 °C by default. Equilibrium then
+has a second load:
+
+$$
+\mathbf K\mathbf u = \mathbf f + \mathbf f_\Theta,
+\qquad
+\mathbf f_{\Theta,e} = \sum_{k}\sum_{a=1}^{8} s_{ek}\,(\Theta_a - \Theta_0)\,\mathbf g_{ka},
+\qquad
+\mathbf g_{ka} = \int_{\text{sub-cell }k} N_a\,\mathbf B^{\mathsf T}\mathbf D_0\boldsymbol\alpha_T\,\mathrm dV .
+\tag{7.6a}
+$$
+
+The load carries the stiffness weight $s_{ek}$, so it depends on the design
+and vanishes with the material, down to the same $\epsilon$ as the
+stiffness. In a density model it is penalized as $\mathbf K$ is
+($\bar\rho^{\,p}$), so a free, uniformly heated element expands by
+$\boldsymbol\alpha_T(\Theta-\Theta_0)$ at any density and carries no
+stress. This is the thermal stress coefficient of Rodrigues & Fernandes
+(1995) and Gao & Zhang (2010).
+
+An inclusion has its own $\boldsymbol\alpha_T$. Its part of the weight,
+$\beta_{ek} m$, multiplies its own $\mathbf D_0\boldsymbol\alpha_T^I$; that
+load per kelvin is constant, since an inclusion is not designed.
+
+**Which temperature.** $\Theta$ in (7.6) is the trilinear field itself, at
+each integration and stress sample. Its gradient is one order higher than
+the strain of a trilinear displacement can follow, so a linear temperature,
+which a free body takes without stress, leaves a spurious stress inside each
+element. The usual remedy is to use the element's mean temperature. Here it
+is worse: on a free bar four elements deep with a linear temperature
+through its depth, the tip deflection is +0.9% off with the trilinear
+temperature and −10.6% with the mean, and the spurious stress is about a
+fifth lower with the trilinear one. What is left falls in proportion to $h$
+(§13.1).
+
+**Sensitivity.** $\mathbf f_\Theta$ depends on the weights and on the
+temperature, so the adjoint form (7.4) gains two terms. With
+$\mathbf K\boldsymbol\lambda = \partial R/\partial\mathbf u$,
+
+$$
+\frac{\mathrm dR}{\mathrm ds_{ek}}\Big|_{\Theta}
+= \frac{\partial R}{\partial s_{ek}} - E_0\,\boldsymbol\lambda_e^{\mathsf T}\hat{\mathbf K}_k\mathbf u_e
++ \sum_a(\Theta_a - \Theta_0)\,\boldsymbol\lambda_e^{\mathsf T}\mathbf g_{ka},
+\qquad
+\frac{\mathrm dR}{\mathrm d\Theta_a}
+= \frac{\partial R}{\partial\Theta_a}
++ \sum_{e\ni a}\sum_k s_{ek}\,\boldsymbol\lambda_e^{\mathsf T}\mathbf g_{ka},
+\tag{7.6b}
+$$
+
+summed over load cases as in (7.4a). The second is the source of the
+temperature's own adjoint (§7.8).
+
+**Responses that change.**
+
+- *Compliance* stays $\mathbf f^{\mathsf T}\mathbf u$, the work of the
+  mechanical loads, without $\mathbf f_\Theta$. It is then no longer
+  self-adjoint. Its adjoint load is $\mathbf f$, so (7.2) gains the two
+  terms above with $\boldsymbol\lambda$ the displacement under $\mathbf f$
+  alone. It can be negative, when heat pushes against a load, so it is a
+  poor measure of stiffness in a part whose thermal load dominates.
+- *Reactions* (7.5) count the thermal load:
+  $T_\Gamma = \boldsymbol\gamma^{\mathsf T}(\mathbf f + \mathbf f_\Theta - \tilde{\mathbf K}\mathbf u)$.
+- *Stress* (8.1) is that of (7.6) at every sample, so (8.4) also has a
+  partial with respect to $\boldsymbol\Theta$. The recovered surface stress
+  (8.5) subtracts the thermal stress of each element before it fits.
+
+All are exact, apart from $c$ as before (§8.3).
+
+### 7.7 Temperature responses
+
+`MeanTemperature` is $\mathbf l^{\mathsf T}\boldsymbol\Theta^{(\ell)}$, with
+$\mathbf l$ the average over a region's nodes. With one source and
+every sink at one temperature, the mean rise where the heat enters is
+proportional to the conductive compliance $\mathbf q^{\mathsf T}\boldsymbol\Theta$,
+which is the standard objective for conduction (Bendsøe & Sigmund 2003).
+
+`MaxTemperature` is a peak, aggregated as a stress is (8.3), over the rise
+above the coldest temperature the conditions impose, $\Theta_{\min}$:
+
+$$
+S_\Theta = \Theta_{\min} + c\,\Big(\sum_{\ell,a}\big(\bar v_a^{\,q}\,\max(\Theta_a^{(\ell)} - \Theta_{\min},\,0)\big)^P\Big)^{1/P},
+\qquad
+\bar v_a = \operatorname{mean}_{e\ni a} v_e .
+\tag{7.7}
+$$
+
+$\bar v_a$ is how much material surrounds node $a$. The weight $\bar v_a^{\,q}$
+plays the part of the stress relaxation (8.2): the void has a temperature
+too, which should not count. The rise is used, not the temperature, so that
+the result does not depend on where the scale has its zero. Without a
+negative source nothing is colder than $\Theta_{\min}$ (the maximum
+principle), and the max does nothing. $c$ is recalibrated by (8.3a), and
+the reported peak is the hottest node of an element at least 5% full for a
+shape, and the largest term of (7.7) for a density.
+
+### 7.8 Chained physics
+
+Each physics takes the material fields $\boldsymbol\Psi = (\mathbf v, \mathbf s, \boldsymbol\omega, \boldsymbol\alpha)$ and the states of the
+physics before it, and solves for its own state $\mathbf X_s$. When no two
+need each other's states they can be put in an order $s = 1..n_s$, and the
+gradient of any response follows by going through that order backwards.
+Start from the response's own partials, $\bar{\mathbf X}_s = \partial R/\partial\mathbf X_s$
+and $\bar{\boldsymbol\Psi} = \partial R/\partial\boldsymbol\Psi$, and for
+$s = n_s, \dots, 1$:
+
+$$
+\mathbf A_s^{\mathsf T}\boldsymbol\lambda_s = \bar{\mathbf X}_s,
+\qquad
+\bar{\mathbf X}_r \mathrel{+}= -\Big(\frac{\partial\boldsymbol{\mathcal R}_s}{\partial\mathbf X_r}\Big)^{\!\mathsf T}\boldsymbol\lambda_s\quad (r < s),
+\qquad
+\bar{\boldsymbol\Psi} \mathrel{+}= -\Big(\frac{\partial\boldsymbol{\mathcal R}_s}{\partial\boldsymbol\Psi}\Big)^{\!\mathsf T}\boldsymbol\lambda_s,
+\tag{7.8}
+$$
+
+where $\boldsymbol{\mathcal R}_s(\mathbf X_s, \mathbf X_{r<s}, \boldsymbol\Psi) = \mathbf 0$ is
+the physics' discrete equation and
+$\mathbf A_s = \partial\boldsymbol{\mathcal R}_s/\partial\mathbf X_s$. At the end
+$\bar{\boldsymbol\Psi} = \mathrm dR/\mathrm d\boldsymbol\Psi$, and the chain to the
+design variables (§5.4, §9.4) goes on from there. This is exact: it is
+reverse-mode differentiation of the sequence of solves.
+
+One step of (7.8) is one call of `PhysicsSolver.vjp`, so a physics only
+has to know its own equation. For thermal stress the order is conduction,
+then elasticity. Elasticity's step gives (7.6b), and conduction's takes
+$\bar{\boldsymbol\Theta}$ and solves
+$(\mathbf K_\Theta + \mathbf C_\Theta)\boldsymbol\lambda_\Theta = \bar{\boldsymbol\Theta}$
+with zero at the held nodes, giving
+$\mathrm dR/\mathrm ds^\Theta_{ek} \mathrel{+}= -k_0\,\boldsymbol\lambda_{\Theta,e}^{\mathsf T}\hat{\mathbf G}_k\boldsymbol\Theta_e$.
+
+Physics that need each other's states (a fluid and the wall it heats) have
+no such order. They have to be one physics that provides both states; jig
+refuses the pair.
 
 ---
 
@@ -2187,6 +2418,21 @@ largest over its load cases). The largest unaveraged
 $\boldsymbol\sigma_{e,a}$ is reported beside it. Where the two disagree,
 the mesh does not resolve the stress there.
 
+**Temperature.** Conduction (3.8) is solved on the same 10-node elements,
+with the 4-point rule, and the thermal strain of (7.6) uses the quadratic
+temperature at each Gauss point. Sources are spread over a region's faces
+consistently, as (11.14), and a film's conductance by the HRZ rule (11.15).
+A piece that touches no held region or film has no steady temperature: it is
+left at $\Theta_{\min}$ and reported with the loose pieces, and refused if
+heat enters it. The elements are CalculiX's DC3D10 for conduction and C3D10
+for thermal stress, to the digits it prints (§13.1).
+
+**What it cannot check.** A physics may have no model on tetrahedra, and a
+response no reading there. Such a response is listed in
+`Validation.not_checked` with the reason, and never given a value.
+`generate` then judges it on the last voxel check. Without one, the design
+is not called feasible.
+
 ---
 
 ## 12. Check and correct: closing the model-to-shape gap
@@ -2455,6 +2701,46 @@ in 1 of 30 runs a single node, which leaves the beam free to turn about z
 (refused, as on the voxel model), and in 2 of 30 nodes at two heights,
 which clamp the end (deflection −1.4 to −1.7%).
 
+**Heat conduction and thermal stress** (`tests/test_heat.py`, `tests/test_tet.py`)
+on a 40 × 8 × 8 mm bar of $E = 70$ GPa, $\nu = 0.3$,
+$\boldsymbol\alpha_T = 23\times10^{-6}$/K, $k = 167$ W/(m K), on the voxel
+grid:
+
+- 10 W through the bar into a film: the cold face is exact to $10^{-9}$, and
+  the drop along the bar is within 1.5% of Fourier's law at $h = 1$ mm,
+  aligned and cut;
+- a wall of three layers, the middle one of steel, has 4.8% too little
+  resistance at $h = 1$ mm, and half of that error at half the $h$: a
+  sub-cell that both metals share conducts as their mean;
+- heated evenly by 100 K and free, the bar grows by $\alpha_T\Delta\Theta L$ to
+  0.1% and carries less than $10^{-4}E\alpha_T\Delta\Theta$. Held between
+  walls it carries $E\alpha_T\Delta\Theta$ within 1%;
+- a linear temperature through the depth, $\Delta\Theta$ from face to face:
+
+| Case | $h=2$ mm (4 deep) | $h=1$ mm (8 deep) | Reference |
+|---|---|---|---|
+| Bar held at both ends, peak stress | −8.3% | −5.4% | $E\alpha_T\Delta\Theta/2$ |
+| Free bar, spurious stress over $E\alpha_T\Delta\Theta/2$ | 0.28 | 0.14 | 0 |
+
+Every gradient of eight responses (temperature, displacement, reaction,
+compliance and stress) agrees with central differences: to $10^{-3}$ for
+parameters and $10^{-4}$ for densities, each plain, with symmetry, with
+load cases and with an inclusion. NumPy and JAX agree to $10^{-7}$, and their
+gradients to $10^{-5}$.
+
+On the tetrahedra of §11.3, against CalculiX 2.24 on the same distorted mesh:
+conduction with three conductivities differs by at most
+$5\times10^{-6}$ °C over a range of 22 °C. Displacement and Gauss stress
+under a mechanical load and that temperature, with three expansion
+coefficients, differ by at most $7\times10^{-7}$ of the largest value.
+Through `validate`, at $h_t = 3$ mm, the bar's end temperatures are within
+0.2% of Fourier's law and its growth within 1%.
+
+A physics defined outside jig (electrical conduction,
+`examples/custom_physics`, and an Arrhenius law that reads jig's
+temperature) passes the same gradient checks on both backends
+(`tests/test_custom_physics.py`).
+
 ### 13.2 Known limitations
 
 1. **The density model reads stress about 40% low** relative to the shape
@@ -2539,6 +2825,24 @@ which clamp the end (deflection −1.4 to −1.7%).
    1.25 to 1.45 mm, three before the exact crossings of §11.1 and three
    after, read 0.753 to 0.808, so a change of the surface mesher smaller
    than about 7% cannot be resolved with three meshings.
+
+15. **Heat is steady, linear conduction** (§3.8). No radiation, transients or
+   temperature-dependent properties, strength included: a part at 150 °C is
+   judged on its room-temperature strength unless the material says
+   otherwise. A film's coefficient, area and ambient temperature are given,
+   not computed, and the film stays on its region: a surface the optimizer
+   opens does not cool. Contact between parts has no resistance.
+16. **Thermal stress converges at first order where the temperature varies**
+   (§7.6, §13.1): four elements through a depth with a linear temperature
+   read the held bar 8.3% low, and eight 5.4% low. The body-fitted check
+   does not share this: its elements follow a linear temperature exactly.
+17. **A face held at a temperature should lie on the grid, or the region
+   should reach into the material.** Where the face cuts voxels, the held
+   nodes are those inside, and the sub-cells between them and the face add
+   a resistance that is not there.
+18. **Interfaces conduct in parallel.** A sub-cell shared by the part and an
+   inclusion conducts as their weighted mean, which is right along the
+   interface and too conductive across it (§13.1, −4.8% resistance).
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -2644,6 +2948,10 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Cubic B-spline field (11.8) | `spline.evaluate`, `fit` | Unser 1999 | Standard | Against `scipy.ndimage.map_coordinates`; `fit` interpolates |
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice. R-functions are the published alternative | none |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
+| Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
+| Thermal strain and its penalized load (7.6a) | `ThermalExpansion` | Rodrigues & Fernandes 1995; Gao & Zhang 2010 | Standard. The trilinear temperature is used, not the element mean (§7.6) | Closed forms in `test_heat.py`; CalculiX C3D10 for the tetrahedra |
+| Peak temperature (7.7) | `MaxTemperature` | Le et al. 2010 (its P-norm and normalization) | jig's own use of them on nodal temperature, with the weight $\bar v_a^{\,q}$ | `test_heat.py` |
+| Chained adjoint (7.8) | `NumpyAnalysis._pull_back` | textbook (reverse-mode differentiation) | Standard | Finite differences, `test_heat.py`, `test_custom_physics.py` |
 
 **The departure the conformance tests found, and its fix.** Dual
 contouring used to take each crossing $\mathbf p_i$ from (11.4), which is
@@ -2689,7 +2997,14 @@ was a strict `xfail` and now passes.
 | $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
 | (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |
 | $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
-| (7.4), every response's $\boldsymbol\lambda$ in one solve | `NumpyAnalysis.adjoint_term`, `_solve_adjoints`; JAX `host_solve` (batched callback); `SOLVE_BATCH_BYTES` | `backends/numpy_backend.py`, `backends/jax_backend.py`, `physics/fem.py` |
+| (7.4), (7.8): every response's $\boldsymbol\lambda$, physics by physics | `PhysicsSolver.vjp`; `NumpyAnalysis._pull_back`; `ElasticitySolver.vjp` (one solver call); JAX `host_solve` (batched callback), `_hosted_physics`; `SOLVE_BATCH_BYTES` | `physics/base.py`, `backends/`, `physics/elasticity.py`, `physics/fem.py` |
+| $\mathbf X_s$, $\boldsymbol\Psi$ and the order of the physics (§7.8) | `Evaluation.states`, `Model`; `study_physics` (`provides`, `reads`, `uses`) | `physics/base.py`, `backends/base.py` |
+| $\boldsymbol\Theta$, $\mathbf k$, $k_0$, $\hat{\mathbf G}_k$ (3.9) | `states["temperature"]`; `Thermal.conductivity`, `thermal_properties()`; `scalar_stiffness` | `materials.py`, `physics/fem.py`, `physics/heat.py` |
+| $s^\Theta_{ek}$, $\epsilon_\Theta$ | `interpolate`, `LinearVoxelSolver.weights`; `HeatConduction.void_ratio` | `physics/base.py`, `physics/linear.py`, `physics/heat.py` |
+| $\mathbf q,\ \mathbf C_\Theta,\ \Theta_\infty,\ \Gamma_\Theta$ | `HeatSource.power`, `Convection.conductance`, `.ambient`, `FixedTemperature`; `HeatSolver.sources`, `.film` | `physics/heat.py` |
+| $\boldsymbol\alpha_T,\ \Theta_0$; $\mathbf f_\Theta$, $\mathbf g_{ka}$ (7.6a), (7.6b) | `Thermal.expansion`, `Elasticity.stress_free_temperature`; `ThermalExpansion.load`, `.g`, `.load_vjp`, `.stress` | `materials.py`, `physics/elasticity.py` |
+| $S_\Theta$, $\Theta_{\min}$, $\bar v_a$ (7.7) | `MaxTemperature.evaluate`, `coldest`, `ResponseView.node_fill` | `responses.py`, `physics/heat.py`, `physics/base.py` |
+| Conduction and thermal strain on tetrahedra (§11.3) | `TetConduction`, `thermal_load`, `at_gauss`; `TetHeat`, `TetElasticity`; `Validation.not_checked` | `physics/tet.py`, `body_fitted.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
 | $k_{\Gamma,i}$, $\mathbf k_s$ (3.4b) | `Spring.stiffness`; `Discretization.springs`, `LinearElastic.set_bcs(..., springs)`, `FreeBlockPattern.diag_dest` | `responses.py`, `discretize.py`, `fem.py`, `sparse.py` |
@@ -2742,6 +3057,7 @@ was a strict `xfail` and now passes.
 - Dowell, M., Jarratt, P. (1971). A modified regula falsi method for computing the root of an equation. *BIT Numerical Mathematics* 11, 168–174.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Dunavant, D. A. (1985). High degree efficient symmetrical Gaussian quadrature rules for the triangle. *Int. J. Numer. Methods Eng.* 21, 1129–1148.
+- Gao, T., Zhang, W. (2010). Topology optimization involving thermo-elastic stress loads. *Struct. Multidisc. Optim.* 42, 725–738.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
@@ -2759,6 +3075,7 @@ was a strict `xfail` and now passes.
 - Osher, S., Fedkiw, R. (2003). *Level Set Methods and Dynamic Implicit Surfaces.* Springer, New York.
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
+- Rodrigues, H., Fernandes, P. (1995). A material based model for topology optimization of thermoelastic structures. *Int. J. Numer. Methods Eng.* 38, 1951–1965.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
 - Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.

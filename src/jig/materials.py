@@ -7,7 +7,9 @@ physics reads:
   elasticity matrix ``D_hat`` in grid axes, so that ``D = E0 * D_hat``;
 * ``strength_measure()``: the failure index, a ``StressMeasure`` that is 1
   when the material reaches its strength (theory manual §8.1);
-* ``density``.
+* ``density``;
+* ``thermal_properties()``: conductivity and expansion, from the optional
+  ``Thermal`` set, for studies with heat conduction.
 
 Two models are provided: ``Material`` (isotropic) and ``OrthotropicMaterial``
 (orthotropic, with its axes along the grid axes; FFF prints).
@@ -27,6 +29,37 @@ from .physics.fem import VON_MISES_FORM, StressMeasure, elasticity_matrix
 AXES = "xyz"
 
 
+@dataclass(eq=False)
+class Thermal(Node):
+    """Thermal properties of a material, constant with temperature.
+
+    ``conductivity`` in W/(m K) and ``expansion``, the linear coefficient in
+    1/K: one number, or one per material axis (1, 2, 3) for an
+    ``OrthotropicMaterial``."""
+
+    conductivity: float | tuple
+    expansion: float | tuple = 0.0
+
+    def __post_init__(self):
+        for f in ("conductivity", "expansion"):
+            v = getattr(self, f)
+            if isinstance(v, (list, tuple)):
+                v = tuple(float(x) for x in v)
+                if len(v) != 3:
+                    raise ModelError(f"Thermal: {f} is one number or three, one per material "
+                                     f"axis, not {v}")
+            else:
+                v = float(v)
+            setattr(self, f, v)
+        if np.min(self.conductivity) <= 0:
+            raise ModelError(f"Thermal: conductivity must be positive, not {self.conductivity}")
+
+    def per_axis(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(conductivity, expansion)``, each (3,), in material axes."""
+        return (np.broadcast_to(np.asarray(self.conductivity, float), 3).copy(),
+                np.broadcast_to(np.asarray(self.expansion, float), 3).copy())
+
+
 class ElasticMaterial(Node):
     """Interface of a linear-elastic material.  Subclasses are dataclasses
     with at least ``name`` and ``density`` (kg/m^3)."""
@@ -44,6 +77,16 @@ class ElasticMaterial(Node):
         ``w`` (MPa^-1)."""
         raise NotImplementedError
 
+    def thermal_properties(self) -> tuple[np.ndarray, np.ndarray]:
+        """``(k, alpha)`` in grid axes: conductivities (3,) in W/(m K), and
+        the Voigt strain per kelvin (6,), whose shear terms are zero."""
+        thermal = getattr(self, "thermal", None)
+        if thermal is None:
+            raise ModelError(f"{self.name} has no thermal properties; give the material "
+                             "thermal=Thermal(conductivity=..., expansion=...)")
+        k, alpha = thermal.per_axis()
+        return k, np.concatenate([alpha, np.zeros(3)])
+
 
 @dataclass(eq=False)
 class Material(ElasticMaterial):
@@ -55,8 +98,13 @@ class Material(ElasticMaterial):
     nu: float              # Poisson's ratio
     density: float         # kg/m^3
     yield_strength: float  # MPa
+    thermal: Thermal | None = None   # for heat conduction and thermal stress
 
     def __post_init__(self):
+        if self.thermal is not None and any(isinstance(v, tuple) for v in
+                                            (self.thermal.conductivity, self.thermal.expansion)):
+            raise ModelError(f"{self.name}: an isotropic material has one conductivity and one "
+                             "expansion coefficient; use OrthotropicMaterial for one per axis")
         if min(self.E, self.density, self.yield_strength) <= 0:
             raise ModelError(f"{self.name}: E, density and yield_strength must be positive "
                              f"(got E={self.E}, density={self.density}, "
@@ -108,6 +156,7 @@ class OrthotropicMaterial(ElasticMaterial):
     shear_strength: tuple  # (X12, X13, X23), MPa
     axes: str = "xyz"
     compressive_strength: tuple | None = None   # (Xc1, Xc2, Xc3), MPa; None: as in tension
+    thermal: Thermal | None = None   # for heat conduction and thermal stress
 
     _tuple_fields: ClassVar[tuple] = ("E", "nu", "G", "strength", "shear_strength",
                                       "compressive_strength")
@@ -171,6 +220,13 @@ class OrthotropicMaterial(ElasticMaterial):
         E0 = max(self.E)
         return E0, self._to_grid(np.linalg.inv(E0 * self._compliance()))
 
+    def thermal_properties(self):
+        k, alpha = super().thermal_properties()                # in material axes
+        g = [AXES.index(a) for a in self.axes]                 # grid index of material axis k
+        kg = np.empty(3)
+        kg[g] = k[:3]
+        return kg, self._to_grid(alpha)
+
     def strength_measure(self):
         """Tsai-Wu with the Tsai-Hahn interaction, in grid axes (theory
         manual (8.1a), (8.1b)): Y = T V T with T_k = 1 / sqrt(Xk Xck) and
@@ -188,15 +244,22 @@ class OrthotropicMaterial(ElasticMaterial):
 
 
 # Typical room-temperature values; check your supplier's data before relying on them.
-AL6061_T6 = Material("Al 6061-T6", E=68_900.0, nu=0.33, density=2_700.0, yield_strength=276.0)
+# The thermal sets (W/(m K), 1/K) are commonly quoted handbook values that have
+# not been traced to a source, so treat them as rough; the printed alloys'
+# depend on the build and its heat treatment, and AlSi10Mg's is left out for
+# that reason (about 110 to 180 W/(m K)).
+AL6061_T6 = Material("Al 6061-T6", E=68_900.0, nu=0.33, density=2_700.0, yield_strength=276.0,
+                     thermal=Thermal(167.0, 23.6e-6))
 ALSI10MG_AM = Material("AlSi10Mg (LPBF, stress relieved)", E=70_000.0, nu=0.33, density=2_670.0,
                        yield_strength=200.0)
 TI6AL4V_AM = Material("Ti-6Al-4V (LPBF, annealed)", E=110_000.0, nu=0.34, density=4_430.0,
-                      yield_strength=880.0)
-SS316L_AM = Material("316L (LPBF)", E=193_000.0, nu=0.30, density=7_990.0, yield_strength=450.0)
+                      yield_strength=880.0, thermal=Thermal(6.7, 8.6e-6))
+SS316L_AM = Material("316L (LPBF)", E=193_000.0, nu=0.30, density=7_990.0, yield_strength=450.0,
+                     thermal=Thermal(16.0, 16.0e-6))
 # C36000 free-cutting brass, the usual heat-set insert alloy (Copper
 # Development Association data).  Yield is the soft temper's, the lowest listed.
-BRASS_C36000 = Material("Brass C36000", E=97_000.0, nu=0.31, density=8_500.0, yield_strength=124.0)
+BRASS_C36000 = Material("Brass C36000", E=97_000.0, nu=0.31, density=8_500.0, yield_strength=124.0,
+                        thermal=Thermal(115.0, 20.5e-6))
 
 # PLA, planar FFF print with every layer's rasters in one direction (axis 1),
 # solid infill.  PROVISIONAL: meant to follow Song et al. (2017), "Measurements

@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 496 tests (one opens a window: skipped by default), about 7 min
+uv run pytest                                                    # 553 tests (one opens a window: skipped by default), about 8-13 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -182,23 +182,66 @@ uv run benchmarks/profile_backends.py --profile jax-cg --mode density   # cProfi
 They call `ctx.ops.sqrt`, `ctx.ops.smin` and so on (`ops.py`), and each
 backend supplies its own `Ops`. Arithmetic works on both value types.
 
-**Adding a response** means one forward function per backend:
+**Adding a response** is one method, which runs on every backend:
 
 ```python
-@jig.JaxBackend.implements(MyResponse)
-def _(state, r, scale):            # state: vol, u, vm and ws per stress sample, analysis
-    return value, None             # JAX derives the gradient
+@dataclass(eq=False)
+class TipTemperature(jig.Response, kind="mypackage.TipTemperature"):
+    reads = ("temperature",)                      # states some physics must provide
+    one_case = True
+    region: jig.Region
+    name: str = "tip_temperature"
+    case: str = ""
 
-@jig.NumpyBackend.implements(MyResponse)
-def _(an, r):                      # an.model: vol (Ne,), scale (Ne, Q), ws (Ne, S)
-    return value, {"scale": dvalue_dscale}, None   # here you write the adjoint yourself
+    def evaluate(self, view):                     # states (C, n), fields vol, fill: NumPy arrays
+        T, row = view.states["temperature"], view.cases(self)[0]
+        grad = np.zeros_like(T)
+        grad[row] = view.discretization.mean_weights(self.region)
+        return grad[row] @ T[row], {"temperature": grad}, None
 ```
 
-The numpy version returns its gradient with respect to the material fields
-it depends on (`vol`, `scale`, `ws`; see "Analysis model" below), and the
-backend chains them to design parameters or densities. A response that
-depends on the displacement returns `an.adjoint_term(dR_du, u)` for
-`scale`, and the backend solves every response's adjoint in one call.
+It returns its value and its partial with respect to each state or
+material field it reads. jig solves the adjoints, all responses in one
+call, and chains them to design parameters or densities. jig's own stress
+and displacement responses have a version per backend instead
+(`@NumpyBackend.implements`, `@JaxBackend.implements`), for speed.
+
+### Adding a physics
+
+A study's physics are plug-ins, jig's own included: linear elasticity and
+heat conduction use the interface in
+[`physics/base.py`](src/jig/physics/base.py) that yours does. A physics is
+
+| You write | What it is |
+|---|---|
+| a `jig.Physics` | The declaration, on `Study.physics`: the states it `provides`, those it `reads` from another physics, and its settings |
+| its `jig.PhysicsSolver` | `solve` (material fields to states) and `vjp` (the same derivative backwards) |
+| `jig.Condition`s | What drives it, on `Study.conditions`; using one switches its physics on |
+| `jig.Response`s | What the optimizer reads |
+
+A linear field equation needs no `solve` or `vjp`: `jig.LinearVoxelSolver`
+has both, and takes the element matrices and the conditions.
+[`examples/custom_physics`](examples/custom_physics/) adds electrical
+conduction this way in about 60 lines, then sizes a busbar for voltage drop
+and stress together. A physics without a solve can be written as one JAX
+function (`jig.physics.autodiff.AutodiffSolver`).
+
+* jig orders the physics so that each runs after the states it reads, and
+  runs the `vjp`s in reverse, so gradients through a chain are exact
+  ([theory §7.8](docs/theory.md#78-chained-physics)). Two physics that need each other's states must be written
+  as one.
+* Studies that use your classes save to JSON and load again. For `jig-run`
+  and sweep workers, which never import your module, list it under the
+  entry point group `jig.plugins` in your package.
+* Name your classes with a prefix (`kind="mypackage.Ohmic"`). A name jig
+  already uses is refused.
+* The body-fitted check has no model of your physics unless you give it one
+  (`Physics.prepare_body_fitted`, `Response.check_body_fitted`). Without
+  one, its responses are reported as `NOT CHECKED`, and `generate` judges
+  them on the voxel check.
+
+The design, and what is planned on top of it, is in
+[docs/design/multiphysics.md](docs/design/multiphysics.md).
 
 ### Meshing methods
 
@@ -377,7 +420,7 @@ for ev in jig.RunReader(rec.path).events():      # or .follow() while it runs
 | `run.started` | first | The problem: definition, objective, constraints with units, settings |
 | `grid` | before first use | Voxel grid (size, origin, element edge); for `generate`, which voxels are fixed |
 | `round.started` | each round | `generate`: the targets the density model aims at |
-| `evaluation` | each analysis | Responses; density `rho` and `von_mises` per element |
+| `evaluation` | each analysis | Responses; density `rho` and each physics' field per element (`von_mises`, `temperature`) |
 | `check` | each shape check | The shape's responses and stress field on the check grid |
 | `validation` | once, at the end of `generate` (unless `validate=False`) | The body-fitted check's responses, and its mesh's surface with nodal stress |
 | `run.finished` | last, always | Status (`converged`, `stopped`, `failed`, `cancelled`), result, final fields |
@@ -522,6 +565,8 @@ For `generate`, the window has three panels:
   between a dot and its line is the gap between the density model and the
   shape that check-and-correct closes ([theory §12](docs/theory.md)).
 
+A study without elasticity is coloured by temperature instead of stress.
+
 For `optimize` there is no check panel. The left panel shows the shape on
 the analysis grid, coloured by surface-recovered stress.
 
@@ -547,6 +592,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Parameters | `expr.py` | `Param`, `Const`, and arithmetic. Every node serializes to JSON. Params are shared by name. |
 | Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `SampledField` (a gridded distance field, used for generated designs). |
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
+| Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. `physics/elasticity.py` and `physics/heat.py` are jig's own two. See "Adding a physics". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
 | Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
@@ -843,6 +889,47 @@ The run events' `von_mises` field is then the element-wise largest over the
 cases ([docs/icd.md](docs/icd.md) §5.3). The maths is in
 [theory §3.7](docs/theory.md#37-load-cases).
 
+### Heat and thermal stress
+
+Thermal conditions on a study switch on steady heat conduction. If the
+study also has supports or loads, the part expands with its temperature
+([theory §3.8](docs/theory.md#38-steady-heat-conduction),
+[§7.6](docs/theory.md#76-thermal-strain)):
+
+```python
+study = jig.Study(
+    ..., material=jig.materials.AL6061_T6,                   # has thermal=jig.Thermal(167, 23.6e-6)
+    conditions=[
+        jig.HeatSource(chip, power=15.0),                    # W into a region; case= for one load case
+        jig.Convection(fins, coefficient=80.0, area=5200.0, ambient=25.0),   # W/(m² K), mm², °C
+        jig.FixedTemperature(wall, 40.0),                    # °C
+    ],
+    physics=[jig.Elasticity(stress_free_temperature=20.0)],  # only to change a default
+    constraints=[jig.MaxTemperature() <= 80.0, jig.MaxVonMises() <= 180.0],
+)
+```
+
+* `MeanTemperature(region)` and `MaxTemperature()` are the responses. They
+  work in `optimize`, `generate` and `verify`, with load cases and
+  symmetry, and in the body-fitted check, like any other.
+* A `Part` takes `conditions` too. A shape check fails a design that cuts a
+  heat source off from every `Convection` and `FixedTemperature`.
+* Units are W, W/(m K), W/(m² K), °C and 1/K, beside jig's mm, N and MPa.
+* A material needs `thermal=jig.Thermal(conductivity, expansion)`. The
+  aluminium 6061, Ti-6Al-4V, 316L and brass cards have handbook values,
+  which are not traced to one source; AlSi10Mg and PLA have none, and a
+  thermal study with them is refused until you give them some.
+
+Errors against closed forms, on the voxel grid unless noted
+(`tests/test_heat.py`, `tests/test_tet.py`):
+
+| Case | Error |
+|---|---|
+| Temperature drop along a bar, 8 voxels across, aligned and cut | within 1.5% |
+| Even heating: growth when free, stress when held | within 0.1%, within 1% |
+| Linear temperature through a held bar's depth, peak stress | −8.3% at 4 voxels deep, −5.4% at 8 |
+| Body-fitted check: conduction and thermal stress against CalculiX | 5e-6 °C of 22 °C; 7e-7 of the peak |
+
 ## Examples
 
 Each example in [`examples/`](examples/) has its own folder and README with
@@ -882,6 +969,9 @@ beside its rear bolt bosses, is not converged either: 106 MPa at 2 mm,
 122 MPa at 1.5 mm, under the limit. The density model does not see that
 peak, so the correction rounds could not trade it for mass, and the run
 returned its first, heaviest round. Its README has the grid study.
+
+[custom_physics](examples/custom_physics/) adds a physics jig does not have,
+electrical conduction, and sizes a busbar with it.
 
 ## Accuracy and limits (v0.3)
 
@@ -1013,6 +1103,16 @@ returned its first, heaviest round. Its README has the grid study.
   transition. Its axes must lie along grid axes: build orientation is not a
   design variable yet, and there are no overhang constraints
   ([theory §13.3](docs/theory.md), P7).
+* **Heat is steady, linear conduction.** There is no radiation, no
+  transient and no property that changes with temperature, strength
+  included: a hot part is judged on the strength you give it. A
+  `Convection`'s coefficient, area and ambient temperature are yours, not
+  computed from a flow, and the film stays on its region when the optimizer
+  moves the surface. jig does not model the fluid: no coolant channels,
+  heat exchangers or external aerodynamics yet (roadmap item 8).
+* **Thermal stress converges slowly where the temperature varies**, at
+  first order on the voxel grid (table in "Heat and thermal stress"). The
+  body-fitted check does not have this error.
 * Units are a convention (mm, N, MPa, kg/m^3) and are not enforced yet.
 * The PicoGK backend has not been run. PicoPie documents its booleans, mesh
   and STL calls but not how to build Voxels from an implicit or a mesh.
@@ -1057,8 +1157,13 @@ returned its first, heaviest round. Its README has the grid study.
    thinned a strut.
 7. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.
-8. **More physics:** steady heat conduction, coupled thermal-mechanical,
-   modal (first frequency).
+8. **More physics**, as plug-ins of one interface ([design
+   note](docs/design/multiphysics.md)). Steady conduction and thermal stress
+   are done. Next: reduced flow models (coolant channels, a nozzle's
+   pressure and heat flux, simple aerodynamic loads) with the geometry they
+   need; then 3D laminar flow with heat transfer for heat exchangers; then
+   compressible and external flow through an external adjoint solver. Modal
+   analysis (first frequency) fits the same interface.
 9. **Field-driven geometry:** lattices and TPMS whose thickness follows the
    stress field. PicoGK is strong here.
 10. **Optimizers:** CMA-ES or Bayesian optimization for discrete choices,

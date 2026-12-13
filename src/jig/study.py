@@ -91,6 +91,12 @@ class Study(Node):
     name: str = "study"
     monitor: list = field(default_factory=list)   # responses reported, not constrained
     inclusions: list = field(default_factory=list)  # Inclusion: other material inside the domain
+    # Boundary conditions and sources of physics other than elasticity, such
+    # as HeatSource; using one switches its physics on.
+    conditions: list = field(default_factory=list)
+    # Physics to configure or add (jig.Physics); those the supports, loads,
+    # conditions and responses imply are added with their defaults.
+    physics: list = field(default_factory=list)
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:

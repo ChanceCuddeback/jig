@@ -88,6 +88,11 @@ class Interface(Node):
         """Bodies of other material it puts in the part (``Inclusion``)."""
         return []
 
+    def conditions(self) -> list:
+        """Conditions of physics other than elasticity, such as a
+        ``HeatSource`` on its face (``jig.Condition``)."""
+        return []
+
 
 @dataclass(eq=False)
 class BoltHole(Interface):
@@ -543,6 +548,8 @@ class Part(Node):
     process: Process = field(default_factory=Process)
     settings: Settings = field(default_factory=Settings)
     name: str = "part"
+    conditions: list = field(default_factory=list)   # as Study.conditions, beside the interfaces' own
+    physics: list = field(default_factory=list)      # as Study.physics
 
     def solids(self) -> list[Shape]:
         return [s for i in self.interfaces if (s := i.solid()) is not None]
@@ -561,4 +568,6 @@ class Part(Node):
             loads=[ld for i in self.interfaces for ld in i.loads()],
             objective=self.objective, constraints=list(self.constraints),
             settings=self.settings, name=self.name, monitor=list(self.monitor),
-            inclusions=[c for i in self.interfaces for c in i.inclusions()])
+            inclusions=[c for i in self.interfaces for c in i.inclusions()],
+            conditions=[c for i in self.interfaces for c in i.conditions()] + list(self.conditions),
+            physics=list(self.physics))

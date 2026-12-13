@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import ClassVar
 
+import numpy as np
+
 from .errors import ModelError
 from .expr import Node
 from .geometry import Shape
@@ -152,9 +154,31 @@ class Response(Node):
     each analysis backend implements (and differentiates) the ones it
     supports, so the same Study runs on any backend.
 
-    ``unit`` is the unit of the response's value; run events report it."""
+    ``unit`` is the unit of the response's value; run events report it.
+    ``reads`` names the states it needs some physics to provide.
+
+    A response jig does not have is one method, ``evaluate``, which works on
+    every backend.  The backends' own functions (``@NumpyBackend.implements``)
+    are for the responses that need more speed or a shared solve."""
 
     unit: ClassVar[str] = ""
+    reads: ClassVar[tuple[str, ...]] = ()
+    #: Reads one load case, so ``case`` must name it when there are several.
+    one_case: ClassVar[bool] = False
+    #: A smooth estimate of a peak, ``base + scale * aggregate``, whose
+    #: ``scale`` the drivers recalibrate to the true peak (``peak``).
+    aggregate: ClassVar[bool] = False
+
+    def evaluate(self, view) -> tuple:
+        """``(value, {name: partial}, peak)`` from a ``ResponseView``: the
+        partials of the value with respect to the material fields (``fill``,
+        ``vol``, ``ws``) and states it depends on, each shaped like the field
+        or state, and the true peak of an ``aggregate`` (else None)."""
+        raise NotImplementedError(f"{self.kind} does not implement evaluate()")
+
+    def aggregate_base(self, study) -> float:
+        """The constant an ``aggregate`` is measured from."""
+        return 0.0
 
     @property
     def label(self) -> str:
@@ -191,6 +215,7 @@ class Compliance(Response):
     the work of that case alone (labelled ``compliance[case]``)."""
 
     unit: ClassVar[str] = "N*mm"
+    reads: ClassVar[tuple] = ("displacement",)
     name: str = ""
     case: str = ""
 
@@ -213,6 +238,8 @@ class Displacement(Response):
     (theory manual (7.3a))."""
 
     unit: ClassVar[str] = "mm"
+    reads: ClassVar[tuple] = ("displacement",)
+    one_case: ClassVar[bool] = True
     region: Region = None
     direction: tuple = (0.0, 0.0, -1.0)
     name: str = ""
@@ -244,6 +271,9 @@ class Reaction(Response):
     what the part stretches them by.  ``offset`` is added to the value as
     it is, a constant: ``BoltHole.tension()`` puts the bolt's preload
     there, so that it reads, and is limited as, the bolt's whole tension."""
+
+    reads: ClassVar[tuple] = ("displacement",)
+    one_case: ClassVar[bool] = True
 
     region: Region = None
     direction: tuple = (0.0, 0.0, 1.0)
@@ -324,6 +354,9 @@ class StressResponse(Response):
     adds ``[case]`` to the default label).
     """
 
+    reads: ClassVar[tuple] = ("displacement",)
+    aggregate: ClassVar[bool] = True
+
     P: float = 8.0
     relax: float = 0.5
     name: str = ""
@@ -374,6 +407,95 @@ class MaxFailureIndex(StressResponse):
 
     def measure(self, material):
         return material.strength_measure()
+
+
+@dataclass(eq=False)
+class MeanTemperature(Response):
+    """Mean temperature (deg C) of a region's nodes.  With several load cases,
+    ``case`` says which one.  The mean temperature where heat enters is the
+    usual objective for conducting it away with little material (theory
+    manual §7.7)."""
+
+    unit: ClassVar[str] = "degC"
+    reads: ClassVar[tuple] = ("temperature",)
+    one_case: ClassVar[bool] = True
+
+    region: Region = None
+    name: str = ""
+    case: str = ""
+
+    def __post_init__(self):
+        if not self.name:
+            self.name = _case_label(self, f"mean_temperature[{self.region.name}]")
+
+    def evaluate(self, view):
+        c = view.cases(self)[0]
+        T = view.states["temperature"]
+        grad = np.zeros_like(T)
+        grad[c] = view.discretization.mean_weights(self.region)
+        return grad[c] @ T[c], {"temperature": grad}, None
+
+
+@dataclass(eq=False)
+class MaxTemperature(Response):
+    """Peak temperature (deg C) of the material, over the load cases (or
+    ``case`` alone) and, with ``within``, inside that shape.
+
+    The value is a P-norm of the temperature's rise over the coldest one
+    the conditions impose, weighted by how much material surrounds each
+    node, and scaled like a ``StressResponse`` to track the true peak
+    (theory manual §7.7).  ``Evaluation.peaks`` holds the true peak: for a
+    shape, the hottest node that touches material."""
+
+    unit: ClassVar[str] = "degC"
+    reads: ClassVar[tuple] = ("temperature",)
+    aggregate: ClassVar[bool] = True
+
+    P: float = 8.0
+    relax: float = 0.5
+    name: str = ""
+    within: Shape | None = None
+    case: str = ""
+
+    def __post_init__(self):
+        if not self.name:
+            self.name = _case_label(self, "max_temperature")
+
+    def aggregate_base(self, study):
+        from .physics.heat import coldest
+        return coldest(study)
+
+    def evaluate(self, view):
+        P, q, k = self.P, self.relax, view.cases(self)
+        base = self.aggregate_base(view.discretization.study)
+        T = view.states["temperature"]
+        w, nodes = view.node_fill()
+        keep = np.ones(len(w))
+        if self.within is not None:
+            keep[self.within.evaluate(view.discretization.nodes) > 0] = 0.0
+            if not keep.any():
+                raise ModelError(f"{self.label}: no grid nodes inside its shape `within`")
+        touched = np.zeros(len(w))          # nodes of an element at least 5% full, as for stress
+        touched[nodes[view.vol >= 0.05]] = 1.0
+        touched *= keep
+        w = np.maximum(w, 1e-9)
+        rise = np.maximum(T[k] - base, 0.0)                         # (c, Nn)
+        s = keep * w ** q * rise
+        smax = s.max()
+        if view.kind == "shape":
+            peak = base + float((touched * rise).max())
+        else:
+            peak = base + float(smax)
+        dT = np.zeros_like(T)
+        if smax <= 0:
+            return base, {"temperature": dT}, peak
+        ratio = s / smax
+        A = np.sum(ratio ** P)
+        value = base + view.scale * smax * A ** (1.0 / P)
+        ds = view.scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)
+        dT[k] = ds * keep * w ** q * (rise > 0)
+        dw = (ds * keep * q * w ** (q - 1.0) * rise).sum(0)
+        return value, {"temperature": dT, "vol": view.node_fill_vjp(dw)}, peak
 
 
 # ---------------------------------------------------------------------------

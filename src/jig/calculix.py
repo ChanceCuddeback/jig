@@ -226,12 +226,15 @@ def _lines(values, per=8, fmt="{:.13e}"):
 
 def write_inp(path: Path, nodes: np.ndarray, tets: np.ndarray, D: np.ndarray,
               fixed: np.ndarray, loads: np.ndarray, springs: np.ndarray | None = None,
-              element_D: np.ndarray | None = None) -> None:
+              element_D: np.ndarray | None = None, expansion=None,
+              temperature: np.ndarray | None = None, stress_free: float = 0.0) -> None:
     """A CalculiX input deck: C3D10 elements, the anisotropic elasticity
     ``D`` (6, 6, jig's Voigt order, MPa), held DOFs ``fixed`` (``3 * node +
     axis``), one static step per row of ``loads`` (C, ndof), and ``springs``
     (ndof,) N/mm to the ground.  ``element_D`` (E,) indexes a list of
-    materials when ``D`` is (M, 6, 6)."""
+    materials when ``D`` is (M, 6, 6).  ``temperature`` (N,) strains the
+    part by ``expansion`` (3,) or (M, 3), 1/K along x, y and z, from
+    ``stress_free``."""
     D = np.asarray(D, float)
     mats = D[None] if D.ndim == 2 else D
     which = np.zeros(len(tets), int) if element_D is None else np.asarray(element_D, int)
@@ -250,8 +253,13 @@ def write_inp(path: Path, nodes: np.ndarray, tets: np.ndarray, D: np.ndarray,
         if not np.any(which == m):
             continue
         out += [f"*MATERIAL, NAME=M{m}", "*ELASTIC, TYPE=ANISO",
-                _lines([Dm[i, j] for i, j in _ANISO_IJ]),
-                f"*SOLID SECTION, ELSET=E{m}, MATERIAL=M{m}"]
+                _lines([Dm[i, j] for i, j in _ANISO_IJ])]
+        if temperature is not None:
+            a = np.atleast_2d(np.asarray(expansion, float))
+            out += [f"*EXPANSION, TYPE=ORTHO, ZERO={stress_free:.13e}", _lines(a[m if len(a) > 1 else 0])]
+        out.append(f"*SOLID SECTION, ELSET=E{m}, MATERIAL=M{m}")
+    if temperature is not None:
+        out += ["*INITIAL CONDITIONS, TYPE=TEMPERATURE", f"NALL, {stress_free:.13e}"]
     fixed = np.unique(np.asarray(fixed, np.int64))
     if fixed.size:
         out.append("*BOUNDARY")
@@ -264,6 +272,8 @@ def write_inp(path: Path, nodes: np.ndarray, tets: np.ndarray, D: np.ndarray,
     for c, F in enumerate(loads):
         out += ["*STEP", "*STATIC", "*CLOAD, OP=NEW"]
         out += [f"{d // 3 + 1}, {d % 3 + 1}, {F[d]:.13e}" for d in np.flatnonzero(F)]
+        if temperature is not None:
+            out += ["*TEMPERATURE"] + [f"{i + 1}, {t:.13e}" for i, t in enumerate(temperature)]
         out += ["*NODE PRINT, NSET=NALL", "U", "*EL PRINT, ELSET=EALL", "S", "*END STEP"]
     Path(path).write_text("\n".join(out) + "\n")
 
@@ -296,7 +306,33 @@ def read_dat(path: Path, n_nodes: int, n_elements: int):
     return np.array([u.ravel() for u in steps_u]), np.array(steps_s)
 
 
-def solve(nodes, tets, D, fixed, loads, springs=None, element_D=None, workdir: Path | None = None):
+def solve_heat(nodes, tets, k, fixed, held, power, workdir: Path) -> np.ndarray:
+    """Steady temperatures (N,) of a 10-node tetrahedral model from CalculiX:
+    conductivity ``k`` (3,) along x, y and z, the nodes ``fixed`` at
+    ``held`` (N,), and nodal powers ``power`` (N,)."""
+    out = ["*HEADING", "jig: check of conduction", "*NODE, NSET=NALL"]
+    out += [f"{i + 1}, {x:.13e}, {y:.13e}, {z:.13e}" for i, (x, y, z) in enumerate(nodes)]
+    out.append("*ELEMENT, TYPE=C3D10, ELSET=EALL")
+    out += [f"{e + 1}, " + ", ".join(str(n + 1) for n in t) for e, t in enumerate(tets)]
+    out += ["*MATERIAL, NAME=M", "*CONDUCTIVITY, TYPE=ORTHO", _lines(k),
+            "*SOLID SECTION, ELSET=EALL, MATERIAL=M",
+            "*INITIAL CONDITIONS, TYPE=TEMPERATURE", "NALL, 0.",
+            "*STEP", "*HEAT TRANSFER, STEADY STATE", "1., 1.", "*BOUNDARY"]
+    out += [f"{i + 1}, 11, 11, {held[i]:.13e}" for i in fixed]
+    out += ["*CFLUX"] + [f"{i + 1}, 11, {power[i]:.13e}" for i in np.flatnonzero(power)]
+    out += ["*NODE PRINT, NSET=NALL", "NT", "*END STEP"]
+    (Path(workdir) / "heat.inp").write_text("\n".join(out) + "\n")
+    run_ccx("heat", Path(workdir))
+    T = np.full(len(nodes), np.nan)
+    for line in (Path(workdir) / "heat.dat").read_text().splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0].isdigit():
+            T[int(parts[0]) - 1] = float(parts[1])
+    return T
+
+
+def solve(nodes, tets, D, fixed, loads, springs=None, element_D=None, workdir: Path | None = None,
+          **thermal):
     """Solve a 10-node tetrahedral model with CalculiX: ``(u, gauss_stress)``
     as ``read_dat`` returns them.  Arguments as ``write_inp``."""
     tmp = None
@@ -304,7 +340,8 @@ def solve(nodes, tets, D, fixed, loads, springs=None, element_D=None, workdir: P
         tmp = tempfile.TemporaryDirectory(prefix="jig-ccx-")
         workdir = Path(tmp.name)
     try:
-        write_inp(Path(workdir) / "job.inp", nodes, tets, D, fixed, loads, springs, element_D)
+        write_inp(Path(workdir) / "job.inp", nodes, tets, D, fixed, loads, springs, element_D,
+                  **thermal)
         run_ccx("job", Path(workdir))
         return read_dat(Path(workdir) / "job.dat", len(nodes), len(tets))
     finally:

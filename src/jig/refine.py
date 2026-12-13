@@ -25,7 +25,7 @@ from .expr import EvalContext, from_dict
 from .ops import NUMPY_OPS
 from .optimize import retarget, verify
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
-from .responses import Maximize, StressResponse
+from .responses import Maximize
 from .threads import serial_blas
 from .topology import (GenerationResult, _value, _violation, compose, generated_field, judge_check,
                        split_stress)
@@ -243,7 +243,6 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
-    stress = [r for r in study.responses() if isinstance(r, StressResponse)]
     opt = MMAOptimizer(move=move * hs / (2 * bound))
     opt.setup(Problem(n=z.size, lo=-bound, hi=bound, objective=obj,
                       objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
@@ -262,18 +261,9 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     def evaluate(z, gradients=True, damping=0.5):
         ev, grads = ss.evaluate(z, gradients)
-        scales = an.stress_scales
-        for r in stress:   # as generate: S is linear in its scale
-            lab = r.label
-            raw = ev.responses[lab] / scales[lab]
-            if not raw > 0:    # no material where it reads
-                continue
-            target = ev.peaks[lab] / raw
-            new = target if state["f_ref"] is None else (1 - damping) * scales[lab] + damping * target
-            ev.responses[lab] = new * raw
-            if gradients:
-                grads[lab] = grads[lab] * (new / scales[lab])
-            scales[lab] = new
+        for lab in an.stress_scales:       # as generate
+            an.recalibrate(ev, lab, 1.0 if state["f_ref"] is None else damping,
+                           grads if gradients else None)
         return ev, grads
 
     def meets_targets(ev):

@@ -26,15 +26,52 @@ from .ops import NUMPY_OPS, Ops
 _REGISTRY: dict[str, type] = {}
 
 
+_plugins_loaded = False
+
+
+def load_plugins() -> None:
+    """Import every installed plugin once: the modules (or objects) that
+    packages list under the entry point group ``jig.plugins``.  Importing
+    one defines its nodes, so a study that uses them loads from JSON in any
+    process.  ``jig-run`` and ``from_dict`` call this; a script that imports
+    its own classes does not need it."""
+    global _plugins_loaded
+    if _plugins_loaded:
+        return
+    _plugins_loaded = True
+    from importlib.metadata import entry_points
+    for ep in entry_points(group="jig.plugins"):
+        ep.load()
+
+
+def node_class(kind: str) -> "type | None":
+    """The node class registered as ``kind``, looking in the installed
+    plugins if it is not known yet; None if there is none."""
+    if kind not in _REGISTRY:
+        load_plugins()
+    return _REGISTRY.get(kind)
+
+
 class Node:
-    """Base for every declarative node.  Subclasses are dataclasses."""
+    """Base for every declarative node.  Subclasses are dataclasses.
+
+    A node is written to JSON under its ``kind``, by default its class name.
+    A package of nodes should prefix its own, so two packages cannot clash::
+
+        class Darcy(jig.Physics, kind="acme.Darcy"): ...
+    """
 
     kind: ClassVar[str] = "Node"
 
-    def __init_subclass__(cls, **kw):
+    def __init_subclass__(cls, kind: str | None = None, **kw):
         super().__init_subclass__(**kw)
-        cls.kind = cls.__name__
-        _REGISTRY[cls.__name__] = cls
+        cls.kind = kind or cls.__name__
+        old = _REGISTRY.get(cls.kind)
+        if old is not None and old.__module__.startswith("jig.") and old.__module__ != cls.__module__:
+            raise ModelError(f"jig already has a node called {cls.kind!r}; saved studies would read "
+                             f"yours in its place.  Rename {cls.__qualname__} or give it a kind: "
+                             f"class {cls.__name__}(..., kind=\"mypackage.{cls.__name__}\")")
+        _REGISTRY[cls.kind] = cls
 
     def to_dict(self) -> dict:
         out: dict[str, Any] = {"type": self.kind}
@@ -101,7 +138,7 @@ def from_dict(d, _params: dict | None = None):
         return [from_dict(i, params) for i in d]
     if not isinstance(d, dict) or "type" not in d:
         return d
-    cls = _REGISTRY.get(d["type"])
+    cls = node_class(d["type"])
     if cls is None:
         raise ModelError(f"unknown node type {d['type']!r} in the JSON; it may come from another "
                          "version of jig, or define a class this program has not imported")

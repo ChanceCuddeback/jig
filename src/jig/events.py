@@ -39,7 +39,7 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.6"
+SCHEMA_VERSION = "1.7"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
@@ -289,7 +289,7 @@ class Emitter:
 
 def fields_of(ev) -> dict:
     """The per-element fields of an ``Evaluation`` that events carry."""
-    return {k: ev.fields[k] for k in ("rho", "von_mises") if k in ev.fields}
+    return dict(ev.fields)
 
 
 def response_catalog(study, internal=()) -> list:

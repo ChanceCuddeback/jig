@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.6**
+**Schema:** `jig.events` version **1.7**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -22,7 +22,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.6: surface meshes of evaluations and voxel checks (the
+Out of scope for 1.7: surface meshes of evaluations and voxel checks (the
 body-fitted check's surface is in scope, §4.7), an HTTP or websocket API,
 and authentication. §11 describes how those are meant to sit on top of this
 interface.
@@ -57,7 +57,7 @@ The design keeps three boundaries:
 
 ## 3. Conventions
 
-* **Units:** mm, N, MPa, kg, s. Each response's unit is declared once, in
+* **Units:** mm, N, MPa, kg, s, and (1.7) °C and W. Each response's unit is declared once, in
   `run.started` (`responses[].unit`).
 * **Labels:** responses are keyed by label, the same keys as
   `Evaluation.responses` and the result's `history`. Labels are unique within
@@ -94,7 +94,7 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.6"` |
+| `version` | string | Schema version, `"1.7"` |
 | `kind` | string | `"optimize"`, `"generate"` or (1.4) `"refine"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
@@ -167,7 +167,8 @@ coefficients, analysed on the `"shape"` grid.
 | `optimizer` | object, *opt.* | `generate` (1.1): the optimizer's state after this step (`Optimizer.info()`; MMA: `{move}`) plus `probes`, the extra analyses it made within the step (0 for MMA) |
 | `stage` | string, *opt.* | `"shape"` for the shape stage (1.4), which has no `beta` or `grey`; absent for the density stage and `optimize` |
 
-Arrays: the fields `rho` and `von_mises` (§5.3).
+Arrays: the fields `rho` and those of the study's physics, such as
+`von_mises` (§5.3).
 
 ### 4.6 `check`
 
@@ -188,11 +189,11 @@ parametric design at its current values.
 | `targets` | object | label → target the analysis grid aimed at in this round |
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
-| `feasible` | boolean | Every constraint met on the check grid within `check_tol` and (1.6) every load carried to a support |
-| `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. Present in `generate` and `refine` checks |
+| `feasible` | boolean | Every constraint met on the check grid within `check_tol` and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
+| `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 
-Arrays: `rho` and `von_mises` on the check grid (§5.3).
+Arrays: `rho` and the physics' fields on the check grid (§5.3).
 
 ### 4.7 `validation`
 
@@ -207,9 +208,10 @@ When a run has one, it is what the design is judged on, ahead of the
 |---|---|---|
 | `iterations` | integer | Evaluations so far |
 | `size` | number | Target element edge length, mm |
-| `responses` | object | label → the shape's value on the tetrahedral mesh, for every response. Stress responses are the peak averaged nodal value |
+| `responses` | object | label → the shape's value on the tetrahedral mesh, for every response the check can compute (1.7: the others are in `not_checked`). Stress responses are the peak averaged nodal value |
 | `unaveraged` | object | Stress response label → the peak of the elements' own nodal values, before averaging. The gap to `responses` shows whether the mesh resolves the stress |
-| `feasible` | boolean | Every constraint met within `check_tol` |
+| `not_checked` | object, *opt.* | (1.7) Response label → why this check has no value for it, such as a physics without a body-fitted model. Consumers MUST NOT show these as passed on this check |
+| `feasible` | boolean | Every constraint met within `check_tol`. (1.7) A constraint in `not_checked` is judged on the last voxel check instead; without one, `feasible` is false |
 | `mesh` | object | `{size, surface_resolution, elements, nodes, unknowns, surface_error_max, surface_error_mean, symmetry_reaction, loose_pieces, loose_volume, solver}`: lengths in mm, `symmetry_reaction` in N, `loose_volume` in mm³. `loose_pieces` counts pieces of the part that touch no support; the check holds them still |
 | `seconds` | number | Time the check took |
 
@@ -220,7 +222,8 @@ even with `symmetry` (no mirror, §5.2), and references no grid.
 |---|---|---|---|
 | `vertices` | `<f8` | (n, 3) | Mesh nodes on the surface, mm |
 | `triangles` | `<u4` | (m, 3) | Indices into `vertices`, wound so the normal points out of the part. Each curved face of the mesh is four triangles through its midside nodes |
-| `von_mises` | `<f8` | (n,) | Averaged nodal von Mises stress at each vertex, MPa; the largest over the load cases. NaN (as a float) at vertices only an inclusion holds |
+| `von_mises` | `<f8` | (n,) | Averaged nodal von Mises stress at each vertex, MPa; the largest over the load cases. NaN (as a float) at vertices only an inclusion holds. (1.7) Absent if the study has no elasticity |
+| `temperature` | `<f8` | (n,) | (1.7) With heat conduction: temperature at each vertex, °C; the largest over the load cases. NaN at vertices only an inclusion holds |
 
 ### 4.8 `note`
 
@@ -249,7 +252,7 @@ cancelled.
 | `grid` | string, *opt.* | Grid of the arrays; present when the run completed |
 | `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}`. With a body-fitted check (1.5) it has `validation`: the `validation` event's data without `iterations`; (1.6) when that check refused the shape, `validation_failure` instead, the reason as a string |
 
-Arrays, when the run completed: `rho` and `von_mises` of the final design on
+Arrays, when the run completed: `rho` and the physics' fields (§5.3) of the final design on
 the grid named by `grid`: the analysis grid, or after a shape stage (1.4)
 the `"shape"` grid.
 
@@ -279,14 +282,25 @@ plane y = `origin[1]`. Responses in events are always for the whole part.
 |---|---|---|---|
 | `rho` | – | `optimize`: fraction of the element inside the shape. `generate`: physical density ρ̄ after filter and projection. Shape stage (1.4): fraction of the element inside the spline shape | Fraction of the element inside the generated shape |
 | `von_mises` | MPa | `optimize`: peak surface-recovered stress of the element. `generate`: element-centre stress for solid material, **not** scaled by density. Shape stage (1.4): as `optimize` | Peak surface-recovered stress of the element |
+| `temperature` | °C | (1.7) Mean of the element's eight nodal temperatures | As on the analysis grid |
+
+`rho` is always there. The other fields come from the study's physics (1.7):
+`von_mises` from elasticity, `temperature` from heat conduction, and each is
+absent when its physics is not part of the study, so a study of heat alone
+has no `von_mises`. A user's own physics MAY add fields under names of its
+own, one finite or NaN value per element; jig sends them as they are and
+their unit and meaning are the plugin's to document. Consumers MUST ignore
+the ones they do not know (§10). A temperature in a void element is that of
+the nearly insulating void, so viewers SHOULD show it, as `von_mises`, only
+where `rho` ≥ 0.5.
 
 Surface-recovered stress is 0 where an element cannot be read ([theory §8](theory.md)).
 In `generate`, `von_mises` in void elements is meaningless, because the
 strain there is held only by the void stiffness. Viewers SHOULD show it only
 where `rho` ≥ 0.5.
 
-With several load cases ([theory §3.7](theory.md)), `von_mises` is the
-envelope (1.2): in each element, the largest value over all load cases. Its
+With several load cases ([theory §3.7](theory.md)), `von_mises` (and 1.7:
+`temperature`) is the envelope (1.2): in each element, the largest value over all load cases. Its
 unit and its meaning for a single load case are unchanged. Responses that
 read one case carry the case in their label, e.g. `max_von_mises[side]`;
 the run's load cases are in `run.started` `definition`.
@@ -432,6 +446,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.4 | The shape stage: the run kind `"refine"`, the grid role `"shape"`, the optional field `stage` on `round.started`, `evaluation` and `check`, and `stage` in the result. `generate(shape_stage=True)` emits the stage's events in its own stream (§4.4, §4.5, §4.6, §4.9). |
 | 1.5 | The body-fitted check: the event type `validation`, with the tetrahedral mesh's surface as arrays (§4.7); `generate`'s setting `validate` (§4.2) and `validation` in the result (§4.9). Section numbers after §4.6 moved down by one. |
 | 1.6 | The load path: `check`'s optional field `unsupported_loads`, and `feasible` false when a load reaches no support (§4.6); `validation_failure` in the result and a warning `note` when the body-fitted check refuses the shape (§4.8, §4.9). `generate`'s `validate` is on by default, with the setting `validate_auto` (§4.2). |
+| 1.7 | Physics beyond elasticity: the field `temperature`, fields of a user's own physics, and `von_mises` only with elasticity (§5.3, §4.7). `validation`'s optional `not_checked`, and its `feasible` for those constraints (§4.7); `unsupported_loads` also counts heat sources (§4.6). Runs of elastic studies are unchanged, so this is minor. |
 
 ## 11. Building on this interface (informative)
 
@@ -447,7 +462,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Schema 1.6 carries one surface mesh, the body-fitted check's
+  WebGL. Schema 1.7 carries one surface mesh, the body-fitted check's
   (`validation`, §4.7: vertices, triangles and per-vertex stress). For
   evaluations and voxel checks, the planned addition is the same arrays on a
   `mesh` event as a minor version, extracted from `rho` at 0.5 for

@@ -47,6 +47,13 @@ AXES = {"x": 0, "y": 1, "z": 2}
 # Okabe-Ito: distinguishable with the common colour-vision deficiencies.
 PALETTE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"]
 OVER_LIMIT = "#d62728"
+# The fields a surface is coloured by, the first one a run has, with the title
+# of the scale (docs/icd.md §5.3).
+COLOURS = {"von_mises": "von Mises (MPa)", "temperature": "temperature (degC)"}
+
+
+def _colour(arrays) -> str | None:
+    return next((k for k in COLOURS if k in arrays), None)
 
 
 # ---------------------------------------------------------------------------
@@ -75,23 +82,27 @@ def _to_nodes(cells: np.ndarray, reduce) -> np.ndarray:
     return reduce(np.stack(views), axis=0)
 
 
-def surface(grid: dict, rho, von_mises=None, level: float = 0.5, solid: float = 0.5):
+def surface(grid: dict, rho, values=None, level: float = 0.5, solid: float = 0.5,
+            name: str = "von_mises"):
     """The ``rho = level`` surface of a field as a ``pyvista.PolyData``.
 
     Element values are averaged to the nodes and contoured; an empty layer
     around the grid closes the surface where material reaches the domain
-    boundary.  With ``von_mises``, each surface point carries the largest
-    stress of the elements around it with ``rho >= solid``, so void
-    elements (whose stress means nothing, ``docs/icd.md`` §5.3) never colour
-    the surface."""
+    boundary.  With ``values``, the field ``name``, each surface point carries
+    the largest value of the elements around it with ``rho >= solid``, so
+    void elements (whose stress means nothing, ``docs/icd.md`` §5.3) never
+    colour the surface."""
     h = float(grid["h"])
     r, origin = whole_volume(grid, rho)
     img = _pyvista().ImageData(dimensions=np.array(r.shape) + 3, spacing=(h, h, h),
                        origin=tuple(origin - h))
     img.point_data["rho"] = _to_nodes(r, np.mean).ravel(order="F")
-    if von_mises is not None:
-        v, _ = whole_volume(grid, von_mises)
-        img.point_data["von_mises"] = _to_nodes(np.where(r >= solid, v, 0.0), np.max).ravel(order="F")
+    if values is not None:
+        v, _ = whole_volume(grid, values)
+        kept = r >= solid
+        # What void adds to the maximum: no stress, or the coldest material.
+        low = 0.0 if name == "von_mises" or not kept.any() else float(v[kept].min())
+        img.point_data[name] = low + _to_nodes(np.where(kept, v - low, 0.0), np.max).ravel(order="F")
     return img.contour([level], scalars="rho")
 
 
@@ -241,8 +252,9 @@ class RunView:
 
     def _mesh(self, view: str, ev, grid_id: str, solid: float, title: str):
         grid = self.grids[grid_id]
-        self._show(view, surface(grid, ev.arrays["rho"], ev.arrays.get("von_mises"), solid=solid),
-                   title)
+        name = _colour(ev.arrays)
+        self._show(view, surface(grid, ev.arrays["rho"], ev.arrays[name] if name else None,
+                                 solid=solid, name=name or "von_mises"), title)
 
     def validation_surface(self):
         """The body-fitted check's surface (``docs/icd.md`` §4.7) as a
@@ -251,7 +263,9 @@ class RunView:
         tri = np.asarray(a["triangles"], np.int64)
         faces = np.hstack([np.full((len(tri), 1), 3), tri]).ravel()
         mesh = _pyvista().PolyData(np.asarray(a["vertices"], float), faces)
-        mesh.point_data["von_mises"] = np.asarray(a["von_mises"], float)
+        name = _colour(a)
+        if name:
+            mesh.point_data[name] = np.asarray(a[name], float)
         return mesh
 
     def _show(self, view: str, mesh, title: str):
@@ -260,16 +274,18 @@ class RunView:
         if mesh.n_points == 0:
             p.remove_actor(view)
         else:
-            lim = self._stress_limit()
-            vm = mesh.point_data.get("von_mises")
-            # NaN stress (a validation's vertices that only an inclusion holds) is grey.
-            top = float(np.nanmax(vm)) if vm is not None and np.isfinite(vm).any() else 1.0
-            clim = (0.0, lim) if lim else (0.0, top)
-            p.add_mesh(mesh, scalars="von_mises" if vm is not None else None, cmap="viridis",
+            name = _colour(mesh.point_data)
+            values = mesh.point_data[name] if name else None
+            # NaN (a validation's vertices that only an inclusion holds) is grey.
+            seen = values is not None and np.isfinite(values).any()
+            low, top = (float(np.nanmin(values)), float(np.nanmax(values))) if seen else (0.0, 1.0)
+            lim = self._stress_limit() if name in (None, "von_mises") else None
+            clim = (0.0, lim) if lim else (0.0 if name != "temperature" else low, top)
+            p.add_mesh(mesh, scalars=name, cmap="viridis" if name != "temperature" else "inferno",
                        clim=clim, above_color=OVER_LIMIT if lim else None, name=view,
                        nan_color="#cbd2d9",
                        smooth_shading=True, reset_camera=False,
-                       scalar_bar_args={"title": "von Mises (MPa)", "vertical": False,
+                       scalar_bar_args={"title": COLOURS.get(name, ""), "vertical": False,
                                         "n_labels": 3, "fmt": "%.0f", "color": "black"})
             if view not in self._framed and not (view == "check" and "model" in self._framed):
                 p.view_isometric()
@@ -286,7 +302,7 @@ class RunView:
         for c in s["constraints"]:
             v = values.get(c["label"])
             ok = v is not None and (v <= c["limit"] if c["sense"] == "<=" else v >= c["limit"])
-            tag = "" if not limits else ("  ok" if ok else "  over")
+            tag = "" if not limits else "  not checked" if v is None else "  ok" if ok else "  over"
             rows.append(f"{c['label']} = {_fmt(v)} {c['unit']}  ({c['sense']} {c['limit']:.4g}){tag}")
         return rows
 

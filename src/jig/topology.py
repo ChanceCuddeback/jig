@@ -246,16 +246,23 @@ class GenerationResult:
     @property
     def validated(self) -> dict | None:
         """Responses of the returned shape from its body-fitted check, if
-        any: stress responses are the peak averaged nodal value."""
+        any: stress responses are the peak averaged nodal value.  A
+        response that check cannot compute is missing here
+        (``Validation.not_checked``); ``judged`` fills it in."""
         return dict(self.validation.responses) if self.validation is not None else None
 
     def judged(self) -> tuple[dict, str]:
         """The responses the design is judged on, and where they come from:
         the body-fitted check, else the returned round's voxel check, else
-        the density model."""
+        the density model.  A response the body-fitted check has no reading
+        of comes from the next of these that ran."""
         if self.validation is not None:
-            return self.validated, (f"the body-fitted check at {self.validation.mesh_info['size']:g} mm "
-                                    "(10-node tetrahedra)")
+            rest = dict(self.checked) if self.checks else \
+                {k: _value(self.final, k) for k in self.final.responses}
+            fill = {k: rest[k] for k in self.validation.not_checked}
+            return self.validated | fill, (
+                f"the body-fitted check at {self.validation.mesh_info['size']:g} mm "
+                "(10-node tetrahedra)")
         if self.checks:
             return dict(self.checked), f"the generated shape (check round {self.chosen_round})"
         return ({k: _value(self.final, k) for k in self.final.responses if k not in self.internal},
@@ -325,7 +332,12 @@ class GenerationResult:
                 tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
                 note = (f"  ({100 * over:.1f}% over, within the {100 * self.check_tol:g}% tolerance)"
                         if tag == "OK*" else "")
-                if self.validation is not None and self.checks:
+                if self.validation is not None and lab in self.validation.not_checked:
+                    note += ("  (voxel check; " if self.checks else "  (density model; ") + \
+                        f"not checked body-fitted: {self.validation.not_checked[lab]})"
+                    if not self.checks:       # the density model is no verdict on a shape
+                        tag = "NOT CHECKED"
+                elif self.validation is not None and self.checks:
                     note += f"  (voxel check {self.checked[lab]:.4g})"
                 rows.append(f"  [{tag}] {lab} = {v:.4g} {c.sense} {c.limit:g}{note}")
             dropped = self.checks[self.chosen_round].get("unsupported_loads", 0) \
@@ -354,7 +366,8 @@ class GenerationResult:
                             "touch no support; held still in the check, but loose in the part")
             rows += [f"  {k:<22s} {values[k]:10.4g}" + (f"  (unaveraged {v.unaveraged[k]:.4g})"
                                                         if k in v.unaveraged else "")
-                     for k in values]
+                     for k in v.responses]
+            rows += [f"  {k:<22s} NOT CHECKED: {why}" for k, why in v.not_checked.items()]
         return "\n".join(rows)
 
     def to_dict(self) -> dict:
@@ -369,9 +382,13 @@ class GenerationResult:
 
     def validation_data(self) -> dict:
         """The body-fitted check as plain data, with ``feasible``: every
-        constraint met on it within ``check_tol``."""
+        constraint met on it within ``check_tol``.  A constraint it has no
+        reading of must be met on the voxel check instead; with neither, the
+        design is not feasible."""
         out = self.validation.to_dict()
-        out["feasible"] = all(_violation(c, self.validated[c.response.label]) <= self.check_tol
+        values, skipped = self.judged()[0], self.validation.not_checked
+        out["feasible"] = all(_violation(c, values[c.response.label]) <= self.check_tol
+                              and (bool(self.checks) or c.response.label not in skipped)
                               for c in self.part.constraints)
         return out
 
@@ -435,8 +452,8 @@ def judge_check(constraints, ev: Evaluation, check_tol: float) -> dict:
     """A shape check's verdict: the shape's values, how many loaded nodes
     reach no support through material (``Discretization.unsupported_loads``),
     and ``feasible``: every constraint met within ``check_tol`` and every load
-    carried to a support.  A shape that drops a load fails whatever its
-    numbers say."""
+    carried to a support (and every heat source to a sink).  A shape that
+    drops a load fails whatever its numbers say."""
     shape_vals = {k: _value(ev, k) for k in ev.responses}
     unsupported = ev.discretization.unsupported_loads(ev.fields["rho"])
     feasible = unsupported == 0 and all(
@@ -616,11 +633,10 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
-    stress = [r for r in study.responses() if isinstance(r, StressResponse)]
     problem = Problem(
         n=dm.n, lo=0.0, hi=1.0, objective=obj,
-        objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
-        constraints=tuple(ConstraintInfo(r.label, type(r).__name__, sense, i)
+        objective_kind=study.objective.response.kind, maximize=sign < 0,
+        constraints=tuple(ConstraintInfo(r.label, r.kind, sense, i)
                           for i, r, sense in internal))
     reason = opt.supports(problem)
     if reason:
@@ -659,16 +675,9 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
 
     def evaluate(rho, gradients=True, damping=0.5):
         ev = an.run_density(rho, gradients)
-        scales = an.stress_scales
-        for r in stress:  # S is linear in scale, so rescale without re-solving
-            lab = r.label
-            raw = ev.responses[lab] / scales[lab]
-            target = ev.peaks[lab] / raw
-            new = target if state["initial"] is None else (1 - damping) * scales[lab] + damping * target
-            ev.responses[lab] = new * raw
-            if gradients:
-                ev.gradients[lab] = ev.gradients[lab] * (new / scales[lab])
-            scales[lab] = new
+        for lab in an.stress_scales:
+            an.recalibrate(ev, lab, 1.0 if state["initial"] is None else damping,
+                           ev.gradients if gradients else None)
         return ev
 
     def problem_values(ev, chain=None):
@@ -790,10 +799,10 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
             emit.emit("note", {"level": "warning",
                                "text": f"body-fitted check refused the shape: {result.validation_failure}"})
         elif emit.active:
-            vertices, triangles, vm = result.validation.surface()
+            vertices, triangles, surface_fields = result.validation.surface_fields()
             emit.emit("validation", {"iterations": len(result.history), **result.validation_data()},
                       {"vertices": vertices, "triangles": triangles.astype(np.uint32),
-                       "von_mises": vm})
+                       **surface_fields})
     if emit.active:
         summary = {k: v for k, v in result.to_dict().items() if k not in ("part", "history")}
         emit.finish("converged" if result.converged else "stopped", result.message,

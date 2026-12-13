@@ -11,6 +11,7 @@ import pytest
 
 import jig
 from jig import events as E
+from jig import geometry as G
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bracket import build_study  # noqa: E402
@@ -217,6 +218,37 @@ def test_generate_with_a_body_fitted_check_streams_its_surface():
     assert "Constraints, on the body-fitted check at 2 mm" in res.report()
     from jig.sweep import judge
     assert judge(res.part, res, check_voxel=2.5)["judged_on"] == "body-fitted check at 2 mm"
+
+
+def heat_part():
+    """A plate that takes 5 W from a pad in one corner to a cold edge: heat
+    alone, so no supports, loads or stress."""
+    pad, edge = G.box_between((0, 0, 0), (6, 6, 6)), G.box_between((21, 0, 0), (24, 24, 6))
+    mat = jig.Material("alloy", 70_000.0, 0.3, 2700.0, 200.0, thermal=jig.Thermal(167.0, 23e-6))
+    hot, cold = jig.Region("pad", pad), jig.Region("edge", edge)
+    return jig.Part(
+        name="spreader", domain=jig.Domain((0, 0, 0), (24, 24, 6), voxel=3.0), material=mat,
+        interfaces=[jig.KeepIn("pad", pad), jig.KeepIn("edge", edge)],
+        conditions=[jig.HeatSource(hot, 5.0), jig.FixedTemperature(cold, 20.0)],
+        objective=jig.Minimize(jig.MeanTemperature(hot, name="hot")),
+        constraints=[jig.Volume() <= 1700.0], monitor=[jig.MaxTemperature()])
+
+
+def test_a_heat_study_streams_temperature_and_no_stress():
+    """1.7: the fields are those of the study's physics."""
+    seen = []
+    res = jig.generate(heat_part(), maxiter=15, check_voxel=1.5, check_rounds=1, validate=2.0,
+                       verbose=False, on_event=seen.append)
+    by = {t: [e for e in seen if e.type == t] for t in E.EVENT_TYPES}
+    for e in by["evaluation"] + by["check"] + by["run.finished"]:
+        assert set(e.arrays) == {"rho", "temperature"}
+    assert all(e.data["unsupported_loads"] == 0 for e in by["check"])
+    (v,) = by["validation"]
+    assert set(v.arrays) == {"vertices", "triangles", "temperature"}
+    assert "not_checked" not in v.data and v.data["feasible"] == res.validation_data()["feasible"]
+    assert len(v.arrays["temperature"]) == len(v.arrays["vertices"])
+    T = v.arrays["temperature"]
+    assert 19.95 <= T.min() and T.max() == pytest.approx(v.data["responses"]["max_temperature"])
 
 
 def test_validate_takes_true_or_a_size():

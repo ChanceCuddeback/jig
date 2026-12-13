@@ -68,6 +68,7 @@ def shape_derivatives(xi: np.ndarray) -> np.ndarray:
 
 
 _DN_GAUSS = shape_derivatives(GAUSS_XI)          # (4, 10, 3)
+_N_GAUSS = shape_functions(GAUSS_XI)             # (4, 10)
 
 
 @dataclass(eq=False)
@@ -308,8 +309,9 @@ class TetElastic:
                       np.einsum("eij,ej->ei", ke, u[self.edof[s]]).ravel())
         return out
 
-    def gauss_stress(self, u: np.ndarray) -> np.ndarray:
-        """Stress (E, 4, 6) at the Gauss points, MPa."""
+    def gauss_stress(self, u: np.ndarray, thermal: np.ndarray | None = None) -> np.ndarray:
+        """Stress (E, 4, 6) at the Gauss points, MPa.  ``thermal``: the
+        thermal stress there, ``D alpha (T - T_0)``, taken off."""
         out = np.empty((self.mesh.n_elements, 4, 6))
         for i in range(0, self.mesh.n_elements, self.CHUNK):
             s = slice(i, i + self.CHUNK)
@@ -318,11 +320,67 @@ class TetElastic:
             D = self.D[s] if self.D.ndim == 3 else self.D
             out[s] = np.einsum("...ij,egj->egi", D, eps) if self.D.ndim == 2 else \
                 np.einsum("eij,egj->egi", D, eps)
-        return out
+        return out if thermal is None else out - thermal
 
     def nodal_stress(self, u: np.ndarray):
         """``nodal_average`` of the Gauss-point stress for displacements ``u``."""
         return nodal_average(self.mesh, self.gauss_stress(u))
+
+
+def at_gauss(mesh: TetMesh, x: np.ndarray) -> np.ndarray:
+    """A nodal field ``x`` (N,) at the Gauss points, (E, 4)."""
+    return x[mesh.tets] @ _N_GAUSS.T
+
+
+def thermal_load(mesh: TetMesh, stress: np.ndarray) -> np.ndarray:
+    """The nodal loads (3 N,) of a thermal stress (E, 4, 6) at the Gauss
+    points: the integral of ``B^T D alpha (T - T_0)``."""
+    det, dNdx = mesh.jacobians()
+    fe = np.einsum("egia,egi,eg->ea", strain_matrices(dNdx), stress, det * GAUSS_W)
+    return np.bincount(mesh.element_dofs().ravel(), fe.ravel(), minlength=3 * mesh.n_nodes)
+
+
+class TetConduction:
+    """Steady heat conduction on a ``TetMesh``, one temperature per node,
+    with the same quadratic element and 4-point rule (CalculiX's C3D10 in a
+    ``*HEAT TRANSFER`` step).
+
+    ``k`` (3,) or (E, 3): conductivity along the grid axes, mW/(mm K).
+    ``fixed``: nodes held at a temperature.  ``film``: each node's
+    conductance to the ambient, mW/K, (N,) or None."""
+
+    def __init__(self, mesh: TetMesh, k: np.ndarray, fixed: np.ndarray,
+                 film: np.ndarray | None = None, solver: str | None = None):
+        self.mesh, self.n = mesh, mesh.n_nodes
+        self.fixed = np.unique(np.asarray(fixed, np.int64))
+        self.film = film
+        det, dNdx = mesh.jacobians()
+        if np.any(det <= 0):
+            raise ModelError("a tetrahedron is inverted (Jacobian <= 0 at a Gauss point)")
+        k = np.broadcast_to(np.asarray(k, float), (mesh.n_elements, 3))
+        self.ke = np.einsum("egai,ei,egbi,eg->eab", dNdx, k, dNdx, det * GAUSS_W, optimize=True)
+        self.free = np.setdiff1d(np.arange(self.n), self.fixed)
+        self.solver = resolve_solver(solver)
+        self._factor = None
+        if self.free.size:
+            self._factor = make_factor(self.solver, mesh.tets, self.free, self.n, None,
+                                       pardiso_start_mode())
+            self._factor.factor(self.ke.ravel(), film)
+
+    def apply(self, T: np.ndarray) -> np.ndarray:
+        """``K T`` of the elements alone (no films), (N,)."""
+        fe = np.einsum("eab,eb->ea", self.ke, T[self.mesh.tets])
+        return np.bincount(self.mesh.tets.ravel(), fe.ravel(), minlength=self.n)
+
+    def solve(self, q: np.ndarray, held: np.ndarray) -> np.ndarray:
+        """Temperatures (C, N) for nodal powers ``q`` (C, N), mW, with the
+        fixed nodes at ``held`` (N,)."""
+        T = np.zeros((len(q), self.n))
+        T[:, self.fixed] = held[self.fixed]
+        if self._factor is not None:
+            r = (q - self.apply(T[0]))[:, self.free]
+            T[:, self.free] = np.stack([self._factor.solve(b) for b in r])
+        return T
 
 
 def nodal_average(mesh: TetMesh, gauss: np.ndarray):

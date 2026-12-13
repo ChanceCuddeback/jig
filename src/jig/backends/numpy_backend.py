@@ -5,28 +5,29 @@ Gradients come from two hand-written pieces chained together:
 * geometry -> material fields: forward-mode dual numbers (``ad.py``) give
   the derivatives of the finite-cell fields with respect to the design
   parameters, cost O(params x sub-cell points);
-* material fields -> response: an adjoint per response and load case,
-  reusing the forward factorization.  A response asks for its adjoint with
-  ``an.adjoint_term``; once every response has run, all their right-hand
-  sides go to the solver in one call, which costs much less per right-hand
-  side than one call each.  Without gradients no adjoint is solved.
+* material fields -> response: each response returns its partials with
+  respect to the fields and to the physics' states (displacements,
+  temperatures).  Once every response has run, the physics carry the state
+  partials back to the fields, last physics first (``PhysicsSolver.vjp``):
+  all the adjoint right-hand sides of one physics go to the solver in one
+  call, which costs much less per right-hand side than one call each.
+  Without gradients no adjoint is solved.
 
-A model run produces three per-element fields, and every response is
-differentiated with respect to them (see ``Model``):
+A model run produces per-element material fields (``physics.base.Model``):
 
+``fill``  (Ne, Q)   how full of material each sub-cell is;
 ``vol``   (Ne,)     material volume fraction: mass and volume;
 ``scale`` (Ne, Q)   weights on the stiffness basis: the stiffness;
 ``ws``    (Ne, S)   inside-ness of each stress sample point: stress.
 
-Each response type has a small implementation function registered with
-``@NumpyBackend.implements(ResponseType)``.  It returns
-``(value, {field: d value / d field}, peak or None)``.  A partial that
-needs the adjoint is ``an.adjoint_term(dR_du, u)`` in place of an array.
+A response is computed by its own ``evaluate`` or by a function registered
+with ``@NumpyBackend.implements(ResponseType)``, which gets this analysis
+instead of a ``ResponseView``.  Both return
+``(value, {field or state: partial}, peak or None)``.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Callable
 
 import numpy as np
@@ -34,36 +35,16 @@ import numpy as np
 from .. import ad
 from ..expr import EvalContext
 from ..ops import NUMPY_OPS
+from ..physics.base import Model, ResponseView, prepare_physics
 from ..physics.discretize import Discretization
-from ..physics.fem import VON_MISES, LinearElastic
+from ..physics.elasticity import ElasticitySolver
+from ..physics.fem import VON_MISES
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
                          ReactionForce, ReactionMoment, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 # fn(analysis, response) -> (value, {field: gradient}, peak or None)
 ResponseImpl = Callable[["NumpyAnalysis", object], tuple]
-
-
-@dataclass
-class Model:
-    """Material fields of one run, and the constant matrices they act on."""
-
-    vol: np.ndarray        # (Ne,)
-    scale: np.ndarray      # (Ne, Q)
-    ws: np.ndarray         # (Ne, S)
-    DB: np.ndarray         # (S, 6, 24) stress at each sample point
-    kind: str              # "shape" or "density"
-
-
-class AdjointTerm:
-    """A response's stiffness partial ``explicit - lam . (dK/d scale) u`` with
-    K lam = rhs (theory (7.4)), its adjoint to be solved together with every
-    other response's.  ``rhs`` and ``u`` are (c, ndof), one row per load case."""
-
-    __slots__ = ("rhs", "u", "explicit")
-
-    def __init__(self, rhs, u, explicit=None):
-        self.rhs, self.u, self.explicit = np.atleast_2d(rhs), np.atleast_2d(u), explicit
 
 
 @register_analysis
@@ -80,9 +61,6 @@ class NumpyBackend(AnalysisBackend):
             return fn
         return deco
 
-    def supports(self, response_type):
-        return response_type in self._impls
-
     def prepare(self, study):
         return NumpyAnalysis(self, study)
 
@@ -95,44 +73,39 @@ class NumpyAnalysis(Analysis):
             if not backend.supports(type(r)):
                 raise NotImplementedError(f"numpy backend has no implementation of {r.kind}")
         self._init_stress_scales()
-        self._fems = {
-            "shape": LinearElastic(disc.grid, disc.E0, disc.D_hat, 1.0, disc.emin,
-                                   basis=disc.K_sub),
-            "density": LinearElastic(disc.grid, disc.E0, disc.D_hat, disc.penal, disc.emin,
-                                     basis=disc.K_el),
-        }
-        for fem in self._fems.values():
-            fem.set_bcs(disc.fixed, disc.F, disc.springs)
+        self.solvers = prepare_physics(disc)
+        # jig's elasticity, whose stresses the stress responses share, if the
+        # study has it.
+        self.elastic = next((s for s in self.solvers if isinstance(s, ElasticitySolver)), None)
 
     # Exposed for response implementations.
     @property
     def sym_factor(self):
         return self.discretization.sym_factor
 
-    def adjoint_term(self, rhs: np.ndarray, u: np.ndarray, explicit=None) -> AdjointTerm:
-        """A response's ``"scale"`` partial ``explicit - lam . (dK/d scale) u``
-        with K lam = rhs = dR/du (theory (7.4)).  ``rhs`` and ``u``: (ndof,),
-        or (c, ndof) with one row per load case, the contractions summed
-        (7.4a).  The adjoint is solved later, with every other response's."""
-        return AdjointTerm(rhs, u, explicit)
+    def state_rows(self, state: str, cases: list[int], rows: np.ndarray) -> np.ndarray:
+        """A partial with respect to a state, (C, n), from its rows for the
+        load cases a response reads; the other cases' are zero."""
+        out = np.zeros(self.states[state].shape)
+        out[cases] = rows
+        return out
 
-    def _solve_adjoints(self, out: dict, gradients: bool) -> dict:
-        """Replace every ``AdjointTerm`` in the responses' partials: all their
-        right-hand sides in one ``solve_rhs``, or none without gradients."""
-        fem = self.fem
-        terms = [x for _, g, _ in out.values() for x in g.values() if isinstance(x, AdjointTerm)]
-        done = {}
-        if gradients and terms:
-            lam = fem.solve_rhs(np.concatenate([t.rhs for t in terms]))
-            start = 0
-            for t in terms:
-                n = t.rhs.shape[0]
-                dK = fem.contract(lam[start:start + n], t.u)
-                done[id(t)] = -dK if t.explicit is None else t.explicit - dK
-                start += n
-        return {lab: (v, {k: done[id(x)] if isinstance(x, AdjointTerm) else x
-                          for k, x in g.items() if gradients or not isinstance(x, AdjointTerm)}, p)
-                for lab, (v, g, p) in out.items()}
+    def _pull_back(self, out: dict) -> dict:
+        """Carry every response's state partials back to the material fields,
+        last physics first (theory §7.8)."""
+        partials = {lab: dict(g) for lab, (_, g, _) in out.items()}
+        for solver in reversed(self.solvers):
+            names = solver.shapes()
+            labels = [lab for lab, g in partials.items() if any(n in g for n in names)]
+            if not labels:
+                continue
+            grads = {n: np.stack([partials[lab].pop(n) if n in partials[lab] else np.zeros(shape)
+                                  for lab in labels]) for n, shape in names.items()}
+            for name, g in solver.vjp(self.model, self.states, grads).items():
+                for lab, row in zip(labels, g):
+                    have = partials[lab].get(name)
+                    partials[lab][name] = row if have is None else have + row
+        return {lab: (v, partials[lab], p) for lab, (v, _, p) in out.items()}
 
     # -- material models ----------------------------------------------------------
     def shape_model(self, values: dict, design: list[str]):
@@ -149,7 +122,7 @@ class NumpyAnalysis(Analysis):
         dphi = ad.stack_grad(phi, P)              # (P, Ne*Q)
         da = (dphi * da_dphi_part).reshape(P, Ne, Q)
         dws = (dphi * dws_dphi_part).reshape(P, Ne, Q)
-        return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws}
+        return model, {"vol": da.mean(2), "scale": (1.0 - d.emin) * da, "ws": dws, "fill": da}
 
     def sdf_model(self, phi: np.ndarray):
         """Finite-cell fields of the SDF values ``phi`` at the sub-cell
@@ -172,67 +145,92 @@ class NumpyAnalysis(Analysis):
         scale = d.emin + (1.0 - d.emin) * a
         if d.incl_fill is not None:
             scale = scale + (d.incl_fill * d.incl_scale).ravel()
-        model = Model(a.reshape(Ne, Q).mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q),
-                      d.DB_sub, "shape")
+        a = a.reshape(Ne, Q)
+        model = Model(a.mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q), d.DB_sub, "shape", a)
         return model, (da_dphi, dws_dphi)
 
     def density_model(self, rho: np.ndarray) -> Model:
         d = self.discretization
         scale = d.emin + (1.0 - d.emin) * rho ** d.penal
         if d.incl_fill_el is None:
-            return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density")
+            return Model(rho, scale[:, None], rho[:, None], d.DB_el, "density", rho[:, None])
         keep = 1.0 - d.incl_fill_el                     # theory (6.3): the inclusions' share
         scale = keep * scale + d.incl_fill_el * d.incl_scale_el
         vol = rho * keep
-        return Model(vol, scale[:, None], np.maximum(vol, 1e-9)[:, None], d.DB_el, "density")
+        return Model(vol, scale[:, None], np.maximum(vol, 1e-9)[:, None], d.DB_el, "density",
+                     rho[:, None])
 
     # -- solve and respond ----------------------------------------------------------
     def _physics(self, model: Model, values: dict, gradients: bool = True, geometry=None):
-        """Solve every load case, then every response's value, field
-        gradients (if ``gradients``) and peak.  ``fem.u`` is (C, ndof), one
-        row per case.  ``geometry`` (default: the study's) is the shape whose
-        surface the peaks are recovered on."""
+        """Solve every physics for every load case, then every response's
+        value, field gradients (if ``gradients``) and peak.  ``geometry``
+        (default: the study's) is the shape whose surface the peaks are
+        recovered on."""
         geometry = self.study.geometry if geometry is None else geometry
         self.model = model
         self.rho = model.vol
-        self.fem = fem = self._fems[model.kind]
-        fem.factorize(model.scale)
-        fem.u = fem.solve_rhs(fem.F)
-        sig = np.stack([np.einsum("ei,sai->esa", uc[fem.edof], model.DB)
-                        for uc in fem.u])                                   # (C, Ne, S, 6)
-        self.sig = sig
-        self.vm = VON_MISES.value(sig)
-        # Each stress response's measure at the samples, (C, Ne, S).
-        self.measures = {label: self.vm if m is VON_MISES else m.value(sig)
-                         for label, m in self.stress_measures.items()}
+        self.states = {}
+        for solver in self.solvers:
+            self.states.update(solver.solve(model, self.states))
+        if self.elastic is not None:
+            self._stresses()
         out = {}
         for r in self.study.responses():
-            out[r.label] = self.backend._impls[type(r)](self, r)
-        out = self._solve_adjoints(out, gradients)
-        if model.kind == "shape":
-            vm_cases = self.discretization.surface_von_mises(geometry, values, fem.u,
-                                                                model.vol)   # (C, Ne)
-            peaks = self._surface_peaks(geometry, values, fem.u, model.vol, vm_cases)
-            out = {lab: (v, g, peaks.get(lab, p)) for lab, (v, g, p) in out.items()}
-        else:
-            vm_cases = self.vm[:, :, 0]
-        return out, vm_cases.max(axis=0)
+            how = self.backend.implementation(type(r))
+            if how == "evaluate":
+                out[r.label] = r.evaluate(ResponseView(self.discretization, model, self.states,
+                                                       self.stress_scales.get(r.label, 1.0)))
+            else:
+                out[r.label] = how(self, r)
+        if gradients:
+            out = self._pull_back(out)
+        fields = {"rho": model.vol}
+        if self.elastic is not None:
+            u = self.states["displacement"]
+            if model.kind == "shape":
+                vm_cases = self.discretization.surface_von_mises(geometry, values, u, model.vol,
+                                                                 self.thermal)     # (C, Ne)
+                peaks = self._surface_peaks(geometry, values, u, model.vol, vm_cases,
+                                            self.thermal)
+                out = {lab: (v, g, peaks.get(lab, p)) for lab, (v, g, p) in out.items()}
+            else:
+                vm_cases = self.vm[:, :, 0]
+            fields["von_mises"] = vm_cases.max(axis=0)
+        for solver in self.solvers:
+            fields.update(solver.element_fields(self.states))
+        return out, fields
 
-    def _evaluation(self, out, vm_field, chain, vals, design, wrt) -> Evaluation:
+    def _stresses(self):
+        """Stress at the samples, (C, Ne, S, 6), and each stress response's
+        measure of it, (C, Ne, S)."""
+        model, u = self.model, self.states["displacement"]
+        self.fem = fem = self.elastic.fems[model.kind]
+        sig = np.stack([np.einsum("ei,sai->esa", uc[fem.edof], model.DB) for uc in u])
+        expansion, self.thermal = self.elastic.expansion, None
+        if expansion is not None:
+            T = self.states["temperature"]
+            self.thermal = expansion.rise(T), expansion.D_alpha
+            sig = sig - expansion.stress(model.kind, T)
+        self.sig = sig
+        self.vm = VON_MISES.value(sig)
+        self.measures = {label: self.vm if m is VON_MISES else m.value(sig)
+                         for label, m in self.stress_measures.items()}
+
+    def _evaluation(self, out, fields, chain, vals, design, wrt) -> Evaluation:
         res, grads, peaks = {}, {}, {}
         for label, (v, g, peak) in out.items():
             res[label] = float(v)
             grads[label] = chain(g)
             if peak is not None:
                 peaks[label] = float(peak)
-        fields = {"rho": self.model.vol, "von_mises": vm_field}
-        return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt)
+        return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt,
+                          self.states)
 
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
         design = [p.name for p in self.study.design_params()] if gradients else []
         model, dmodel = self.shape_model(vals, design)
-        out, vm_field = self._physics(model, vals, bool(design))
+        out, fields = self._physics(model, vals, bool(design))
 
         def chain(g):
             if dmodel is None:
@@ -241,12 +239,12 @@ class NumpyAnalysis(Analysis):
             for k, gk in g.items():
                 total += np.tensordot(dmodel[k], gk, axes=gk.ndim)
             return total
-        return self._evaluation(out, vm_field, chain, vals, design, "params")
+        return self._evaluation(out, fields, chain, vals, design, "params")
 
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
         d = self.discretization
-        out, vm_field = self._physics(self.density_model(rho), {}, gradients)
+        out, fields = self._physics(self.density_model(rho), {}, gradients)
         keep = 1.0 if d.incl_fill_el is None else 1.0 - d.incl_fill_el
         dscale = keep * (1.0 - d.emin) * d.penal * rho ** (d.penal - 1.0)
 
@@ -258,16 +256,18 @@ class NumpyAnalysis(Analysis):
                 total += g["vol"] * keep
             if "scale" in g:
                 total += g["scale"][:, 0] * dscale
+            if "fill" in g:
+                total += g["fill"][:, 0]
             if "ws" in g:
                 total += g["ws"][:, 0] * keep
             return total
-        return self._evaluation(out, vm_field, chain, {}, [], "density")
+        return self._evaluation(out, fields, chain, {}, [], "density")
 
     def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
         d = self.discretization
         phi = np.asarray(phi, float)
         model, (da_dphi, dws_dphi) = self.sdf_model(phi)
-        out, vm_field = self._physics(model, {}, gradients, geometry=geometry)
+        out, fields = self._physics(model, {}, gradients, geometry=geometry)
         Ne, Q = model.scale.shape
 
         def chain(g):     # (2) of the design note: fields -> phi at each sample
@@ -278,10 +278,12 @@ class NumpyAnalysis(Analysis):
                 total += g["vol"][:, None] / Q * da_dphi.reshape(Ne, Q)
             if "scale" in g:
                 total += g["scale"] * (1.0 - d.emin) * da_dphi.reshape(Ne, Q)
+            if "fill" in g:
+                total += g["fill"] * da_dphi.reshape(Ne, Q)
             if "ws" in g and not hold_weights:
                 total += g["ws"] * dws_dphi.reshape(Ne, Q)
             return total.ravel()
-        return self._evaluation(out, vm_field, chain, {}, [], "sdf")
+        return self._evaluation(out, fields, chain, {}, [], "sdf")
 
 
 # ---------------------------------------------------------------------------
@@ -303,19 +305,24 @@ def _volume(an, r):
 
 @NumpyBackend.implements(Compliance)
 def _compliance(an, r):
-    """Sum over the response's load cases of F_c . u_c (theory (7.2))."""
+    """Sum over the response's load cases of F_c . u_c (theory (7.2)), the
+    work of the applied loads.  Thermal strain adds to u but is not work of
+    theirs, so with it u is no longer its own adjoint."""
     fem, k = an.fem, an.discretization.response_cases(r)
     u = fem.u[k]
     value = sum(fem.F[c] @ fem.u[c] for c in k)
+    if an.elastic.expansion is not None:
+        return value * an.sym_factor, {
+            "displacement": an.state_rows("displacement", k, fem.F[k] * an.sym_factor)}, None
     return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
 
 
 @NumpyBackend.implements(Displacement)
 def _displacement(an, r):
     fem, d = an.fem, an.discretization
-    u = fem.u[d.response_cases(r)[0]]
+    c = d.response_cases(r)
     l = d.mean_displacement_vector(r.region, r.direction, r.point)
-    return l @ u, {"scale": an.adjoint_term(l, u)}, None
+    return l @ fem.u[c[0]], {"displacement": an.state_rows("displacement", c, l)}, None
 
 
 @NumpyBackend.implements(ReactionForce)
@@ -324,13 +331,22 @@ def _reaction(an, r):
     """R = l . (F - K u) + offset on the held and spring DOFs (theory
     (7.5)), K without the springs.  The springs do not depend on the design,
     so with K_ff lam = -(K l)_f (K_ff with them),
-    dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a)."""
-    fem, d = an.fem, an.discretization
+    dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a).  With thermal strain F
+    includes its load f_th, whose own partials are explicit ones."""
+    fem, d, expansion = an.fem, an.discretization, an.elastic.expansion
     c = d.response_cases(r)[0]
     u = fem.u[c]
     l = d.reaction_vector(r.region, r.direction, getattr(r, "about", None))
-    value = l @ (fem.F[c] - fem.apply(u)) + r.offset
-    return value, {"scale": an.adjoint_term(-fem.apply(l), u, explicit=-fem.contract(l, u))}, None
+    F, grads = fem.F[c], {"scale": -fem.contract(l, u)}
+    if expansion is not None:
+        kind, T = an.model.kind, an.states["temperature"][[c]]
+        F = F + expansion.load(kind, an.model.scale, T)[0]
+        ds, dT = expansion.load_vjp(kind, an.model.scale, T, l[None])
+        grads["scale"] = grads["scale"] + ds
+        grads["temperature"] = an.state_rows("temperature", [c], dT)
+    value = l @ (F - fem.apply(u)) + r.offset
+    grads["displacement"] = an.state_rows("displacement", [c], -fem.apply(l))
+    return value, grads, None
 
 
 @NumpyBackend.implements(MaxVonMises)
@@ -361,4 +377,9 @@ def _max_stress(an, r):
                                  np.einsum("es,esa,sai->ei", coef[c], dvm[c], m.DB,
                                            optimize=True).ravel(), minlength=fem.ndof)
                      for c in range(len(k))])                      # (c, ndof)
-    return S, {"ws": dws, "scale": an.adjoint_term(dSdu, fem.u[k])}, smax
+    grads = {"ws": dws, "displacement": an.state_rows("displacement", k, dSdu)}
+    if an.elastic.expansion is not None:     # sigma = D B u - D alpha (T - T_0)
+        ex = an.elastic.expansion
+        dSdrise = -np.einsum("ces,cesa,a,sn->cen", coef, dvm, ex.D_alpha, ex.N[m.kind], optimize=True)
+        grads["temperature"] = an.state_rows("temperature", k, ex.to_nodes(dSdrise))
+    return S, grads, smax

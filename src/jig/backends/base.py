@@ -57,6 +57,8 @@ class Evaluation:
     recalibrate smooth aggregates.  ``fields`` holds per-element NumPy arrays
     (at least ``rho`` and ``von_mises``) for plotting and post-processing;
     with several load cases ``von_mises`` is the largest over the cases.
+    ``states`` holds each physics' states, one row per load case:
+    ``displacement`` (C, 3 Nn), ``temperature`` (C, Nn).
     """
 
     values: dict                       # parameter values used
@@ -68,6 +70,7 @@ class Evaluation:
     discretization: "Discretization | None" = None
     backend: str = ""
     wrt: str = "params"   # gradients are w.r.t. "params" or per-element "density"
+    states: dict = field(default_factory=dict)   # name -> np.ndarray (C, n)
 
     @property
     def rho(self) -> np.ndarray:
@@ -84,8 +87,9 @@ class Evaluation:
 class Analysis(ABC):
     """A Study discretized for one backend.  Create with ``backend.prepare``.
 
-    ``stress_scales`` maps each ``StressResponse`` label to the factor that
-    makes its smooth aggregate match the true peak.  It is solver state:
+    ``stress_scales`` maps the label of each smooth peak estimate
+    (``Response.aggregate``: every ``StressResponse``, ``MaxTemperature``)
+    to the factor that makes it match the true peak.  It is solver state:
     optimizers recalibrate it (``optimize.calibrate_stress``) and backends
     read it on every run.  The Study itself is never modified.
     ``stress_measures`` maps each label to its ``StressMeasure`` for the
@@ -126,17 +130,18 @@ class Analysis(ABC):
 
     # Shared helpers --------------------------------------------------------
     def _surface_peaks(self, geometry, values: dict, u: np.ndarray, fill: np.ndarray,
-                       vm_cases: np.ndarray) -> dict:
+                       vm_cases: np.ndarray, thermal: tuple | None = None) -> dict:
         """Surface-recovered peak of each stress response over its load
         cases (theory §8.7), for an explicit ``geometry``.  ``vm_cases`` is
-        the surface von Mises stress per case, (C, Ne)."""
+        the surface von Mises stress per case, (C, Ne); ``thermal`` as
+        ``surface_stress`` takes it."""
         from ..physics.fem import VON_MISES
         from ..responses import StressResponse
         d, peaks = self.discretization, {}
         for r in self.study.responses():
             if isinstance(r, StressResponse):
                 m = self.stress_measures[r.label]
-                field = vm_cases if m is VON_MISES else d.surface_stress(geometry, values, u, fill, m)
+                field = vm_cases if m is VON_MISES else d.surface_stress(geometry, values, u, fill, m, thermal)
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
                 peaks[r.label] = float(np.max(keep * field[d.response_cases(r)]))
         return peaks
@@ -144,8 +149,27 @@ class Analysis(ABC):
     def _init_stress_scales(self):
         from ..responses import StressResponse
         stress = [r for r in self.study.responses() if isinstance(r, StressResponse)]
-        self.stress_scales = {r.label: 1.0 for r in stress}
+        peaks = [r for r in self.study.responses() if r.aggregate]
+        self.stress_scales = {r.label: 1.0 for r in peaks}
+        self.aggregate_bases = {r.label: r.aggregate_base(self.study) for r in peaks}
         self.stress_measures = {r.label: self.discretization.stress_measure(r) for r in stress}
+
+    def recalibrate(self, ev: Evaluation, label: str, damping: float = 1.0,
+                    gradients: dict | None = None) -> None:
+        """Move the scale of aggregate ``label`` by ``damping`` of the way to
+        the one that makes it equal ``ev``'s true peak, and rescale its value
+        in ``ev`` (and its gradient in ``gradients``) to match.  No new
+        analysis is needed, because an aggregate is linear in its scale."""
+        scale, base = self.stress_scales[label], self.aggregate_bases[label]
+        raw = (ev.responses[label] - base) / scale
+        if not raw > 0:       # nothing where it reads: no stress, or no temperature rise
+            return
+        target = (ev.peaks[label] - base) / raw
+        new = target if damping == 1.0 else (1 - damping) * scale + damping * target
+        ev.responses[label] = base + new * raw
+        if gradients is not None:
+            gradients[label] = gradients[label] * (new / scale)
+        self.stress_scales[label] = new
 
     def _values(self, values: dict | None) -> dict:
         vals = self.study.initial_values()
@@ -168,9 +192,28 @@ class AnalysisBackend(ABC):
     def prepare(self, study: "Study") -> Analysis:
         """Discretize ``study`` (grid, supports, loads) and return an Analysis."""
 
+    #: response type -> this backend's own implementation
+    _impls: ClassVar[dict[type, Any]] = {}
+
+    @classmethod
+    def implementation(cls, response_type: type):
+        """How this backend computes a response type: the function registered
+        for it, or ``"evaluate"`` for ``Response.evaluate``; whichever is
+        defined nearest in the class's ancestry, so a subclass inherits its
+        parent's.  None if there is neither."""
+        from ..responses import Response
+        for c in response_type.__mro__:
+            if c in cls._impls:
+                return cls._impls[c]
+            if c is Response:
+                return None
+            if "evaluate" in vars(c):
+                return "evaluate"
+        return None
+
     def supports(self, response_type: type) -> bool:
         """Whether this backend can compute (and differentiate) a response type."""
-        return False
+        return self.implementation(response_type) is not None
 
     def __repr__(self):
         return f"{type(self).__name__}()"

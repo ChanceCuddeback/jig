@@ -9,7 +9,8 @@ import pytest
 
 from jig import calculix
 from jig.physics.fem import elasticity_matrix
-from jig.physics.tet import (GAUSS_W, GAUSS_XI, TetElastic, TetMesh, box_tets, element_stiffness,
+from jig.physics.tet import (GAUSS_W, GAUSS_XI, TetConduction, TetElastic, TetMesh, at_gauss, box_tets,
+                             element_stiffness, thermal_load,
                              nodal_average, shape_derivatives, shape_functions, tet10_from_tet4)
 
 D_ISO = elasticity_matrix(70_000.0, 0.33)
@@ -231,6 +232,45 @@ def test_springs_and_two_materials_match_calculix(tmp_path):
 
 
 # -- finding and installing CalculiX ------------------------------------------------------
+
+def heated(mesh):
+    """Conductivity (3,), held nodes and their temperatures, nodal heat (mW)."""
+    X = mesh.nodes
+    root, tip = np.flatnonzero(X[:, 0] < 1e-9), np.flatnonzero(X[:, 0] > X[:, 0].max() - 1e-9)
+    held, q = np.zeros(len(X)), np.zeros(len(X))
+    held[root], q[tip] = 20.0 + X[root, 1], 2000.0 / len(tip)
+    return np.array([167.0, 90.0, 30.0]), root, held, q
+
+
+def test_conduction_matches_calculix_dc3d10(tmp_path):
+    """Orthotropic conduction on distorted elements, an uneven held face and
+    a heated one: to the digits CalculiX prints (7)."""
+    mesh = bent_mesh()
+    k, root, held, q = heated(mesh)
+    T = TetConduction(mesh, k, root).solve(q[None], held)[0]
+    Tc = calculix.solve_heat(mesh.nodes, mesh.tets, k, root, held, q, tmp_path)
+    assert np.ptp(T) > 20.0
+    np.testing.assert_allclose(T, Tc, atol=2e-5)
+
+
+@pytest.mark.parametrize("D", [D_ISO, anisotropic_D()], ids=["isotropic", "anisotropic"])
+def test_thermal_strain_matches_calculix(D, tmp_path):
+    """Displacement and Gauss stress of a loaded, unevenly heated cantilever
+    with a different expansion along each axis."""
+    mesh = bent_mesh()
+    k, root, held, q = heated(mesh)
+    T = TetConduction(mesh, k, root).solve(q[None], held)[0]
+    alpha = np.array([2e-5, 1e-5, 3e-5])
+    fixed, F = cantilever_bcs(mesh)
+    thermal = (at_gauss(mesh, T) - 20.0)[..., None] * (D @ np.r_[alpha, 0, 0, 0])
+    model = TetElastic(mesh, D, fixed)
+    u = model.solve(F[:1] + thermal_load(mesh, thermal))[0]
+    s = model.gauss_stress(u, thermal)
+    uc, sc = calculix.solve(mesh.nodes, mesh.tets, D, fixed, F[:1], workdir=tmp_path,
+                            expansion=alpha, temperature=T, stress_free=20.0)
+    np.testing.assert_allclose(u, uc[0], atol=2e-6 * np.abs(uc).max())
+    np.testing.assert_allclose(s, sc[0], atol=2e-6 * np.abs(sc).max())
+
 
 def test_jig_ccx_is_used_first_and_must_exist(monkeypatch, tmp_path):
     fake = tmp_path / "ccx.exe"

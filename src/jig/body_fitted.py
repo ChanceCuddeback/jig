@@ -38,6 +38,12 @@ voxel model that optimized it (docs/design/body-fitted-check.md):
    The peak of the unaveraged element values is reported beside it; their
    spread shows whether the mesh resolves the stress.
 
+6. **Other physics.**  Each physics of the study is solved in turn by the
+   model its ``prepare_body_fitted`` returns, on the same mesh.  Heat
+   conduction has one (``TetHeat``), and its temperature strains the
+   elastic model.  What has no body-fitted model is listed in
+   ``Validation.not_checked``.
+
 The study describes the whole part even with ``symmetry``; the whole part
 is meshed and analysed, held against the rigid modes the symmetry plane
 removed (``_symmetry_holds``).
@@ -53,8 +59,11 @@ import numpy as np
 from .backends.base import Evaluation
 from .errors import LoadPathError, ModelError
 from .physics.fem import VON_MISES
-from .physics.tet import (TetElastic, TetMesh, boundary_faces, face_areas, face_loads, nodal_average,
-                          tet10_from_tet4, triangle_functions, TRI_L, TRI_W)
+from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
+                          face_loads, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
+                          TRI_L, TRI_W)
+from .responses import (Compliance, Displacement, Mass, MaxTemperature, MeanTemperature, ReactionForce,
+                        ReactionMoment, StressResponse, Volume)
 
 AXES = {"x": 0, "y": 1, "z": 2}
 
@@ -75,11 +84,14 @@ class Validation(Evaluation):
     nodal: dict = field(default_factory=dict)
     mesh_info: dict = field(default_factory=dict)
     timings: dict = field(default_factory=dict)
+    #: label -> why this check has no value for the response
+    not_checked: dict = field(default_factory=dict)
 
     def summary(self) -> str:
         lines = [f"  {k:<28s} {v:12.5g}" + (f"   (unaveraged {self.unaveraged[k]:.5g})"
                                              if k in self.unaveraged else "")
                  for k, v in self.responses.items()]
+        lines += [f"  {k:<28s}   NOT CHECKED: {why}" for k, why in self.not_checked.items()]
         i = self.mesh_info
         lines.append(f"  mesh: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
                      f"size {i['size']:g} mm; surface within {i['surface_error_max']:.3g} mm")
@@ -93,19 +105,29 @@ class Validation(Evaluation):
         3), triangles (m, 3), von_mises (n,))``.  Each curved 6-node face
         is drawn as the four flat triangles through its midside nodes; the
         stress is the averaged nodal von Mises (the largest over the load
-        cases; NaN at nodes only inclusions hold)."""
+        cases; NaN at nodes only inclusions hold, and everywhere in a study
+        without elasticity)."""
+        vertices, triangles, fields = self.surface_fields()
+        return vertices, triangles, fields.get("von_mises", np.full(len(vertices), np.nan))
+
+    def surface_fields(self) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+        """``surface`` with every physics' field at the vertices by name:
+        ``von_mises`` (MPa) and ``temperature`` (deg C), the largest over the
+        load cases, where the study has them."""
         faces, _ = boundary_faces(self.mesh)
         a, b, c, ab, bc, ca = faces.T
         tris = np.stack([np.stack(t, 1) for t in
                          ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))], 1).reshape(-1, 3)
         used, tris = np.unique(tris, return_inverse=True)
-        return self.mesh.nodes[used], tris.reshape(-1, 3), self.nodal["von_mises"][used]
+        return self.mesh.nodes[used], tris.reshape(-1, 3), {
+            k: self.nodal[k][used] for k in ("von_mises", "temperature") if k in self.nodal}
 
     def to_dict(self) -> dict:
         """The numbers, as plain data: what ``GenerationResult.to_dict`` and
         the ``validation`` event carry."""
         return {"size": self.mesh_info["size"], "responses": dict(self.responses),
                 "unaveraged": dict(self.unaveraged), "mesh": dict(self.mesh_info),
+                **({"not_checked": dict(self.not_checked)} if self.not_checked else {}),
                 "seconds": float(sum(self.timings.values()))}
 
 
@@ -337,17 +359,210 @@ def _remote_traction(nodes, faces, point, force, moment):
     return lambda pts, n: (F + np.cross(a, np.asarray(pts) - c)) / A
 
 
+# -- physics on the mesh ------------------------------------------------------------------
+
+class MeshModel:
+    """The study on its tetrahedral mesh: what a physics' body-fitted solver
+    (``Physics.prepare_body_fitted``) and a response's ``check_body_fitted``
+    work from.
+
+    ``mesh``; ``regions`` (``nodes(region)``, ``faces_of(region)``); ``cases``;
+    ``which`` (E,): 0 for the part's elements, i + 1 for inclusion i's;
+    ``part``: the mask of the part's elements; ``solver``: the sparse solver
+    to use, or None; ``states``: the physics'
+    states, (C, n), filled as they are solved; ``solvers``: state -> the
+    solver that provided it."""
+
+    def __init__(self, study, values: dict, mesh: TetMesh, faces: np.ndarray, size: float,
+                 solver: str | None = None):
+        from .physics.discretize import load_case_names
+        self.study, self.values, self.mesh, self.size, self.solver = study, values, mesh, size, solver
+        self.regions = _Regions(mesh, faces, size)
+        self.cases = load_case_names(study.loads, study.conditions)
+        centroid = mesh.nodes[mesh.tets[:, :4]].mean(1)
+        self.which = np.zeros(mesh.n_elements, int)
+        for i, inc in enumerate(study.inclusions):
+            self.which[inc.shape.evaluate(centroid, values) <= 0] = i + 1
+        self.part = self.which == 0
+        self.part_mesh = TetMesh(mesh.nodes, mesh.tets[self.part])
+        self.in_part = np.zeros(mesh.n_nodes, bool)
+        self.in_part[self.part_mesh.tets.ravel()] = True
+        self.states: dict[str, np.ndarray] = {}
+        self.solvers: dict[str, object] = {}
+        self.peaks: dict[str, float] = {}
+        self.unaveraged: dict[str, float] = {}
+        self.nodal: dict[str, np.ndarray] = {}
+
+    def per_material(self, values: list) -> np.ndarray:
+        """``values[which]``: one entry for the part, then one per inclusion;
+        the part's alone when there are no inclusions."""
+        return np.stack(values)[self.which] if self.study.inclusions else np.asarray(values[0])
+
+    def case_rows(self, response) -> list[int]:
+        return _cases(response, self.cases, one=response.one_case)
+
+    def region_share(self, region, hrz: bool = False) -> np.ndarray:
+        """Each node's share (N,) of something spread over ``region``: over its
+        boundary faces by area, or where it has none, evenly over its nodes."""
+        f = self.regions.faces_of(region)
+        if len(f):
+            return _area_weights(self.mesh.nodes, f, hrz=hrz)
+        w = np.zeros(self.mesh.n_nodes)
+        nodes = self.regions.nodes(region, spread=True)
+        w[nodes] = 1.0 / nodes.size
+        return w
+
+
+class TetElasticity:
+    """``Elasticity`` on the mesh: supports, loads and springs mapped from the
+    study, thermal strain from ``temperature`` if it was solved."""
+
+    def __init__(self, physics, mm: MeshModel):
+        self.physics, self.mm = physics, mm
+        study, mesh, regions = mm.study, mm.mesh, mm.regions
+        E0, D_hat = study.material.elasticity()
+        # Material per element: the part's, or an inclusion's.
+        self.mats = [E0 * D_hat] + [inc.modulus() * D_hat for inc in study.inclusions]
+        self.D = mm.per_material(self.mats)
+        ndof = 3 * mesh.n_nodes
+        fixed, springs = [np.zeros(0, int)], np.zeros(ndof)
+        bc_nodes = []
+        for s in study.supports:
+            nodes = regions.nodes(s.region)
+            bc_nodes.append(nodes)
+            if hasattr(s, "stiffness"):
+                f = regions.faces_of(s.region)
+                if len(f):
+                    w = _area_weights(mesh.nodes, f, hrz=True)
+                else:
+                    w = np.zeros(mesh.n_nodes)
+                    w[nodes] = 1.0 / nodes.size
+                springs.reshape(-1, 3)[:] += np.outer(w, s.stiffness)
+                continue
+            for ax in s.dofs:
+                fixed.append(3 * nodes + AXES[ax])
+        self.plane_dofs = _symmetry_holds(study, mesh, mm.size)
+        fixed = np.unique(np.concatenate(fixed + [self.plane_dofs]))
+        F = np.zeros((len(mm.cases), ndof))
+        for ld in study.loads:
+            k = mm.cases.index(ld.case)
+            nodes = regions.nodes(ld.region, spread=True)
+            bc_nodes.append(nodes)
+            f = regions.faces_of(ld.region)
+            if hasattr(ld, "total"):
+                if len(f):
+                    A = face_areas(mesh.nodes, f).sum()
+                    t = np.asarray(ld.total) / A
+                    F[k] += face_loads(mesh.nodes, f, lambda x, n: np.broadcast_to(t, x.shape))
+                else:
+                    for i in range(3):
+                        F[k, 3 * nodes + i] += ld.total[i] / nodes.size
+            else:
+                if len(f):
+                    F[k] += face_loads(mesh.nodes, f, _remote_traction(mesh.nodes, f, ld.point,
+                                                                       ld.force, ld.moment))
+                else:
+                    from .physics.discretize import remote_nodal_forces
+                    fn = remote_nodal_forces(mesh.nodes[nodes], ld.point, ld.force, ld.moment)
+                    for i in range(3):
+                        F[k, 3 * nodes + i] += fn[:, i]
+        from .physics.discretize import check_held
+        check_held(mesh.nodes, np.union1d(fixed, np.flatnonzero(springs)), mm.size, study.supports)
+        held = np.zeros(ndof, bool)
+        held[fixed] = True
+        held |= springs > 0
+        loaded = np.abs(F.reshape(len(F), mesh.n_nodes, 3)).max(axis=(0, 2)) > 0
+        loose, self.loose_volume = _loose_pieces(mesh, held.reshape(-1, 3).any(1), loaded)
+        if loose.size:
+            fixed = np.unique(np.concatenate([fixed, (3 * loose[:, None] + np.arange(3)).ravel()]))
+        self.fixed, self.springs, self.F = fixed, springs, F
+        self.bc_nodes = np.unique(np.concatenate(bc_nodes)) if bc_nodes else np.zeros(0, int)
+
+    def solve(self, states: dict) -> dict:
+        mm, mesh = self.mm, self.mm.mesh
+        self.total, self.thermal = self.F, [None] * len(self.F)     # F plus the thermal load
+        if "temperature" in states:
+            study, T0 = mm.study, self.physics.stress_free_temperature
+            D_alpha = mm.per_material([D @ m.thermal_properties()[1] for D, m in zip(
+                self.mats, [study.material, *(inc.material for inc in study.inclusions)])])
+            D_alpha = np.broadcast_to(D_alpha, (mesh.n_elements, 6))
+            if D_alpha.any():
+                self.thermal = [(at_gauss(mesh, T) - T0)[..., None] * D_alpha[:, None]
+                                for T in states["temperature"]]
+                self.total = self.F + np.stack([thermal_load(mesh, s) for s in self.thermal])
+        self.model = TetElastic(mesh, self.D, self.fixed, self.springs if self.springs.any() else None,
+                                solver=mm.solver)
+        u = self.model.solve(self.total)
+        self.gauss = [self.model.gauss_stress(uc, t)[mm.part] for uc, t in zip(u, self.thermal)]
+        mm.nodal["von_mises"] = np.max([VON_MISES.value(nodal_average(mm.part_mesh, g)[0])
+                                        for g in self.gauss], 0)
+        return {"displacement": u}
+
+    def symmetry_reaction(self) -> float:
+        if not self.plane_dofs.size:
+            return 0.0
+        u = self.mm.states["displacement"]
+        return float(np.abs(np.stack([self.total[c] - self.model.apply(u[c]) for c in range(len(u))])
+                            [:, self.plane_dofs]).max())
+
+
+class TetHeat:
+    """``HeatConduction`` on the mesh: sources and films over their regions'
+    faces by area, held temperatures at their nodes."""
+
+    def __init__(self, physics, mm: MeshModel):
+        from .physics.heat import MW, Convection, FixedTemperature, HeatSource, check_sink, coldest, conditions_of
+        self.mm, study, mesh = mm, mm.study, mm.mesh
+        check_sink(study)
+        k = study.material.thermal_properties()[0]
+        # An inclusion's conductivity on the part's anisotropy, as on the grid.
+        self.k = mm.per_material([k] + [float(inc.material.thermal_properties()[0].mean()) * k / k.max()
+                                        for inc in study.inclusions])
+        n = mesh.n_nodes
+        self.held = np.full(n, np.nan)
+        self.q, self.film = np.zeros((len(mm.cases), n)), np.zeros(n)
+        source = np.zeros(n, bool)
+        for c in conditions_of(study):
+            if isinstance(c, FixedTemperature):
+                self.held[mm.regions.nodes(c.region)] = c.temperature
+            elif isinstance(c, HeatSource):
+                w = mm.region_share(c.region)
+                rows = [mm.cases.index(c.case)] if c.case else range(len(mm.cases))
+                for r in rows:
+                    self.q[r] += MW * c.power * w
+                source |= w != 0
+            elif isinstance(c, Convection):
+                w = MW * c.conductance * mm.region_share(c.region, hrz=True)
+                self.film += w
+                self.q += w * c.ambient
+        sink = ~np.isnan(self.held) | (self.film > 0)
+        # A piece no sink touches has no steady temperature: it is left at the
+        # coldest imposed one, as a piece no support touches is held still.
+        loose, self.loose_volume = _loose_pieces(mesh, sink, source, "a heat source", "heat sink")
+        self.held[loose] = coldest(study)
+
+    def solve(self, states: dict) -> dict:
+        fixed = np.flatnonzero(~np.isnan(self.held))
+        self.model = TetConduction(self.mm.mesh, self.k, fixed, self.film if self.film.any() else None,
+                                   solver=self.mm.solver)
+        T = self.model.solve(self.q, np.nan_to_num(self.held))
+        self.mm.nodal["temperature"] = np.where(self.mm.in_part, T.max(0), np.nan)
+        return {"temperature": T}
+
+
 # -- the analysis ------------------------------------------------------------------------
 
 def validate(study, values: dict | None = None, size: float = 1.0,
              surface_resolution: float | None = None, solver: str | None = None) -> Validation:
     """Analyse ``study``'s shape at ``values`` on 10-node tetrahedra of target
     edge ``size`` mm (module docstring).  ``surface_resolution``: the
-    spacing the surface is contoured at, ``size / 2`` by default."""
-    from .physics.discretize import load_case_names
+    spacing the surface is contoured at, ``size / 2`` by default.
+
+    A physics without a body-fitted solver, or a response without a
+    body-fitted reading, is left out, and ``Validation.not_checked`` says
+    why for each response: it is never reported as if it had been checked."""
+    from .physics.base import study_physics
     from .physics.sparse import pardiso_start
-    from .responses import (Compliance, Displacement, Mass, ReactionForce, ReactionMoment,
-                            StressResponse, Volume)
     t0 = time.perf_counter()
     values = study.initial_values() | dict(values or {})
     h_m = surface_resolution or 0.5 * size
@@ -359,180 +574,194 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     faces, _ = boundary_faces(mesh)
     t2 = time.perf_counter()
 
-    # Material per element: the part's, or an inclusion's.
-    E0, D_hat = study.material.elasticity()
-    centroid = mesh.nodes[mesh.tets[:, :4]].mean(1)
-    which = np.zeros(mesh.n_elements, int)
-    mats = [E0 * D_hat]
-    for i, inc in enumerate(study.inclusions):
-        which[inc.shape.evaluate(centroid, values) <= 0] = i + 1
-        mats.append(inc.modulus() * D_hat)
-    D = np.stack(mats)[which] if study.inclusions else E0 * D_hat
-    part = which == 0
-
-    regions = _Regions(mesh, faces, size)
-    ndof = 3 * mesh.n_nodes
-    fixed, springs = [np.zeros(0, int)], np.zeros(ndof)
-    bc_nodes = []
-    for s in study.supports:
-        nodes = regions.nodes(s.region)
-        bc_nodes.append(nodes)
-        if hasattr(s, "stiffness"):
-            f = regions.faces_of(s.region)
-            if len(f):
-                w = _area_weights(mesh.nodes, f, hrz=True)
-            else:
-                w = np.zeros(mesh.n_nodes)
-                w[nodes] = 1.0 / nodes.size
-            springs.reshape(-1, 3)[:] += np.outer(w, s.stiffness)
-            continue
-        for ax in s.dofs:
-            fixed.append(3 * nodes + AXES[ax])
-    plane_dofs = _symmetry_holds(study, mesh, size)
-    fixed = np.unique(np.concatenate(fixed + [plane_dofs]))
-    cases = load_case_names(study.loads)
-    F = np.zeros((len(cases), ndof))
-    for ld in study.loads:
-        k = cases.index(ld.case)
-        nodes = regions.nodes(ld.region, spread=True)
-        bc_nodes.append(nodes)
-        f = regions.faces_of(ld.region)
-        if hasattr(ld, "total"):
-            if len(f):
-                A = face_areas(mesh.nodes, f).sum()
-                t = np.asarray(ld.total) / A
-                F[k] += face_loads(mesh.nodes, f, lambda x, n: np.broadcast_to(t, x.shape))
-            else:
-                for i in range(3):
-                    F[k, 3 * nodes + i] += ld.total[i] / nodes.size
-        else:
-            if len(f):
-                F[k] += face_loads(mesh.nodes, f, _remote_traction(mesh.nodes, f, ld.point,
-                                                                   ld.force, ld.moment))
-            else:
-                from .physics.discretize import remote_nodal_forces
-                fn = remote_nodal_forces(mesh.nodes[nodes], ld.point, ld.force, ld.moment)
-                for i in range(3):
-                    F[k, 3 * nodes + i] += fn[:, i]
-
-    from .physics.discretize import check_held
-    check_held(mesh.nodes, np.union1d(fixed, np.flatnonzero(springs)), size, study.supports)
-    loose, loose_volume = _loose_pieces(mesh, fixed, springs, F)
-    if loose.size:
-        fixed = np.unique(np.concatenate([fixed, (3 * loose[:, None] + np.arange(3)).ravel()]))
-
+    mm = MeshModel(study, values, mesh, faces, size, solver)
+    missing: dict[str, str] = {}        # state -> why it was not solved
+    solvers = []
+    physics = study_physics(study)
     with pardiso_start("single"):
-        model = TetElastic(mesh, D, fixed, springs if springs.any() else None, solver=solver)
-        u = model.solve(F)
+        for p in physics:
+            why = next((missing[s] for s in (*p.reads, *p.uses) if s in missing), None)
+            model = p.prepare_body_fitted(mm) if why is None else None
+            if model is None:
+                why = why or f"{p.kind} has no body-fitted model"
+                missing.update({s: why for s in p.provides})
+                continue
+            got = model.solve(mm.states)
+            mm.states.update(got)
+            mm.solvers.update({s: model for s in got})
+            solvers.append(model)
+    if physics and not solvers:
+        raise ModelError("the body-fitted check can solve none of this study's physics "
+                         f"({', '.join(p.kind for p in physics)})")
     t3 = time.perf_counter()
 
-    # Stress: Gauss values per case, averaged at the nodes over the part's elements.
-    part_mesh = TetMesh(mesh.nodes, mesh.tets[part])
-    gauss = [model.gauss_stress(uc)[part] for uc in u]
-    in_part = np.zeros(mesh.n_nodes, bool)
-    in_part[part_mesh.tets.ravel()] = True
-    bc_all = np.unique(np.concatenate(bc_nodes)) if bc_nodes else np.zeros(0, int)
-
-    vol = mesh.volumes()
-    responses, peaks, unaveraged, nodal = {}, {}, {}, {}
-    nodal["von_mises"] = np.max([VON_MISES.value(nodal_average(part_mesh, g)[0]) for g in gauss], 0)
+    responses, not_checked = {}, {}
     for r in study.responses():
-        label = r.label
-        if isinstance(r, Mass):
-            responses[label] = float(vol[part].sum() * study.material.density * 1e-9)
-        elif isinstance(r, Volume):
-            responses[label] = float(vol[part].sum())
-        elif isinstance(r, Compliance):
-            ks = _cases(r, cases)
-            responses[label] = float(sum(F[c] @ u[c] for c in ks))
-        elif isinstance(r, Displacement):
-            c = _cases(r, cases, one=True)[0]
-            d = np.asarray(r.direction, float)
-            d = d / np.linalg.norm(d)
-            f = regions.faces_of(r.region)
-            if r.point is not None:
-                if len(f):
-                    l = face_loads(mesh.nodes, f, _remote_traction(mesh.nodes, f, r.point, d, (0, 0, 0)))
-                else:
-                    from .physics.discretize import remote_nodal_forces
-                    nodes = regions.nodes(r.region, spread=True)   # as a RemoteLoad's
-                    l = np.zeros(ndof)
-                    l.reshape(-1, 3)[nodes] = remote_nodal_forces(mesh.nodes[nodes], r.point, d, (0, 0, 0))
-            else:
-                if len(f):
-                    w = _area_weights(mesh.nodes, f)
-                else:
-                    w = np.zeros(mesh.n_nodes)
-                    nodes = regions.nodes(r.region, spread=True)
-                    w[nodes] = 1.0 / nodes.size
-                l = (w[:, None] * d).ravel()
-            responses[label] = float(l @ u[c])
-        elif isinstance(r, (ReactionForce, ReactionMoment)):
-            c = _cases(r, cases, one=True)[0]
-            d = np.asarray(r.direction, float)
-            d = d / np.linalg.norm(d)
-            nodes = regions.nodes(r.region)
-            x = mesh.nodes[nodes]
-            w = np.zeros((mesh.n_nodes, 3))
-            w[nodes] = d if not hasattr(r, "about") else np.cross(d, x - np.asarray(r.about, float))
-            held = np.zeros(ndof, bool)
-            held[fixed] = True
-            held |= springs > 0
-            if not held.reshape(-1, 3)[nodes].any():
-                raise ModelError(f"region {r.region.name!r} holds no supported nodes, so it carries "
-                                 "no reaction; give it a support's region")
-            residual = F[c] - model.apply(u[c])
-            responses[label] = float((w.ravel() * held) @ residual + r.offset)
-        elif isinstance(r, StressResponse):
-            measure = r.measure(study.material)
-            keep = in_part.copy()
-            if r.ignore_near_bcs > 0 and bc_all.size:
-                from scipy.spatial import cKDTree
-                dist, _ = cKDTree(mesh.nodes[bc_all]).query(mesh.nodes)
-                keep &= dist > r.ignore_near_bcs
-            if r.within is not None:
-                keep &= r.within.evaluate(mesh.nodes) <= 0
-            ks = _cases(r, cases)
-            avg = np.max([measure.value(nodal_average(part_mesh, gauss[c])[0]) for c in ks], 0)
-            own = np.max([measure.value(nodal_average(part_mesh, gauss[c])[1]) for c in ks], 0)
-            keep_el = keep[part_mesh.tets]                               # (Ep, 10)
-            avg_k = np.where(keep, avg, -np.inf)
-            if not np.isfinite(avg_k).any():
-                raise ModelError(f"stress response {label!r} keeps no nodes (ignore_near_bcs or within "
-                                 "leaves none)")
-            responses[label] = peaks[label] = float(avg_k.max())
-            unaveraged[label] = float(np.where(keep_el, own, -np.inf).max())
-            nodal[label] = np.where(keep, avg, np.nan)
+        why = next((missing[s] for s in r.reads if s in missing), None)
+        how = None if why else _implementation(type(r))
+        if how is None:
+            not_checked[r.label] = why or f"{r.kind} has no body-fitted reading"
         else:
-            raise ModelError(f"validate cannot compute {r.kind} yet")
+            responses[r.label] = float(how(r, mm))
     t4 = time.perf_counter()
 
     surf_err = np.abs(shape.evaluate(mesh.nodes[np.unique(faces)], values))
-    sym_reaction = 0.0
-    if plane_dofs.size:
-        sym_reaction = float(np.abs(np.stack([F[c] - model.apply(u[c]) for c in range(len(cases))])
-                                    [:, plane_dofs]).max())
+    elastic = mm.solvers.get("displacement")
+    main = elastic if isinstance(elastic, TetElasticity) else solvers[0]
+    loose = max((getattr(s, "loose_volume", np.zeros(0)) for s in solvers), key=np.sum)
+    model = getattr(main, "model", None)
     return Validation(
-        values=values, design=[], responses=responses, gradients={}, peaks=peaks,
-        fields={}, discretization=None, backend="tet10", wrt="params",
-        mesh=mesh, unaveraged=unaveraged, nodal=nodal,
+        values=values, design=[], responses=responses, gradients={}, peaks=mm.peaks,
+        fields={}, discretization=None, backend="tet10", wrt="params", states=mm.states,
+        mesh=mesh, unaveraged=mm.unaveraged, nodal=mm.nodal, not_checked=not_checked,
         mesh_info={"size": size, "surface_resolution": h_m, "elements": mesh.n_elements,
-                   "nodes": mesh.n_nodes, "unknowns": int(model.free.size),
+                   "nodes": mesh.n_nodes,
+                   "unknowns": int(model.free.size) if model is not None else 0,
                    "surface_error_max": float(surf_err.max()),
                    "surface_error_mean": float(surf_err.mean()),
-                   "symmetry_reaction": sym_reaction,
-                   "loose_pieces": int(loose_volume.size), "loose_volume": float(loose_volume.sum()),
-                   "solver": model.solver},
+                   "symmetry_reaction": elastic.symmetry_reaction()
+                   if isinstance(elastic, TetElasticity) else 0.0,
+                   "loose_pieces": int(loose.size), "loose_volume": float(loose.sum()),
+                   "solver": model.solver if model is not None else ""},
         timings={"surface": t1 - t0, "mesh": t2 - t1, "solve": t3 - t2, "responses": t4 - t3})
 
 
-def _loose_pieces(mesh: TetMesh, fixed: np.ndarray, springs: np.ndarray, F: np.ndarray):
+# -- responses on the mesh ----------------------------------------------------------------
+
+_READINGS: dict[type, object] = {}      # response type -> fn(response, mesh model) -> value
+
+
+def reads(response_type: type):
+    """Register how the body-fitted check computes a response of jig's; your
+    own gives it as a method, ``check_body_fitted(self, mesh_model)``."""
+    def deco(fn):
+        _READINGS[response_type] = fn
+        return fn
+    return deco
+
+
+def _implementation(response_type: type):
+    """The reading defined nearest in the class's ancestry, or None.  A
+    subclass that computes something else on the grid (its own ``evaluate``)
+    does not inherit its parent's reading."""
+    for c in response_type.__mro__:
+        if c in _READINGS:
+            return _READINGS[c]
+        if "check_body_fitted" in vars(c):
+            return c.check_body_fitted
+        if "evaluate" in vars(c):
+            return None
+    return None
+
+
+@reads(Mass)
+def _mass(r, mm):
+    return mm.mesh.volumes()[mm.part].sum() * mm.study.material.density * 1e-9
+
+
+@reads(Volume)
+def _volume(r, mm):
+    return mm.mesh.volumes()[mm.part].sum()
+
+
+@reads(Compliance)
+def _compliance(r, mm):
+    F, u = mm.solvers["displacement"].F, mm.states["displacement"]
+    return sum(F[c] @ u[c] for c in mm.case_rows(r))
+
+
+@reads(Displacement)
+def _displacement(r, mm):
+    mesh, regions = mm.mesh, mm.regions
+    c = mm.case_rows(r)[0]
+    d = np.asarray(r.direction, float)
+    d = d / np.linalg.norm(d)
+    if r.point is None:
+        l = (mm.region_share(r.region)[:, None] * d).ravel()
+        return l @ mm.states["displacement"][c]
+    f = regions.faces_of(r.region)
+    if len(f):
+        l = face_loads(mesh.nodes, f, _remote_traction(mesh.nodes, f, r.point, d, (0, 0, 0)))
+    else:
+        from .physics.discretize import remote_nodal_forces
+        nodes = regions.nodes(r.region, spread=True)   # as a RemoteLoad's
+        l = np.zeros(3 * mesh.n_nodes)
+        l.reshape(-1, 3)[nodes] = remote_nodal_forces(mesh.nodes[nodes], r.point, d, (0, 0, 0))
+    return l @ mm.states["displacement"][c]
+
+
+@reads(ReactionForce)
+@reads(ReactionMoment)
+def _reaction(r, mm):
+    el = mm.solvers["displacement"]
+    c = mm.case_rows(r)[0]
+    d = np.asarray(r.direction, float)
+    d = d / np.linalg.norm(d)
+    nodes = mm.regions.nodes(r.region)
+    x = mm.mesh.nodes[nodes]
+    w = np.zeros((mm.mesh.n_nodes, 3))
+    w[nodes] = d if not hasattr(r, "about") else np.cross(d, x - np.asarray(r.about, float))
+    held = np.zeros(w.size, bool)
+    held[el.fixed] = True
+    held |= el.springs > 0
+    if not held.reshape(-1, 3)[nodes].any():
+        raise ModelError(f"region {r.region.name!r} holds no supported nodes, so it carries "
+                         "no reaction; give it a support's region")
+    residual = el.total[c] - el.model.apply(mm.states["displacement"][c])
+    return (w.ravel() * held) @ residual + r.offset
+
+
+@reads(StressResponse)
+def _stress(r, mm):
+    """The peak averaged nodal value of the response's measure."""
+    el, mesh, label = mm.solvers["displacement"], mm.mesh, r.label
+    measure = r.measure(mm.study.material)
+    keep = mm.in_part.copy()
+    if r.ignore_near_bcs > 0 and el.bc_nodes.size:
+        from scipy.spatial import cKDTree
+        dist, _ = cKDTree(mesh.nodes[el.bc_nodes]).query(mesh.nodes)
+        keep &= dist > r.ignore_near_bcs
+    if r.within is not None:
+        keep &= r.within.evaluate(mesh.nodes) <= 0
+    both = [nodal_average(mm.part_mesh, el.gauss[c]) for c in mm.case_rows(r)]
+    avg = np.max([measure.value(a) for a, _ in both], 0)
+    own = np.max([measure.value(b) for _, b in both], 0)
+    keep_el = keep[mm.part_mesh.tets]                                    # (Ep, 10)
+    avg_k = np.where(keep, avg, -np.inf)
+    if not np.isfinite(avg_k).any():
+        raise ModelError(f"stress response {label!r} keeps no nodes (ignore_near_bcs or within "
+                         "leaves none)")
+    mm.peaks[label] = float(avg_k.max())
+    mm.unaveraged[label] = float(np.where(keep_el, own, -np.inf).max())
+    mm.nodal[label] = np.where(keep, avg, np.nan)
+    return mm.peaks[label]
+
+
+@reads(MeanTemperature)
+def _mean_temperature(r, mm):
+    return mm.region_share(r.region) @ mm.states["temperature"][mm.case_rows(r)[0]]
+
+
+@reads(MaxTemperature)
+def _max_temperature(r, mm):
+    keep = mm.in_part.copy()
+    if r.within is not None:
+        keep &= r.within.evaluate(mm.mesh.nodes) <= 0
+    if not keep.any():
+        raise ModelError(f"{r.label}: no mesh nodes inside its shape `within`")
+    mm.peaks[r.label] = float(mm.states["temperature"][mm.case_rows(r)][:, keep].max())
+    return mm.peaks[r.label]
+
+
+def _loose_pieces(mesh: TetMesh, held: np.ndarray, loaded: np.ndarray,
+                  load: str = "a load", support: str = "support"):
     """Pieces of the mesh that touch no support: a generated shape can hold
     islands of material that the voxel model's void stiffness ties to the
     rest, but that would be loose in the printed part.  Returns their nodes,
     to be held still so the model is not singular (they keep their mass and
     carry no stress), and each piece's volume (mm^3).  A loose piece that
-    carries a load cannot be analysed: it is refused."""
+    carries a load cannot be analysed: it is refused.  ``held`` and
+    ``loaded`` are node masks; heat asks the same of its sinks and sources."""
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
     rows = mesh.tets.ravel()                                  # each node to its element's first
@@ -540,19 +769,16 @@ def _loose_pieces(mesh: TetMesh, fixed: np.ndarray, springs: np.ndarray, F: np.n
     n = mesh.n_nodes
     _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
                                     directed=False)
-    held = np.zeros(3 * n, bool)
-    held[fixed] = True
-    held |= springs > 0
-    supported = np.unique(label[held.reshape(-1, 3).any(1)])
+    supported = np.unique(label[held])
     free = ~np.isin(label, supported)
     in_element = np.zeros(n, bool)
     in_element[mesh.tets.ravel()] = True
     loose = np.flatnonzero(free & in_element)
     if not loose.size:
         return loose, np.zeros(0)
-    if np.abs(F.reshape(len(F), n, 3)[:, loose]).max() > 0:
-        raise LoadPathError("a piece of the part that carries a load touches no support: it would be "
-                         "loose, so the body-fitted model cannot hold it")
+    if loaded[loose].any():
+        raise LoadPathError(f"a piece of the part that carries {load} touches no {support}: it would be "
+                            "loose, so the body-fitted model cannot hold it")
     el_label = label[mesh.tets[:, 0]]
     pieces = np.unique(el_label[free[mesh.tets[:, 0]]])
     vol = mesh.volumes()

@@ -21,7 +21,7 @@ from jig import view as V  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bracket import build_study  # noqa: E402
-from test_events import stress_part  # noqa: E402
+from test_events import heat_part, stress_part  # noqa: E402
 
 
 def ball_grid(mirror=None):
@@ -147,6 +147,27 @@ def test_a_body_fitted_check_takes_the_check_panel(tmp_path):
     assert ys[0] == pytest.approx(d["responses"][c["label"]] / c["limit"])
     assert ("validation", c["label"]) in v._scatters
     assert v.plotter.screenshot(return_img=True).std() > 10
+
+
+def test_a_heat_run_is_coloured_by_temperature(tmp_path):
+    """1.7: a study without elasticity has no stress to show."""
+    pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
+    jig.generate(heat_part(), maxiter=4, check_voxel=1.5, check_rounds=0, validate=2.0,
+                 verbose=False, on_event=jig.Recorder(tmp_path))
+    v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
+    grid = v.grids["analysis"]
+    s = V.surface(grid, v.fields.arrays["rho"], v.fields.arrays["temperature"], name="temperature")
+    assert s.point_data["temperature"].min() >= 20.0 - 1e-3       # void never colours it
+    assert "temperature" in v.validation_surface().point_data
+    assert v.plotter.screenshot(return_img=True).std() > 10
+
+
+def test_an_unread_constraint_is_not_called_over():
+    view = V.RunView.__new__(V.RunView)
+    view.start = {"objective": {"label": "mass", "sense": "min"}, "responses": [],
+                  "constraints": [{"label": "voltage", "limit": 1.0, "sense": "<=", "unit": "V"}]}
+    assert view._response_lines({"mass": 1.0})[1].endswith("not checked")
+    assert view._response_lines({"mass": 1.0, "voltage": 2.0})[1].endswith("over")
 
 
 @pytest.mark.parametrize("how", ["generate", "refine"])

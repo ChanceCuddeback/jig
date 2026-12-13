@@ -145,8 +145,11 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
     check; a Study with ``check`` on that ``verify``."""
     if isinstance(obj, Part):
         tol = result.check_tol
+        unread = []
         if result.validation is not None:
-            values = result.validated
+            values = result.judged()[0]
+            if not result.checks:      # nothing has checked these on the shape
+                unread = list(result.validation.not_checked)
             judged_on = f"body-fitted check at {result.validation.mesh_info['size']:g} mm"
         elif result.checks:
             values = dict(result.checked)
@@ -156,7 +159,7 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
                       if k not in result.internal}
             judged_on = "density model (no shape check)"
     else:
-        tol = _TOL
+        tol, unread = _TOL, []
         ev = check if check is not None else result.final
         values = {k: _value(ev, k) for k in ev.responses}
         judged_on = (f"verify at {check_voxel:g} mm" if check is not None
@@ -174,7 +177,8 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
     return {"objective": {"label": objective, "value": values[objective],
                           "sense": "max" if isinstance(obj.objective, Maximize) else "min"},
             "responses": values, "violations": violations,
-            "feasible": load_path and all(v <= tol for v in violations.values()),
+            "feasible": load_path and all(v <= tol and k not in unread
+                                          for k, v in violations.items()),
             "judged_on": judged_on}
 
 

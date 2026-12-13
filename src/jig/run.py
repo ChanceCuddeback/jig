@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 from .errors import JigError, ModelError
-from .expr import load
+from .expr import load, load_plugins
 from .interfaces import Part
 from .study import Study
 
@@ -188,6 +188,7 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        load_plugins()
         return _main_sweep(args) if args.sweep else _main_run(args)
     except USER_ERRORS as e:          # the input is wrong: say what, not where in jig
         print(f"jig-run: {e}", file=sys.stderr)

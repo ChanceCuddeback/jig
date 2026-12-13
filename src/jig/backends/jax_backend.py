@@ -20,6 +20,15 @@ own.  It is wrapped in ``jax.custom_vjp`` using the self-adjoint rule
     host round trip, so it can run on GPU, but it is iterative: check
     ``tol`` against the direct solver for your problem.
 
+**Physics and responses written in NumPy run here unchanged.**  Elasticity
+and jig's older responses have native JAX versions (above).  Any other
+physics (``physics/base.py``) is called on the host through
+``jax.pure_callback``, with its ``solve`` as the forward pass and its
+``vjp`` as the backward one, and any other response likewise through
+``Response.evaluate``.  With ``solver="cg"`` those parts still run on the
+host.  A solver that has a ``trace`` method (``physics.autodiff``) is
+differentiated by JAX directly.
+
 The backend enables 64-bit floats in JAX (``jax_enable_x64``): the void
 stiffness ratio of 1e-6 makes float32 solves unreliable.
 """
@@ -36,7 +45,9 @@ import numpy as np
 from ..errors import ModelError
 from ..expr import EvalContext
 from ..ops import Ops
+from ..physics.base import Model, ResponseView, prepare_physics
 from ..physics.discretize import Discretization
+from ..physics.elasticity import ElasticitySolver
 from ..physics.fem import VON_MISES, LinearElastic
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises, Reaction,
                          ReactionForce, ReactionMoment, Volume)
@@ -127,9 +138,6 @@ class JaxBackend(AnalysisBackend):
             return fn
         return deco
 
-    def supports(self, response_type):
-        return response_type in self._impls
-
     def prepare(self, study):
         if jax is None:
             raise ImportError("the jax backend needs JAX: uv sync --extra jax")
@@ -149,6 +157,8 @@ class JaxAnalysis(Analysis):
             if not backend.supports(type(r)):
                 raise NotImplementedError(f"jax backend has no implementation of {r.kind}")
         self._init_stress_scales()
+        self.solvers = prepare_physics(d)
+        self.elastic = next((s for s in self.solvers if isinstance(s, ElasticitySolver)), None)
         self.param_names = [p.name for p in study.geometry.params()]
         self.ops = JaxOps()
 
@@ -169,7 +179,20 @@ class JaxAnalysis(Analysis):
         # The two material models: stiffness basis and stress sample matrices.
         self.models = {"shape": (d.K_sub, jnp.asarray(d.DB_sub)),
                        "density": (d.K_el, jnp.asarray(d.DB_el))}
-        self._solves = {k: self._make_solve(basis) for k, (basis, _) in self.models.items()}
+        self._solves = {k: self._make_solve(basis) for k, (basis, _) in self.models.items()} \
+            if self.elastic is not None else {}
+        ex = self.elastic.expansion if self.elastic is not None else None
+        self.expansion = None if ex is None else {
+            "T0": ex.T0, "D_alpha": jnp.asarray(ex.D_alpha), "nodes": jnp.asarray(d.element_nodes),
+            "g": {k: jnp.asarray(v) for k, v in ex.g.items()},
+            "incl_scale": {k: jnp.asarray(v) for k, v in ex.incl_scale.items()},
+            "N": {k: jnp.asarray(v) for k, v in ex.N.items()},
+            "incl": jnp.asarray(ex.incl), "incl_load": jnp.asarray(ex.incl_load)}
+        self._hosted = {(id(s), k): _hosted_physics(s, d, k) for s in self.solvers
+                        if s is not self.elastic and not hasattr(s, "trace") for k in self.models}
+        self._hosted_responses = {(r.label, k): _hosted_response(r, d, k) for r in self.responses
+                                  if backend.implementation(type(r)) == "evaluate"
+                                  for k in self.models}
         self.bases = {k: jnp.asarray(basis) for k, (basis, _) in self.models.items()}
 
         wrap = jax.jit if backend.jit else (lambda f: f)
@@ -183,9 +206,9 @@ class JaxAnalysis(Analysis):
 
     # -- linear solve with a custom VJP ------------------------------------------
     def _make_solve(self, basis_np: np.ndarray) -> Callable:
-        """``solve(scale)`` for weights (Ne, Q) on the unit-modulus stiffness
-        basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q].  Returns
-        one displacement per load case, (C, ndof)."""
+        """``solve(scale, F)`` for weights (Ne, Q) on the unit-modulus stiffness
+        basis (Q, 24, 24): K_e = E * sum_q scale[e, q] * basis[q], and loads
+        (C, ndof).  Returns one displacement per load case, (C, ndof)."""
         d, be = self.discretization, self.backend
         E = d.E0
         basis = jnp.asarray(basis_np)
@@ -246,18 +269,18 @@ class JaxAnalysis(Analysis):
                 return jnp.stack([one(b) for b in rhs])                  # one CG per case
 
         @jax.custom_vjp
-        def solve(scale):
-            return linsolve(scale, F)
+        def solve(scale, rhs):
+            return linsolve(scale, rhs)
 
-        def solve_fwd(scale):
-            u = linsolve(scale, F)
+        def solve_fwd(scale, rhs):
+            u = linsolve(scale, rhs)
             return u, (scale, u)
 
         def solve_bwd(res, ubar):
             scale, u = res
             lam = linsolve(scale, ubar)                                  # K symmetric
             dscale = -E * jnp.einsum("cei,qij,cej->eq", lam[:, edof], basis, u[:, edof])
-            return (dscale,)
+            return dscale, lam          # lam is zero at the held DOFs
 
         solve.defvjp(solve_fwd, solve_bwd)
         return solve
@@ -292,42 +315,72 @@ class JaxAnalysis(Analysis):
             room = 1.0 - d.incl_fill
             a, ws = jnp.minimum(a, room), jnp.minimum(ws, room)
             scale = d.emin + (1.0 - d.emin) * a + d.incl_fill * d.incl_scale
-        return self._respond("shape", a.mean(1), scale, jnp.maximum(ws, 1e-9), scales)
+        return self._respond("shape", a, a.mean(1), scale, jnp.maximum(ws, 1e-9), scales)
 
     def _physics(self, rho, scales):
         """Density model: element densities -> (responses, aux)."""
         d = self.discretization
         scale = d.emin + (1.0 - d.emin) * rho ** d.penal
         if d.incl_fill_el is None:
-            return self._respond("density", rho, scale[:, None], rho[:, None], scales)
+            return self._respond("density", rho[:, None], rho, scale[:, None], rho[:, None], scales)
         keep = 1.0 - d.incl_fill_el
         scale = keep * scale + d.incl_fill_el * d.incl_scale_el
         vol = rho * keep
-        return self._respond("density", vol, scale[:, None], jnp.maximum(vol, 1e-9)[:, None], scales)
+        return self._respond("density", rho[:, None], vol, scale[:, None],
+                             jnp.maximum(vol, 1e-9)[:, None], scales)
 
-    def _respond(self, kind, vol, scale, ws, scales):
-        u = self._solves[kind](scale)                                    # (C, ndof)
-        DB = self.models[kind][1]
-        sig = jnp.einsum("cei,sai->cesa", u[:, self.edof], DB)          # (C, Ne, S, 6)
+    def _elasticity(self, kind, scale, states):
+        """Displacements, stresses at the samples and the loads they answer to."""
+        F, thermal = self.F, None
+        if self.expansion is not None:       # theory (7.6a), as elasticity.ThermalExpansion
+            ex = self.expansion
+            rise = states["temperature"][:, ex["nodes"]] - ex["T0"]                 # (C, Ne, 8)
+            fe = jnp.einsum("eq,cen,qni->cei", scale - ex["incl_scale"][kind], rise, ex["g"][kind])
+            fe = fe.at[:, ex["incl"]].add(
+                jnp.einsum("cen,eni->cei", rise[:, ex["incl"]], ex["incl_load"]))
+            F = F + jax.vmap(lambda f: jnp.zeros(F.shape[1]).at[self.edof].add(f))(fe)
+            thermal = (rise @ ex["N"][kind].T)[..., None] * ex["D_alpha"]           # (C, Ne, S, 6)
+        u = self._solves[kind](scale, F)                                 # (C, ndof)
+        sig = jnp.einsum("cei,sai->cesa", u[:, self.edof], self.models[kind][1])    # (C, Ne, S, 6)
+        if thermal is not None:
+            sig = sig - thermal
         vm = VON_MISES.value(sig, xp=jnp)                                # (C, Ne, S)
-        measures = {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
-                    for label, m in self.stress_measures.items()}
-        state = {"rho": vol, "vol": vol, "ws": ws, "u": u, "vm": vm, "measures": measures,
-                 "scale": scale, "kind": kind, "analysis": self}
+        return {"u": u, "F": F, "vm": vm,
+                "measures": {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
+                             for label, m in self.stress_measures.items()}}
+
+    def _respond(self, kind, fill, vol, scale, ws, scales):
+        fields = {"fill": fill, "vol": vol, "ws": ws, "scale": scale}
+        state = {**fields, "rho": vol, "kind": kind, "analysis": self}
+        states = {}
+        for s in self.solvers:
+            if s is self.elastic:
+                state.update(self._elasticity(kind, scale, states))
+                states["displacement"] = state["u"]
+            elif hasattr(s, "trace"):
+                states.update(s.trace(kind, fields, states))
+            else:
+                states.update(self._hosted[id(s), kind](fields, states))
+        state["states"] = states
         vals, peaks = [], []
         for i, r in enumerate(self.responses):
-            v, peak = self.backend._impls[type(r)](state, r, scales[i])
+            how = self.backend.implementation(type(r))
+            if how == "evaluate":
+                v, peak = self._hosted_responses[r.label, kind](fields, states, scales[i])
+            else:
+                v, peak = how(state, r, scales[i])
             vals.append(v)
             peaks.append(jnp.nan if peak is None else peak)
         out = jnp.stack(vals)
-        return out, (out, jnp.stack(peaks), vol, vm[:, :, 0].max(axis=0), u)
+        vm = state["vm"][:, :, 0].max(axis=0) if self.elastic is not None else None
+        return out, (out, jnp.stack(peaks), vol, vm, states)
 
     # -- Analysis interface ----------------------------------------------------------
     def _scales(self):
         return jnp.asarray([self.stress_scales.get(r.label, 1.0) for r in self.responses],
                            dtype=jnp.float64)
 
-    def _evaluation(self, vals, design, out, peaks, rho, vm, J, wrt):
+    def _evaluation(self, vals, design, out, peaks, rho, vm, states, J, wrt):
         out, peaks = np.asarray(out), np.asarray(peaks)
         res, grads, pk = {}, {}, {}
         for i, r in enumerate(self.responses):
@@ -335,8 +388,13 @@ class JaxAnalysis(Analysis):
             grads[r.label] = np.asarray(J[i]) if J is not None else np.zeros(0)
             if not np.isnan(peaks[i]):
                 pk[r.label] = float(peaks[i])
-        fields = {"rho": np.asarray(rho), "von_mises": np.asarray(vm)}
-        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt)
+        fields = {"rho": np.asarray(rho)}
+        if vm is not None:
+            fields["von_mises"] = np.asarray(vm)
+        states = {k: np.asarray(v) for k, v in states.items()}
+        for s in self.solvers:
+            fields.update(s.element_fields(states))
+        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt, states)
 
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
@@ -344,43 +402,151 @@ class JaxAnalysis(Analysis):
         design = [p.name for p in self.study.design_params()] if gradients else []
         J = None
         if gradients:
-            J, (out, peaks, rho, _, u) = self._jac(x, self._scales())
+            J, (out, peaks, rho, _, states) = self._jac(x, self._scales())
             J = np.asarray(J)[:, [self.param_names.index(n) for n in design]]
         else:
-            out, (_, peaks, rho, _, u) = self._fwd(x, self._scales())
-        peaks, vm = self._recover_peaks(self.study.geometry, vals, u, rho, peaks)
-        return self._evaluation(vals, design, out, peaks, rho, vm.max(axis=0), J, "params")
+            out, (_, peaks, rho, _, states) = self._fwd(x, self._scales())
+        peaks, vm = self._recover_peaks(self.study.geometry, vals, states, rho, peaks)
+        return self._evaluation(vals, design, out, peaks, rho, vm, states, J, "params")
 
-    def _recover_peaks(self, geometry, vals, u, rho, peaks):
-        """Explicit shape: the reported peaks are recovered on the surface
-        (host side).  Returns them and the surface von Mises stress (C, Ne)."""
-        u, rho_np = np.asarray(u), np.asarray(rho)
-        vm = self.discretization.surface_von_mises(geometry, vals, u, rho_np)    # (C, Ne)
-        found = self._surface_peaks(geometry, vals, u, rho_np, vm)
+    def _recover_peaks(self, geometry, vals, states, rho, peaks):
+        """Explicit shape: the reported stress peaks are recovered on the
+        surface (host side).  Returns them and the surface von Mises stress,
+        the largest of the load cases (Ne,), or None without elasticity."""
+        if self.elastic is None:
+            return peaks, None
+        u, rho_np = np.asarray(states["displacement"]), np.asarray(rho)
+        ex = self.elastic.expansion
+        thermal = None if ex is None else (ex.rise(np.asarray(states["temperature"])), ex.D_alpha)
+        vm = self.discretization.surface_von_mises(geometry, vals, u, rho_np, thermal)    # (C, Ne)
+        found = self._surface_peaks(geometry, vals, u, rho_np, vm, thermal)
         peaks = np.asarray(peaks).copy()
         for i, r in enumerate(self.responses):
             if r.label in found:
                 peaks[i] = found[r.label]
-        return peaks, vm
+        return peaks, vm.max(axis=0)
 
     def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
         phi = jnp.asarray(np.asarray(phi, float))
         J = None
         if gradients:
-            J, (out, peaks, rho, _, u) = self._sdf_jac[bool(hold_weights)](phi, self._scales())
+            J, (out, peaks, rho, _, states) = self._sdf_jac[bool(hold_weights)](phi, self._scales())
         else:
-            out, (_, peaks, rho, _, u) = self._sdf(phi, self._scales())
-        peaks, vm = self._recover_peaks(geometry, {}, u, rho, peaks)
-        return self._evaluation({}, [], out, peaks, rho, vm.max(axis=0), J, "sdf")
+            out, (_, peaks, rho, _, states) = self._sdf(phi, self._scales())
+        peaks, vm = self._recover_peaks(geometry, {}, states, rho, peaks)
+        return self._evaluation({}, [], out, peaks, rho, vm, states, J, "sdf")
 
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = jnp.asarray(np.clip(np.asarray(rho, float), 1e-9, 1.0))
         J = None
         if gradients:
-            J, (out, peaks, rho, vm, _) = self._phys_jac(rho, self._scales())
+            J, (out, peaks, rho, vm, states) = self._phys_jac(rho, self._scales())
         else:
-            out, (_, peaks, rho, vm, _) = self._phys(rho, self._scales())
-        return self._evaluation({}, [], out, peaks, rho, vm, J, "density")
+            out, (_, peaks, rho, vm, states) = self._phys(rho, self._scales())
+        return self._evaluation({}, [], out, peaks, rho, vm, states, J, "density")
+
+
+# ---------------------------------------------------------------------------
+# NumPy physics and responses inside the JAX graph
+# ---------------------------------------------------------------------------
+
+def _host_model(disc, kind, fields) -> Model:
+    f = {k: np.asarray(v) for k, v in fields.items()}
+    return Model(f["vol"], f["scale"], f["ws"], disc.DB_sub if kind == "shape" else disc.DB_el,
+                 kind, f["fill"])
+
+
+def _hosted_physics(solver, disc, kind):
+    """``f(fields, states) -> states`` running a NumPy ``PhysicsSolver`` on the
+    host, differentiated by its ``vjp``."""
+    shapes = {k: jax.ShapeDtypeStruct(s, jnp.float64) for k, s in solver.shapes().items()}
+    solved = {"key": None}
+    lock = threading.RLock()           # as _make_solve's: XLA may run callbacks at once
+
+    def key_of(fields, states):
+        h = hashlib.sha1()
+        for tree in (fields, states):
+            for k in sorted(tree):
+                h.update(np.asarray(tree[k]).tobytes())
+        return h.digest()
+
+    def host_solve(fields, states):
+        with lock:
+            states = {k: np.asarray(v) for k, v in states.items()}
+            out = solver.solve(_host_model(disc, kind, fields), states)
+            solved["key"] = key_of(fields, states)
+            return {k: np.asarray(out[k], float) for k in shapes}
+
+    def one(x, ndim):
+        """An argument that jacrev did not batch, without the leading axes of
+        length 1 that ``expand_dims`` gives it."""
+        x = np.asarray(x)
+        return x.reshape(x.shape[x.ndim - ndim:])
+
+    def host_vjp(fields, states, out, cot):
+        # Under jacrev, cot has a leading axis, one row per response.
+        fields = {k: one(v, 1 if k == "vol" else 2) for k, v in fields.items()}
+        states = {k: one(v, 2) for k, v in states.items()}
+        out = {k: one(v, 2) for k, v in out.items()}
+        lead = next(iter(cot.values())).shape[:-2]
+        cot = {k: np.asarray(v).reshape((-1,) + v.shape[-2:]) for k, v in cot.items()}
+        zeros = {k: np.zeros(lead + v.shape) for k, v in {**fields, **states}.items()}
+        with lock:
+            if solved["key"] != key_of(fields, states):     # another model was solved since
+                host_solve(fields, states)
+            got = solver.vjp(_host_model(disc, kind, fields), {**states, **out}, cot)
+        zeros.update({k: np.asarray(v, float).reshape(zeros[k].shape) for k, v in got.items()})
+        return ({k: zeros[k] for k in fields}, {k: zeros[k] for k in states})
+
+    @jax.custom_vjp
+    def f(fields, states):
+        return jax.pure_callback(host_solve, shapes, fields, states, vmap_method="sequential")
+
+    def fwd(fields, states):
+        out = f(fields, states)
+        return out, (fields, states, out)
+
+    def bwd(res, cot):
+        fields, states, out = res
+        like = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, jnp.float64), (fields, states))
+        return jax.pure_callback(host_vjp, like, fields, states, out, cot, vmap_method="expand_dims")
+
+    f.defvjp(fwd, bwd)
+    return f
+
+
+def _hosted_response(r, disc, kind):
+    """``f(fields, states, scale) -> (value, peak)`` running
+    ``Response.evaluate`` on the host; its partials are the residuals."""
+    def host(fields, states, scale):
+        states = {k: np.asarray(v) for k, v in states.items()}
+        value, grads, peak = r.evaluate(
+            ResponseView(disc, _host_model(disc, kind, fields), states, float(scale)))
+        full = {k: np.asarray(grads.get(k, np.zeros(np.shape(v))), float)
+                for k, v in {**fields, **states}.items()}
+        return (np.asarray(value, float), np.asarray(np.nan if peak is None else peak, float),
+                {k: full[k] for k in fields}, {k: full[k] for k in states})
+
+    def call(fields, states, scale):
+        num = jax.ShapeDtypeStruct((), jnp.float64)
+        like = jax.tree.map(lambda x: jax.ShapeDtypeStruct(x.shape, jnp.float64), (fields, states))
+        return jax.pure_callback(host, (num, num, *like), fields, states, scale,
+                                 vmap_method="sequential")
+
+    @jax.custom_vjp
+    def f(fields, states, scale):
+        return call(fields, states, scale)[:2]
+
+    def fwd(fields, states, scale):
+        value, peak, dfields, dstates = call(fields, states, scale)
+        return (value, peak), (dfields, dstates)
+
+    def bwd(res, cot):
+        dfields, dstates = jax.tree.map(lambda x: cot[0] * x, res)
+        return dfields, dstates, jnp.zeros(())      # the drivers own the scale
+
+    f.defvjp(fwd, bwd)
+    return f
 
 
 # ---------------------------------------------------------------------------
@@ -420,14 +586,14 @@ def _displacement(state, r, scale):
 @JaxBackend.implements(ReactionMoment)
 def _reaction(state, r, scale):
     """l . (F - K u) + offset, with K assembled from the run's weights and
-    without the springs (theory (7.5))."""
+    without the springs (theory (7.5)); F includes the thermal load."""
     an = state["analysis"]
     c = an.case_idx[r.label][0]
     basis = an.bases[state["kind"]]
     u = state["u"][c]
     fe = an.discretization.E0 * jnp.einsum("eq,qij,ej->ei", state["scale"], basis, u[an.edof])
     Ku = jnp.zeros(an.discretization.ndof).at[an.edof].add(fe)
-    return an.reaction_vectors[r.label] @ (an.F[c] - Ku) + r.offset, None
+    return an.reaction_vectors[r.label] @ (state["F"][c] - Ku) + r.offset, None
 
 
 @JaxBackend.implements(MaxVonMises)

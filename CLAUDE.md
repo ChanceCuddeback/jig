@@ -27,8 +27,13 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
   Solver state — stress scales, caches, factorizations — lives on the
   `Analysis`. Optimizing or generating must never mutate the user's objects.
 * Geometry → material fields → physics. Backends compute response partials
-  with respect to the fields (`vol`, `scale`, `ws`); the chain to design
-  variables is applied outside the physics.
+  with respect to the fields (`vol`, `scale`, `ws`, `fill`); the chain to
+  design variables is applied outside the physics.
+* Every physics, elasticity included, goes through the interface in
+  `physics/base.py` (`Physics`, `PhysicsSolver`, `Condition`,
+  `Response.evaluate`), which users' plug-ins use too: no private shortcut
+  for jig's own. What a check cannot compute is reported as not checked,
+  never as passed (`Validation.not_checked`).
 * The analysis core needs only NumPy/SciPy (PyVista, also a dependency, is
   imported only by the viewer). JAX and PicoGK are optional backends;
   every response must work on the NumPy and JAX backends alike. The

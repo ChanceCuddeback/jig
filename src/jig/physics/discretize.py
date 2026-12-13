@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..errors import ModelError
-from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, stress_at, subcell_stiffness
+from .base import study_physics
+from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, shape_functions, stress_at, subcell_stiffness
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..responses import Region
@@ -32,10 +33,15 @@ if TYPE_CHECKING:  # pragma: no cover
 AXES = {"x": 0, "y": 1, "z": 2}
 
 
-def load_case_names(loads) -> list[str]:
+def load_case_names(loads, conditions=()) -> list[str]:
     """The load cases of a list of loads, in order of first use.  Loads with
     no case name form the one case ``""``; mixing named and unnamed loads is
-    refused rather than guessing which cases an unnamed one belongs to."""
+    refused rather than guessing which cases an unnamed one belongs to.
+
+    ``conditions`` (``Study.conditions``) may name cases too.  One without a
+    case holds in every case and so names none: a part in one steady heat
+    flow under several loads needs no repetition."""
+    loads = [*loads, *(c for c in conditions if getattr(c, "case", ""))]
     names = [ld.case for ld in loads]
     if not any(names):
         return [""]
@@ -142,6 +148,13 @@ class Discretization:
         self.nodes = self.grid.node_coords()
         self.centers = self.grid.element_centers()
         self.edof = self.grid.element_dofs()
+        self.element_nodes = self.edof[:, ::3] // 3                            # (Ne, 8)
+        # The physics of the study, in the order they run (physics/base.py).
+        self.physics = study_physics(study)
+        # state -> (source nodes, sink nodes) that material must connect, put
+        # there by the physics that have them; see ``unsupported_loads``.
+        self.load_paths: dict[str, tuple] = {}
+        self.has_elasticity = any("displacement" in p.provides for p in self.physics)
         self.ndof = 3 * self.grid.n_nodes
         # D0 = E0 * D_hat in grid axes, from any ElasticMaterial.
         self.E0, D_hat = self.material.elasticity()
@@ -168,9 +181,12 @@ class Discretization:
             self._inclusion_fields(study.inclusions)
         self._region_cache: dict[int, np.ndarray] = {}
         # Load cases: names in order of first use; F is one load vector per case.
-        self.cases = load_case_names(study.loads)
+        self.cases = load_case_names(study.loads, study.conditions)
         # springs: each DOF's spring stiffness (N/mm), None without Spring supports
-        self.fixed, self.F, self.springs = self._boundary_conditions()         # F: (C, ndof)
+        if self.has_elasticity:
+            self.fixed, self.F, self.springs = self._boundary_conditions()     # F: (C, ndof)
+        else:
+            self.fixed, self.F, self.springs = np.zeros(0, int), np.zeros((len(self.cases), self.ndof)), None
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
@@ -180,16 +196,15 @@ class Discretization:
 
     def response_cases(self, response) -> list[int]:
         """Indices of the load cases a response reads: its ``case``, or every
-        case.  A ``Displacement`` reads one, so it must name it when there
-        are several."""
+        case.  A response that reads one (``Response.one_case``, such as a
+        ``Displacement``) must name it when there are several."""
         case = response.case
         if case:
             if case not in self.cases:
                 raise ModelError(f"response {response.label!r} asks for load case {case!r}; the "
                                  f"study's cases are {self.cases}")
             return [self.cases.index(case)]
-        from ..responses import Displacement, Reaction
-        if isinstance(response, (Displacement, Reaction)) and len(self.cases) > 1:
+        if response.one_case and len(self.cases) > 1:
             raise ModelError(f"response {response.label!r}: the study has load cases {self.cases}; "
                              f"give case=... (one {response.kind} per case to limit all of them)")
         return list(range(len(self.cases)))
@@ -234,7 +249,10 @@ class Discretization:
         Ne, Q = self.grid.n_elements, self.xi_sub.shape[0]
         beta, m = np.zeros(Ne * Q), np.zeros(Ne * Q)
         names = set()
-        for inc in sorted(inclusions, key=lambda i: i.modulus()):     # stiffest last: it wins
+        # Which inclusion each sub-cell holds, for ``inclusion_property``.
+        self._inclusions = sorted(inclusions, key=lambda i: i.modulus())
+        self._incl_which = np.full(Ne * Q, -1)
+        for k, inc in enumerate(self._inclusions):                    # stiffest last: it wins
             if inc.name in names:
                 raise ModelError(f"two inclusions are both named {inc.name!r}")
             names.add(inc.name)
@@ -245,6 +263,7 @@ class Discretization:
             b, _ = self.inside(inc.shape.evaluate(self.sub_points))
             ratio = inc.modulus() / self.E0
             m = np.where(b > 0, ratio, m)
+            self._incl_which[b > 0] = k
             beta = np.maximum(beta, b)
         if not beta.any():
             names = ", ".join(sorted(names))
@@ -253,6 +272,26 @@ class Discretization:
         beta_e = beta.mean(1)
         m_e = np.where(beta_e > 0, (beta * m).sum(1) / np.maximum(beta.sum(1), 1e-300), 0.0)
         return beta, m, beta_e, m_e
+
+    def inclusion_property(self, of_material) -> np.ndarray:
+        """``of_material(material)`` (a number or an array) of the inclusion in
+        each sub-cell, (Ne, Q, ...); zero where there is none."""
+        vals = np.stack([np.asarray(of_material(i.material), float) for i in self._inclusions])
+        out = np.zeros((self._incl_which.size,) + vals.shape[1:])
+        inside = self._incl_which >= 0
+        out[inside] = vals[self._incl_which[inside]]
+        return out.reshape(self.incl_fill.shape + vals.shape[1:])
+
+    def inclusion_weights(self, ratio):
+        """``(m, m_e)`` for a property other than stiffness: the inclusions'
+        over the part's at each sub-cell (Ne, Q), and its fill-weighted mean
+        per element (Ne,), as ``incl_scale`` and ``incl_scale_el`` are for
+        stiffness.  ``ratio(material)`` gives it; None without inclusions."""
+        if self.incl_fill is None:
+            return None
+        m, beta = self.inclusion_property(ratio), self.incl_fill
+        return m, np.where(self.incl_fill_el > 0,
+                           (beta * m).sum(1) / np.maximum(beta.sum(1), 1e-300), 0.0)
 
     # -- regions ---------------------------------------------------------------
     def _select(self, region: "Region", mirrored: bool = False) -> np.ndarray:
@@ -319,6 +358,16 @@ class Discretization:
         n_full = nodes.size + int(mirror_sel.sum())
         w = np.where(on_plane[nodes], 0.5, 1.0) / n_full
         return nodes, w
+
+    def mean_weights(self, region: "Region") -> np.ndarray:
+        """``w`` (Nn,) such that ``w @ x`` is the mean over ``region`` of a
+        scalar nodal field ``x``, the region's mirror image included under
+        symmetry (a scalar is the same on both sides)."""
+        here, there, pts = self._region_points(region)
+        w = np.zeros(self.grid.n_nodes)
+        w[here] += 1.0 / len(pts)
+        w[there] += 1.0 / len(pts)
+        return w
 
     def stress_mask(self, margin: float, within=None) -> np.ndarray:
         """1.0 for elements counted in stress responses, 0.0 for those whose
@@ -437,17 +486,14 @@ class Discretization:
         constraint does not count, and with symmetric supports the half
         model is connected exactly when the whole part is.  The voxel model
         cannot see a missing load path itself: its void stiffness and
-        partly full elements still carry some load."""
-        from scipy.sparse import coo_matrix
-        from scipy.sparse.csgraph import connected_components
+        partly full elements still carry some load.
+
+        The sources of other physics (``load_paths``) count the same way: a
+        heat source that no material joins to a sink is as lost as a load."""
+        lost = sum(self.unreached(fill, *path, solid) for path in self.load_paths.values())
+        if not self.has_elasticity:
+            return lost
         n = self.grid.n_nodes
-        el = (self.edof[:, ::3] // 3)[np.asarray(fill, float).ravel() >= solid]   # (Nm, 8)
-        rows = el.ravel()
-        cols = np.repeat(el[:, 0], el.shape[1])
-        _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
-                                        directed=False)
-        in_material = np.zeros(n, bool)
-        in_material[rows] = True
         held = np.zeros(self.ndof, bool)
         held[self.fixed] = True
         if self.springs is not None:
@@ -455,20 +501,38 @@ class Discretization:
         a = self.symmetry_axis
         if a is not None:
             held[3 * np.flatnonzero(self._on_plane()) + a] = False
-        supported = np.unique(label[held.reshape(-1, 3).any(1) & in_material])
         loaded = np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
+        return lost + self.unreached(fill, loaded, held.reshape(-1, 3).any(1), solid)
+
+    def unreached(self, fill: np.ndarray, loaded: np.ndarray, held: np.ndarray,
+                  solid: float = 0.05) -> int:
+        """How many of the ``loaded`` nodes (a mask) reach no ``held`` node
+        through elements at least ``solid`` full.  Elasticity asks it of
+        loads and supports, heat conduction of sources and sinks."""
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        n = self.grid.n_nodes
+        el = self.element_nodes[np.asarray(fill, float).ravel() >= solid]          # (Nm, 8)
+        rows = el.ravel()
+        cols = np.repeat(el[:, 0], el.shape[1])
+        _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
+                                        directed=False)
+        in_material = np.zeros(n, bool)
+        in_material[rows] = True
+        supported = np.unique(label[held & in_material])
         return int(np.count_nonzero(loaded & ~(in_material & np.isin(label, supported))))
 
     def stress_measure(self, response) -> StressMeasure:
         """A ``StressResponse``'s measure for this study's material."""
         return response.measure(self.material)
 
-    def surface_von_mises(self, shape, values: dict, u: np.ndarray, fill: np.ndarray) -> np.ndarray:
+    def surface_von_mises(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
+                          thermal: tuple | None = None) -> np.ndarray:
         """``surface_stress`` of von Mises stress."""
-        return self.surface_stress(shape, values, u, fill, VON_MISES)
+        return self.surface_stress(shape, values, u, fill, VON_MISES, thermal)
 
     def surface_stress(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
-                       measure: StressMeasure) -> np.ndarray:
+                       measure: StressMeasure, thermal: tuple | None = None) -> np.ndarray:
         """Peak of a stress ``measure`` in each element (Ne,) for an explicit
         shape.
 
@@ -488,11 +552,16 @@ class Discretization:
         aggregates are recalibrated to it.
 
         ``u`` may hold one displacement per load case, (C, ndof); the result
-        is then (C, Ne), and the geometry is evaluated once for all of them."""
+        is then (C, Ne), and the geometry is evaluated once for all of them.
+        ``thermal``: ``(rise, D_alpha)``, the temperature above stress-free at
+        the elements' nodes (C, Ne, 8) and the stress per kelvin (6,), taken
+        off the stress of the strain (``ThermalExpansion``)."""
         u = np.asarray(u)
         if u.ndim == 2:
             surf = self._surface_points(shape, values, fill)
-            return np.stack([self._surface_measure(surf, uc, measure) for uc in u])
+            return np.stack([self._surface_measure(surf, uc, measure,
+                                                   None if thermal is None else (thermal[0][c], thermal[1]))
+                             for c, uc in enumerate(u)])
         return self._surface_measure(self._surface_points(shape, values, fill), u, measure)
 
     def _surface_points(self, shape, values, fill):
@@ -517,13 +586,19 @@ class Discretization:
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
         return readable, (phi <= 0) | near, idx, el, xi
 
-    def _surface_measure(self, surf, u, measure):
+    def _surface_measure(self, surf, u, measure, thermal=None):
         readable, counted, idx, el, xi = surf
         Q = self.xi_sub.shape[0]
         ue = u[self.edof]
         sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
         if idx.size:
             sig[idx] = stress_at(ue[el], xi, self.grid.h, self.D0)
+        if thermal is not None:
+            rise, D_alpha = thermal
+            at = (rise @ shape_functions(self.xi_sub).T).ravel()
+            if idx.size:
+                at[idx] = np.einsum("na,na->n", shape_functions(xi), rise[el])
+            sig -= at[:, None] * D_alpha
         vm = measure.value(sig, floor=0.0)
         vm *= counted
         return vm.reshape(-1, Q).max(axis=1) * readable

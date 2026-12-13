@@ -26,14 +26,18 @@ from .expr import Const, EvalContext, Param, from_dict, load
 from .fasteners import Fastener
 from .interfaces import BoltHole, HeatSetInsert, Interface, KeepIn, KeepOut, LoadPad, Part, Process
 from . import optimizers
-from .materials import ElasticMaterial, Material, OrthotropicMaterial
+from .materials import ElasticMaterial, Material, OrthotropicMaterial, Thermal
 from .optimize import OptResult, optimize, verify
 from .optimizers import (GCMMAOptimizer, MMAOptimizer, OCOptimizer, Optimizer,
                          available_optimizers, get_optimizer, register_optimizer)
 from .recorder import Recorder, RunReader, list_runs
 from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass, Maximize,
-                        Inclusion, MaxFailureIndex, MaxVonMises, Minimize, Reaction, ReactionForce,
-                        ReactionMoment, Region, RemoteLoad, Spring, StressResponse, Volume)
+                        Inclusion, MaxFailureIndex, MaxTemperature, MaxVonMises, MeanTemperature, Minimize, Reaction, ReactionForce,
+                        ReactionMoment, Region, RemoteLoad, Response, Spring, StressResponse, Volume)
+from .physics.base import Condition, Physics, PhysicsSolver
+from .physics.elasticity import Elasticity
+from .physics.heat import Convection, FixedTemperature, HeatConduction, HeatSource
+from .physics.linear import LinearVoxelSolver
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 from .refine import refine
@@ -48,7 +52,9 @@ __all__ = [
     "Material", "ElasticMaterial", "OrthotropicMaterial",
     "Mass", "Volume", "Compliance", "Displacement", "ReactionForce", "ReactionMoment", "Reaction",
     "MaxVonMises", "MaxFailureIndex",
-    "StressResponse",
+    "Response", "StressResponse", "MeanTemperature", "MaxTemperature",
+    "Thermal", "FixedTemperature", "HeatSource", "Convection",
+    "Physics", "PhysicsSolver", "LinearVoxelSolver", "Condition", "Elasticity", "HeatConduction",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
