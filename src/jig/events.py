@@ -39,7 +39,7 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.7"
+SCHEMA_VERSION = "1.8"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
@@ -353,6 +353,8 @@ class ConsoleListener:
                              for c in cons)
             self._print(f"check {d['round']} {'on the shape ' if kind != 'optimize' else ''}"
                         f"at {d['voxel']:g} mm: {desc}")
+            for w in d.get("warnings", []):
+                self._print(f"  outside its range: {w}")
         elif ev.type == "validation":
             s, m = d["responses"], d["mesh"]
             desc = ", ".join(f"{c['label']} {_g(s.get(c['label']), '.4g')} (limit {c['limit']:g})"

@@ -35,7 +35,7 @@ import numpy as np
 from .. import ad
 from ..expr import EvalContext
 from ..ops import NUMPY_OPS
-from ..physics.base import Model, ResponseView, prepare_physics
+from ..physics.base import INPUTS, Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
 from ..physics.elasticity import ElasticitySolver
 from ..physics.fem import VON_MISES
@@ -99,13 +99,16 @@ class NumpyAnalysis(Analysis):
             labels = [lab for lab, g in partials.items() if any(n in g for n in names)]
             if not labels:
                 continue
-            grads = {n: np.stack([partials[lab].pop(n) if n in partials[lab] else np.zeros(shape)
+            # Every physics that provides an input gets the same partial of it.
+            take = {n: dict.get if n in INPUTS else dict.pop for n in names}
+            grads = {n: np.stack([take[n](partials[lab], n) if n in partials[lab] else np.zeros(shape)
                                   for lab in labels]) for n, shape in names.items()}
             for name, g in solver.vjp(self.model, self.states, grads).items():
                 for lab, row in zip(labels, g):
                     have = partials[lab].get(name)
                     partials[lab][name] = row if have is None else have + row
-        return {lab: (v, partials[lab], p) for lab, (v, _, p) in out.items()}
+        return {lab: (v, {n: g for n, g in partials[lab].items() if n not in INPUTS}, p)
+                for lab, (v, _, p) in out.items()}
 
     # -- material models ----------------------------------------------------------
     def shape_model(self, values: dict, design: list[str]):
@@ -171,7 +174,7 @@ class NumpyAnalysis(Analysis):
         self.rho = model.vol
         self.states = {}
         for solver in self.solvers:
-            self.states.update(solver.solve(model, self.states))
+            add_states(self.states, solver.solve(model, self.states))
         if self.elastic is not None:
             self._stresses()
         out = {}
@@ -191,7 +194,7 @@ class NumpyAnalysis(Analysis):
                 vm_cases = self.discretization.surface_von_mises(geometry, values, u, model.vol,
                                                                  self.thermal)     # (C, Ne)
                 peaks = self._surface_peaks(geometry, values, u, model.vol, vm_cases,
-                                            self.thermal)
+                                            self.thermal, self.states.get("temperature"))
                 out = {lab: (v, g, peaks.get(lab, p)) for lab, (v, g, p) in out.items()}
             else:
                 vm_cases = self.vm[:, :, 0]
@@ -215,6 +218,12 @@ class NumpyAnalysis(Analysis):
         self.vm = VON_MISES.value(sig)
         self.measures = {label: self.vm if m is VON_MISES else m.value(sig)
                          for label, m in self.stress_measures.items()}
+        # Strength falls with temperature: the index is over what is left of it.
+        self.left = {}
+        for label, hot in self.hot_strength.items():
+            T = self.discretization.at_samples(model.kind, self.states["temperature"])
+            self.left[label] = hot.strength_factor(T), hot.strength_slope(T)
+            self.measures[label] = self.measures[label] / self.left[label][0]
 
     def _evaluation(self, out, fields, chain, vals, design, wrt) -> Evaluation:
         res, grads, peaks = {}, {}, {}
@@ -223,8 +232,10 @@ class NumpyAnalysis(Analysis):
             grads[label] = chain(g)
             if peak is not None:
                 peaks[label] = float(peak)
+        self.discretization.record_inputs(self.states)
         return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt,
-                          self.states)
+                          self.states, [w for s in self.solvers for w in s.warnings(self.states)]
+                          + self._strength_warnings(self.states, fields["rho"]))
 
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
@@ -306,14 +317,17 @@ def _volume(an, r):
 @NumpyBackend.implements(Compliance)
 def _compliance(an, r):
     """Sum over the response's load cases of F_c . u_c (theory (7.2)), the
-    work of the applied loads.  Thermal strain adds to u but is not work of
-    theirs, so with it u is no longer its own adjoint."""
+    work of the applied loads, the surface's pressures included.  Thermal
+    strain adds to u but is not work of theirs, so with it u is no longer its
+    own adjoint; nor is it where the loads follow the shape."""
     fem, k = an.fem, an.discretization.response_cases(r)
-    u = fem.u[k]
-    value = sum(fem.F[c] @ fem.u[c] for c in k)
-    if an.elastic.expansion is not None:
-        return value * an.sym_factor, {
-            "displacement": an.state_rows("displacement", k, fem.F[k] * an.sym_factor)}, None
+    u, F = fem.u[k], an.elastic.external(an.states)
+    value = sum(F[c] @ fem.u[c] for c in k)
+    if an.elastic.expansion is not None or "force_input" in an.states:
+        grads = {"displacement": an.state_rows("displacement", k, F[k] * an.sym_factor)}
+        if "force_input" in an.states:
+            grads["force_input"] = an.state_rows("force_input", k, u * an.sym_factor)
+        return value * an.sym_factor, grads, None
     return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
 
 
@@ -337,7 +351,9 @@ def _reaction(an, r):
     c = d.response_cases(r)[0]
     u = fem.u[c]
     l = d.reaction_vector(r.region, r.direction, getattr(r, "about", None))
-    F, grads = fem.F[c], {"scale": -fem.contract(l, u)}
+    F, grads = an.elastic.external(an.states)[c], {"scale": -fem.contract(l, u)}
+    if "force_input" in an.states:
+        grads["force_input"] = an.state_rows("force_input", [c], l)
     if expansion is not None:
         kind, T = an.model.kind, an.states["temperature"][[c]]
         F = F + expansion.load(kind, an.model.scale, T)[0]
@@ -367,6 +383,11 @@ def _max_stress(an, r):
     S = scale * smax * A ** (1.0 / P)
     w = scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)         # dS/ds (0 where ignored)
     dws = (w * keep * q * ws ** (q - 1.0) * vm).sum(axis=0)        # ws is shared by the cases
+    left = an.left.get(r.label)                                    # (strength left, its slope)
+    if left is not None:                                           # value = measure / left(T)
+        left = left[0][k], left[1][k]
+        dS_dT = -w * keep * ws ** q * vm * left[1] / left[0]
+        w, vm = w / left[0], vm * left[0]
     if measure.m is None:   # sqrt(s^T M s): d/ds = M s / value
         coef = w * keep * ws ** q / vm                             # dS/dvm / vm
         dvm = sig @ measure.M                                      # (c, Ne, S, 6)
@@ -382,4 +403,7 @@ def _max_stress(an, r):
         ex = an.elastic.expansion
         dSdrise = -np.einsum("ces,cesa,a,sn->cen", coef, dvm, ex.D_alpha, ex.N[m.kind], optimize=True)
         grads["temperature"] = an.state_rows("temperature", k, ex.to_nodes(dSdrise))
+    if left is not None:
+        more = an.state_rows("temperature", k, an.discretization.from_samples(m.kind, dS_dT))
+        grads["temperature"] = grads.get("temperature", 0.0) + more
     return S, grads, smax

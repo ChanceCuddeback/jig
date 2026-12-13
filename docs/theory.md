@@ -134,6 +134,19 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\boldsymbol\alpha_T$ | Thermal expansion coefficients as a Voigt strain per kelvin (the fills $\alpha_{ek}$ are unrelated) |
 | $\mathbf f_\Theta,\ \mathbf g_{ka}$ | Load of thermal strain, and its basis: the load per kelvin of node $a$ over sub-cell $k$ (7.6a) |
 | $\mathbf X_s,\ \boldsymbol\Psi$ | A physics' states and the material fields, where physics are chained (§7.8) |
+| $A_{ek},\ \mathbf A_{ek}$ | Area of the part's own surface in sub-cell $(e,k)$, and the same as a vector into the material (§5.6) |
+| $\Delta_{\mathbf c},\ \hat\alpha$ | Jump of the fill across sub-cell corner $\mathbf c$ (a vector); the fill of any material, $\alpha^{\text{p}} + \beta$ (5.7) |
+| $p_\Gamma,\ \mathbf f_\Gamma,\ C_p$ | Pressure on the surface, its nodal forces, pressure coefficient (3.10) |
+| $b(s),\ b_i,\ e_j$ | Coolant: bulk temperature along the path, its mean over station $i$, its value at station edge $j$ (§3.10) |
+| $\dot m,\ c_p,\ \mu,\ k_f,\ \varrho_f$ | Mass flow, specific heat, viscosity, conductivity and density of a coolant or gas |
+| $A_i,\ P_i,\ d_i,\ \Delta s$ | Open area, wetted perimeter, hydraulic diameter $4A_i/P_i$ and length of station $i$ |
+| $\mathrm{Re},\ \mathrm{Pr},\ \mathrm{Nu},\ \mathrm{St},\ f_D$ | Reynolds, Prandtl, Nusselt and Stanton numbers; Darcy friction factor |
+| $S_{i,ek}$ | Share of sub-cell $(e,k)$ in coolant station $i$ |
+| $N_i,\ W,\ y_i$ | Transfer units of a station, $\dot m c_p$, and the station's sum of film conductance times wall temperature (3.12) |
+| $\mathbf D,\ \mathbf M_c$ | Film conductance between nodes and stations, and the coolant's march as a matrix (3.14) |
+| $M,\ \gamma,\ p_0,\ T_0,\ c^*$ | Mach number, ratio of specific heats, stagnation pressure and temperature (K), characteristic velocity (§3.11) |
+| $A_t,\ d_t,\ r_c$ | Throat area, its diameter, the contour's radius of curvature there |
+| $\varphi(\Theta)$ | Fraction of the strength left at temperature $\Theta$ (§8.8) |
 
 ---
 
@@ -651,7 +664,8 @@ mean of its conductivities, as in (5.6) and (6.3).
   $w_a$ of §3.5;
 - a film's total conductance $h_\infty A$ is spread the same way onto the
   diagonal $\mathbf C_\Theta$. The area $A$ is the user's, because a region
-  selects nodes, not faces. It does not follow the design.
+  selects nodes, not faces. It does not follow the design. Without an area
+  the film is on the part's own surface (§3.9).
 
 Something must take the heat out: without a held region or a film,
 $\mathbf K_\Theta$ is singular (constant $\Theta$), and the study is refused.
@@ -668,6 +682,203 @@ held or film node through material.
 The solver behind (3.9) is `LinearVoxelSolver`, which takes any element
 matrices and conditions. Every field equation of this form (electrical
 conduction, diffusion, Darcy flow) uses it unchanged.
+
+### 3.9 Films and pressure on the part's own surface
+
+The film of (3.9) has an area the user gives, and stays where it is. A
+`Convection` without an area, and every condition of this section and the
+next two, acts instead on the surface the design has at the moment, inside
+a region that only selects which part of it. §5.6 defines the surface's
+area in each sub-cell, $A_{ek}$, and the same as a vector that points into
+the material, $\mathbf A_{ek}$. Both follow the shape and have derivatives.
+
+**Films.** A fluid at $\Theta_f$ with film coefficient $h_f$, both allowed to
+vary over the surface, adds
+
+$$
+\mathbf C_\Gamma = \sum_{e,k} h_{f,ek}A_{ek}\,\mathbf N_{ek}\mathbf N_{ek}^{\mathsf T},
+\qquad
+\mathbf q_\Gamma = \sum_{e,k} h_{f,ek}A_{ek}\,\Theta_{f,ek}\,\mathbf N_{ek}
+$$
+
+to the matrix and the right-hand side of (3.9), where $\mathbf N_{ek}$ holds the
+shape functions of element $e$ at sub-cell centre $k$. The rule has one point
+per sub-cell, beside the surface and within a sub-cell of it.
+
+**Pressure.** A pressure $p_\Gamma$, positive into the part, gives the nodal forces
+
+$$
+\mathbf f_{\Gamma,a} = \sum_{e\ni a}\sum_k N_a(\boldsymbol\xi_k)\,p_{\Gamma,ek}\,\mathbf A_{ek} .
+\tag{3.10}
+$$
+
+`Pressure` takes $p_\Gamma$ as a number or as a piecewise linear profile along
+an axis. `AeroPressure` is $p_\Gamma = \tfrac12\varrho_f u^2 C_p$ with a coefficient
+$C_p$ that the user supplies. jig computes no external flow, so $C_p$ does not
+change when the shape does.
+
+A uniform pressure on a closed surface has zero resultant exactly, because
+the $\mathbf A_{ek}$ of a closed surface add up to zero. Where the domain
+cuts the part, there is no surface, and no pressure acts on the cut.
+
+**Inputs from other physics.** The forces (3.10) reach elasticity as the nodal
+input `force_input` (N), and heat can be put into conduction as `heat_input`
+(mW). Any physics may provide either. They are summed, and the sum is added
+to $\mathbf f$ in §3.4 or $\mathbf q$ in (3.9).
+
+### 3.10 Coolant channels
+
+A `CoolantChannel` is a one-dimensional flow along a given polyline, coupled
+to conduction in the wall around it. With $s$ the distance along the path,
+
+$$
+\dot m c_p\,\frac{\mathrm db}{\mathrm ds} = \oint_{\text{wall}(s)} h_f\,(\Theta - b)\,\mathrm d\ell,
+\qquad
+\frac{\mathrm dp}{\mathrm ds} = -\frac{f_D}{d}\,\frac{\dot m^2}{2\varrho_f A^2},
+\tag{3.11}
+$$
+
+and the wall sees a film $h_f$ at the temperature $b(s)$. Conduction along
+the coolant is neglected. The film coefficient is $h_f = \mathrm{Nu}\,k_f/d$.
+
+**The channel is read off the shape.** The path is cut into $n$ stations of
+length $\Delta s \approx h$. A sub-cell of the channel's region belongs to the
+two stations that its nearest point on the path lies between, in linear shares
+$S_{i,ek}$ that add up to 1. The open area and the wetted perimeter are
+
+$$
+A_i = \frac{1}{\Delta s}\sum_{e,k} S_{i,ek}\Big(\frac{h}{n_c}\Big)^{3}(1-\hat\alpha_{ek}),
+\qquad
+P_i = \frac{1}{\Delta s}\sum_{e,k} S_{i,ek}\,A_{ek},
+\qquad
+d_i = \frac{4A_i}{P_i},
+$$
+
+so a channel whose size is a design variable has exact derivatives. The
+region must enclose the channel and nothing else that is empty, for every
+design. It is fixed, so a design can shrink until the region reaches out of
+the part. jig measures the area through which the region's side lies in the
+open, and reports a run where that is above 2% of the wetted area.
+
+**Correlations**, for fully developed flow in a smooth round pipe of
+diameter $d$:
+
+| | Laminar, $\mathrm{Re} < 2300$ | Turbulent, $\mathrm{Re} > 4000$ |
+|---|---|---|
+| $f_D$ | $64/\mathrm{Re}$ | $(0.790\ln\mathrm{Re} - 1.64)^{-2}$ (Petukhov 1970) |
+| $\mathrm{Nu}$ | $48/11$ (constant heat flux) | $\dfrac{(f_D/8)(\mathrm{Re}-1000)\,\mathrm{Pr}}{1 + 12.7\sqrt{f_D/8}\,(\mathrm{Pr}^{2/3}-1)}$ (Gnielinski 1976) |
+
+Between the two, both are linear in $\mathrm{Re}$ (Gnielinski 2013). Their
+derivatives are taken by the complex step, which is exact to rounding. The
+hydraulic diameter is a good approximation for turbulent flow. For laminar flow in a
+channel that is not round it is not: a square duct has $\mathrm{Nu} = 3.61$
+where this gives 4.36.
+
+**The march.** Within station $i$ the wall's film conductance $N_iW$, with
+$W = \dot m c_p$, and its temperature are taken as uniform, which makes (3.11)
+solvable exactly. With $y_i = \sum_{e,k} S_{i,ek}h_{f,i}A_{ek}\Theta_{ek}$,
+
+$$
+e_{i+1} = E_i e_i + \alpha_i y_i,
+\qquad
+b_i = \phi_i e_i + \beta_i y_i,
+\qquad
+E_i = \mathrm e^{-N_i},\quad
+\phi_i = \frac{1-E_i}{N_i},\quad
+\alpha_i = \frac{\phi_i}{W},\quad
+\beta_i = \frac{1-\phi_i}{N_iW} .
+\tag{3.12}
+$$
+
+$e_i$ is the bulk temperature where the station begins and $b_i$ its mean
+inside. The heat the coolant takes up, $W(e_{i+1}-e_i)$, then equals
+$y_i - N_iW b_i$, the heat that leaves the wall, identically. So energy
+is conserved at any grid, to the accuracy of the solve.
+
+**The coupled system.** Wall and coolant need each other's temperatures. They
+are one physics, `ConjugateHeat`, and one linear system:
+
+$$
+\mathbf A_\Theta\boldsymbol\Theta - \mathbf D\mathbf b = \mathbf q,
+\qquad
+\mathbf b = \mathbf M_c\mathbf D^{\mathsf T}\boldsymbol\Theta + \mathbf b_0,
+\qquad
+\mathbf D_{ai} = \sum_{e,k} h_{f,i}A_{ek}S_{i,ek}N_a(\boldsymbol\xi_k),
+\tag{3.13}
+$$
+
+with $\mathbf A_\Theta = \mathbf K_\Theta + \mathbf C_\Theta + \mathbf C_\Gamma$,
+every channel's film included, $\mathbf M_c$ the lower triangular matrix of the
+march (3.12) from $\mathbf y = \mathbf D^{\mathsf T}\boldsymbol\Theta$ to
+$\mathbf b$, and $\mathbf b_0$ the march of the inlet temperatures alone.
+Eliminating $\boldsymbol\Theta$ leaves a dense system in the $n$ stations of
+all channels:
+
+$$
+\big(\mathbf I - \mathbf M_c\mathbf G_c\big)\mathbf b = \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf q + \mathbf b_0,
+\qquad
+\mathbf G_c = \mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf D,
+\qquad
+\boldsymbol\Theta = \mathbf A_\Theta^{-1}(\mathbf q + \mathbf D\mathbf b) .
+\tag{3.14}
+$$
+
+$\mathbf A_\Theta$ stays symmetric and positive definite, so the solver of
+§3.6 serves, with $n$ more right-hand sides for one factorization.
+
+**Not modelled:** the entry length, curvature, roughness, boiling,
+properties that vary with temperature, and the pressure and heat taken in
+manifolds. A run reports when $\mathrm{Re}$ enters the transition or leaves the
+correlations' range, when the channel is shorter than its entry length
+($10d$ turbulent, $0.05\,\mathrm{Re}\,\mathrm{Pr}\,d$ laminar), when the bulk
+temperature leaves the range given for the fluid, and when the pressure drop
+exceeds the inlet pressure.
+
+### 3.11 Gas in a nozzle
+
+A `Nozzle` is a one-dimensional, isentropic, choked flow of a perfect gas
+along a grid axis. Its area at each layer of sub-cells, $A(x)$, is the open
+area in its region; the throat is the smallest, $A_t$. The Mach number solves
+
+$$
+\frac{A}{A_t} = \frac1M\left[\frac{2}{\gamma+1}\Big(1 + \frac{\gamma-1}{2}M^2\Big)\right]^{\frac{\gamma+1}{2(\gamma-1)}},
+\qquad
+\frac{p}{p_0} = \Big(1 + \frac{\gamma-1}{2}M^2\Big)^{-\frac{\gamma}{\gamma-1}},
+\tag{3.15}
+$$
+
+on the subsonic branch before the throat and the supersonic one after it.
+`NozzlePressure` puts $p - p_{\text{amb}}$ on the wall through (3.10).
+`NozzleHeat` is a film (§3.9) at the adiabatic wall temperature, with the
+recovery factor $\mathrm{Pr}^{1/3}$:
+
+$$
+\Theta_f = T_0\,\frac{1 + \mathrm{Pr}^{1/3}\frac{\gamma-1}{2}M^2}{1 + \frac{\gamma-1}{2}M^2} - 273.15 .
+$$
+
+Its coefficient is Bartz's (1957), with $\mu$ and $\mathrm{Pr}$ at $T_0$,
+viscosity as $T^\omega$ and the wall temperature $T_w$ a given constant:
+
+$$
+h_f = \frac{0.026}{d_t^{0.2}}\,\frac{\mu^{0.2}c_p}{\mathrm{Pr}^{0.6}}
+\Big(\frac{p_0}{c^*}\Big)^{0.8}\Big(\frac{d_t}{r_c}\Big)^{0.1}\Big(\frac{A_t}{A}\Big)^{0.9}\sigma,
+\qquad
+\sigma = \Big[\tfrac12\tfrac{T_w}{T_0}\big(1+\tfrac{\gamma-1}{2}M^2\big) + \tfrac12\Big]^{-(0.8-\omega/5)}
+\Big[1+\tfrac{\gamma-1}{2}M^2\Big]^{-\omega/5},
+\tag{3.16}
+$$
+
+or, with `correlation="pipe"`, $\mathrm{St}\,\mathrm{Pr}^{0.6} = 0.023\,\mathrm{Re}^{-0.2}$
+with the local free stream and diameter. §13.1 compares both with
+measurements: Bartz's reads high everywhere, so it is conservative and not
+accurate. A measured correction enters as `factor`.
+
+**Limits of the model.** One-dimensional flow has a plane sonic line. In a
+nozzle with a tight throat the wall's pressure falls earlier than (3.15) says
+(§13.1). There is no boundary-layer history, film cooling, radiation, shock or
+reaction. A run reports a nozzle that would not choke, and one whose gas
+expands below 0.4 of the ambient pressure, where the flow separates from the
+wall (Summerfield's criterion; 0.4 is the usual rule of thumb).
 
 ---
 
@@ -704,6 +915,18 @@ difference is $\operatorname{smax}(a,-b)$.
   and many points.
 - A `SampledField` is an SDF stored on a regular grid and interpolated
   trilinearly. Generated designs (§11) are stored in this form.
+- **Turned, swept and repeated shapes.** `Revolve` is the exact distance to a
+  polygon in the half plane of axial position and radius. `Sweep` and
+  `RectSweep` are distances to a polyline less a radius or a half-height;
+  with a varying radius they are to the nearest section of the centreline,
+  which is first order in the taper. Each finds the nearest section from
+  plain values and differentiates that one alone, since the derivative of a
+  minimum is that of whichever is least. `PolarArray` turns a point into
+  the sector of its nearest copy.
+- **Gyroid.** With $\mathbf q = 2\pi\mathbf x/a$ and
+  $g = \sin q_1\cos q_2 + \sin q_2\cos q_3 + \sin q_3\cos q_1$, the wall of
+  thickness $t$ is $\phi = |g|/|\nabla g| - t/2$, the distance to first
+  order. A wall of $t/a = 0.1$ comes out about 4% thin (§13.1).
 
 ---
 
@@ -898,6 +1121,54 @@ derivative there.
    sub-cells keep $\tfrac18$ of the part's stiffness next to the
    inclusion's. That adds at most $\tfrac18 E_0$ in one sub-cell layer of
    that face, small beside $m E_0$.
+
+### 5.6 The part's surface
+
+The conditions of §3.9 need the surface's area in each sub-cell. In the
+continuum, the gradient of a smoothed indicator is a layer whose integral
+across the surface is the unit normal. The same is done here with the fill of
+any material, $\hat\alpha = \alpha^{\text{p}} + \beta$ (there is no surface
+between a part and its inclusion).
+
+At every corner $\mathbf c$ of the sub-cell grid, let $\Delta_{\mathbf c,i}$ be
+the jump of $\hat\alpha$ across $\mathbf c$ along axis $i$: the difference of the
+means of the four sub-cells on either side. Each corner's jump is handed back
+to the eight sub-cells around it in proportion to $\hat\alpha^2$:
+
+$$
+\mathbf A_{ek} = \Big(\frac{h}{n_c}\Big)^{2}\sum_{\mathbf c\ni(e,k)}\frac{\hat\alpha_{ek}^2}{\sum_{k'\ni\mathbf c}\hat\alpha_{k'}^2}\,\Delta_{\mathbf c},
+\qquad
+A_{ek} = \Big(\frac{h}{n_c}\Big)^{2}\sum_{\mathbf c\ni(e,k)}\frac{\hat\alpha_{ek}^2}{\sum_{k'\ni\mathbf c}\hat\alpha_{k'}^2}\,\lVert\Delta_{\mathbf c}\rVert_\delta,
+\tag{5.7}
+$$
+
+with $\lVert\mathbf a\rVert_\delta = \sqrt{\lVert\mathbf a\rVert^2+\delta^2} - \delta$ and
+$\delta = 10^{-4}$, which is differentiable at zero.
+
+- **Exact vector area.** Along an axis the jumps telescope, so across a
+  face they add up to exactly 1, and the vector area of a closed surface is
+  zero.
+- **Why $\hat\alpha^2$.** The load must land on material. In equal shares,
+  half of a pressure would act on sub-cells that are nearly empty, at nodes held
+  only by the void stiffness. On the pressurised tube of §13.1 that raised
+  the compliance by 60%. The exponents 1 and 4 were tried, and neither
+  is better overall.
+- **The domain's boundary is not surface.** Beyond it the last sub-cell is
+  repeated, so no jump is seen where the domain cuts the part, or at a
+  symmetry plane.
+- **Edges are cut.** The scalar area loses about a tenth of a sub-cell at
+  each sharp edge, because a corner's jump there is the diagonal of the two
+  faces' (§13.1).
+
+This is jig's own construction. Finite-cell codes integrate over a
+reconstructed surface instead, which needs a cut-cell mesh per design.
+It needs $\hat\alpha$ at sub-cells, so it has no counterpart for the density
+model: there, one value per element says nothing about where the surface
+lies, and surface conditions are refused.
+
+**Derivatives.** (5.7) is an explicit function of $\boldsymbol\alpha$ and its transpose is
+applied exactly (`area_vjp`, `vector_vjp`). The chain to
+$\boldsymbol\theta$ is (5.4).
 
 ---
 
@@ -1203,7 +1474,7 @@ temperature's own adjoint (§7.8).
   $T_\Gamma = \boldsymbol\gamma^{\mathsf T}(\mathbf f + \mathbf f_\Theta - \tilde{\mathbf K}\mathbf u)$.
 - *Stress* (8.1) is that of (7.6) at every sample, so (8.4) also has a
   partial with respect to $\boldsymbol\Theta$. The recovered surface stress
-  (8.5) subtracts the thermal stress of each element before it fits.
+  (8.5) subtracts the thermal stress at each moved sample.
 
 All are exact, apart from $c$ as before (§8.3).
 
@@ -1216,23 +1487,28 @@ proportional to the conductive compliance $\mathbf q^{\mathsf T}\boldsymbol\Thet
 which is the standard objective for conduction (Bendsøe & Sigmund 2003).
 
 `MaxTemperature` is a peak, aggregated as a stress is (8.3), over the rise
-above the coldest temperature the conditions impose, $\Theta_{\min}$:
+above the coldest temperature the conditions impose, $\Theta_{\min}$. It is
+read at the points where stress is read, the sub-cell centres of a shape and
+the element centres of a density:
 
 $$
-S_\Theta = \Theta_{\min} + c\,\Big(\sum_{\ell,a}\big(\bar v_a^{\,q}\,\max(\Theta_a^{(\ell)} - \Theta_{\min},\,0)\big)^P\Big)^{1/P},
+S_\Theta = \Theta_{\min} + c\,\Big(\sum_{\ell,e,k}\big(\alpha_{ek}^{\,q}\,\max(\Theta_{ek}^{(\ell)} - \Theta_{\min},\,0)\big)^P\Big)^{1/P},
 \qquad
-\bar v_a = \operatorname{mean}_{e\ni a} v_e .
+\Theta_{ek} = \sum_a N_a(\boldsymbol\xi_k)\,\Theta_a .
 \tag{7.7}
 $$
 
-$\bar v_a$ is how much material surrounds node $a$. The weight $\bar v_a^{\,q}$
-plays the part of the stress relaxation (8.2): the void has a temperature
-too, which should not count. The rise is used, not the temperature, so that
-the result does not depend on where the scale has its zero. Without a
-negative source nothing is colder than $\Theta_{\min}$ (the maximum
-principle), and the max does nothing. $c$ is recalibrated by (8.3a), and
-the reported peak is the hottest node of an element at least 5% full for a
-shape, and the largest term of (7.7) for a density.
+The weight $\alpha_{ek}^{\,q}$ plays the part of the stress relaxation (8.2):
+the void has a temperature too, which should not count. The rise is used, not
+the temperature, so that the result does not depend on where the scale has
+its zero. Without a negative source nothing is colder than $\Theta_{\min}$
+(the maximum principle), and the max does nothing. $c$ is recalibrated by
+(8.3a). The reported peak is the hottest sample with $\alpha_{ek} \ge 1/2$
+for a shape, and the largest term of (7.7) for a density.
+
+Nodes are not read. Beside a heated surface the nodes just outside the
+material carry on the gradient inside it, and read hotter than anything in
+the part, even hotter than the gas that heats it.
 
 ### 7.8 Chained physics
 
@@ -1271,6 +1547,62 @@ $\mathrm dR/\mathrm ds^\Theta_{ek} \mathrel{+}= -k_0\,\boldsymbol\lambda_{\Theta
 Physics that need each other's states (a fluid and the wall it heats) have
 no such order. They have to be one physics that provides both states; jig
 refuses the pair.
+
+### 7.9 Films, pressure and coolant
+
+The surface conditions are steps of (7.8), with the fill as the only design
+field they read.
+
+**Pressure.** The forces (3.10) have no equation to solve, so their step is the
+transpose of (3.10). With $\bar{\mathbf f} = \boldsymbol\lambda$ from
+elasticity,
+
+$$
+\frac{\partial R}{\partial\mathbf A_{ek}} = p_{\Gamma,ek}\sum_a N_a(\boldsymbol\xi_k)\,\boldsymbol\lambda_a,
+\qquad
+\frac{\partial R}{\partial p_{\Gamma,ek}} = \mathbf A_{ek}\cdot\sum_a N_a(\boldsymbol\xi_k)\,\boldsymbol\lambda_a,
+\tag{7.9a}
+$$
+
+and both go on to the fill: the first by the transpose of (5.7), the second,
+when the pressure follows from the shape (§3.11), by that of (3.15).
+
+**Films.** With $\mathbf A_\Theta\boldsymbol\lambda = \bar{\boldsymbol\Theta}$, and
+$\Theta_{ek}$, $\lambda_{ek}$ the temperature and its adjoint at a sub-cell centre,
+
+$$
+\frac{\mathrm dR}{\mathrm d(h_fA)_{ek}} = \lambda_{ek}\,(\Theta_{f,ek} - \Theta_{ek}),
+\qquad
+\frac{\mathrm dR}{\mathrm d\Theta_{f,ek}} = \lambda_{ek}\,(h_fA)_{ek} .
+\tag{7.9b}
+$$
+
+**Coolant.** The adjoint of (3.13) uses the same factor and the same dense
+matrix, transposed. Let $\bar{\mathbf e}$ be the partial with respect to the
+bulk temperatures at the station edges, and $\mathbf M_e$ the march from
+$\mathbf y$ to those. Then
+
+$$
+\boldsymbol\lambda_0 = \mathbf A_\Theta^{-1}\big(\bar{\boldsymbol\Theta} + \mathbf D\mathbf M_e^{\mathsf T}\bar{\mathbf e}\big),
+\qquad
+\big(\mathbf I - \mathbf G_c\mathbf M_c^{\mathsf T}\big)\boldsymbol\mu = \mathbf D^{\mathsf T}\boldsymbol\lambda_0,
+\qquad
+\boldsymbol\lambda = \boldsymbol\lambda_0 + \mathbf A_\Theta^{-1}\mathbf D\,\mathbf M_c^{\mathsf T}\boldsymbol\mu,
+$$
+
+where $\boldsymbol\mu = \mathbf D^{\mathsf T}\boldsymbol\lambda$. Let $\bar y_i$ be the
+cotangent of $y_i$ and $\bar N_i$ that of the station's conductance $N_iW$,
+both from one pass backwards through (3.12) with $\boldsymbol\mu$ on $\mathbf b$
+and $\bar{\mathbf e}$ on $\mathbf e$. The total with respect to the area of a wall sub-cell is
+
+$$
+\frac{\mathrm dR}{\mathrm dA_{ek}} = \sum_i S_{i,ek}\,h_{f,i}\big[\lambda_{ek}b_i + \Theta_{ek}\,\bar y_i + \bar N_i - \lambda_{ek}\Theta_{ek}\big],
+\tag{7.9c}
+$$
+
+and with respect to $h_{f,i}$ the same terms with $h_{f,i}$ replaced by $A_{ek}$
+and summed over the sub-cells. $h_{f,i}$ and the pressure drops depend on
+$A_i$ and $P_i$, hence on the fill and the area. All of this is exact.
 
 ---
 
@@ -1536,6 +1868,31 @@ shape it is computed in three steps.
 
 For model B, $\sigma^\star = \max_{e,k} \sigma^{\text{r}}_{ek}$ (the relaxed
 centre stress). This is the root of the model gap discussed in §12–13.
+
+### 8.8 Strength that falls with temperature
+
+A material whose `Thermal` has a `strength` table keeps the fraction
+$\varphi(\Theta)$ of its strength at temperature $\Theta$: linear between the
+table's points and constant beyond them. The fraction is the same in every
+direction and sense. Where the study has a temperature, `MaxFailureIndex`
+divides the index (8.1) by it at every sample:
+
+$$
+\sigma^{\text{fi}}_{ek} \leftarrow \frac{\sigma^{\text{fi}}_{ek}}{\varphi(\Theta_{ek})},
+\qquad
+\frac{\partial\sigma^{\text{fi}}_{ek}}{\partial\Theta_{ek}} = -\sigma^{\text{fi}}_{ek}\,\frac{\varphi'(\Theta_{ek})}{\varphi(\Theta_{ek})} .
+\tag{8.6}
+$$
+
+This is right for every criterion of §8.1, because the index is homogeneous:
+scaling every strength by $\varphi$ divides it by $\varphi$. The derivative adds to
+the partial with respect to $\boldsymbol\Theta$ in §7.6; $\varphi'$ jumps at the
+table's points. The recovered peak (8.5) uses the temperature at the moved
+sample. `MaxVonMises` is a stress and does not change. The elastic constants
+stay those of the cold material.
+
+A failure index in a study with a temperature but no table is reported as
+judged on the cold strength, as is one whose part leaves the table's range.
 
 ---
 
@@ -2427,6 +2784,14 @@ left at $\Theta_{\min}$ and reported with the loose pieces, and refused if
 heat enters it. The elements are CalculiX's DC3D10 for conduction and C3D10
 for thermal stress, to the digits it prints (§13.1).
 
+**Films and pressure on the surface** (§3.9) act on the mesh's boundary faces
+whose centroids lie in the region and not on the domain's boundary. Both are
+integrated with the rule of (11.14); the film's matrix is consistent,
+$\int_\Gamma h_fN_aN_b\,\mathrm dS$ (lumping it read the tube of §13.1 5 °C
+high). A part that reaches past the domain is cut at it before meshing, as
+the grid cuts it. Coolant channels and nozzles have no model here: what
+depends on them is not checked.
+
 **What it cannot check.** A physics may have no model on tetrahedra, and a
 response no reading there. Such a response is listed in
 `Validation.not_checked` with the reason, and never given a value.
@@ -2741,6 +3106,61 @@ A physics defined outside jig (electrical conduction,
 temperature) passes the same gradient checks on both backends
 (`tests/test_custom_physics.py`).
 
+**Surface conditions, coolant and nozzle** (`tests/test_surface.py`,
+`tests/test_coolant.py`, `tests/test_nozzle.py`, `tests/test_shapes.py`):
+
+- *Area* (5.7): a smooth surface within 0.6%. Sharp edges are cut: the wetted
+  perimeter of a square channel reads −9.4, −6.4, −4.3, −3.3 and −2.4% at 4,
+  6, 9, 12 and 18 sub-cells across.
+- *Thick tube*, 10 mm inside radius, 16 mm outside, 10 MPa inside, a hot
+  film inside and a cold one outside, in plane strain, both faces off the
+  grid (Lamé's solution, and conduction through a cylinder):
+
+| | $h=2$ mm | $h=1$ mm | $h=0.5$ mm | Reference |
+|---|---|---|---|---|
+| Work of the pressure | −4.7% | −2.2% | −1.0% | Lamé |
+| Bore temperature, over the three grids | | 392.1 to 392.8 °C | | 391.89 °C |
+
+  The peak von Mises stress at the bore is off by up to half the pressure
+  (at most +16.6%), and does not settle as the grid is refined: where the surface
+  cuts a voxel the pressure acts at sub-cell centres, not on the surface. The body-fitted check reads the
+  bore at 391.91 °C with $h_t = 1.2$ mm.
+- *Coolant*: 500 W put into a block comes out as a rise of
+  $500/(\dot m c_p)$, to $10^{-9}$. With the wall held at one temperature and
+  laminar flow, the rise is within 0.8% of the exponential at $h=1$ mm. The pressure
+  drop in a 6 mm bore reads −3.4 to −4.2% at 2 mm and is within 0.4% at 1 mm.
+- *Correlations*: $f_D$ against the Moody chart within 2%; Gnielinski within
+  18% of Dittus–Boelter at $\mathrm{Re} = 10^5$, $\mathrm{Pr} = 5$.
+- *Isentropic flow*: NACA Report 1135's values at $M = 0.5$ and 2.
+- *Nozzle against measurement*. Back, Massier & Gier (1965) ran heated air
+  through a cooled nozzle of 45.8 mm throat diameter. With their contour
+  and wall temperatures put into the formulas of §3.11 (no grid):
+
+| | Upstream of the throat | Around and past it | Downstream, $z/L > 0.8$ |
+|---|---|---|---|
+| Wall pressure (3.15), test 306 | within 1% | up to +39% | within 6% |
+
+| Film coefficient, test 268 | Lowest | At the measured peak | Highest |
+|---|---|---|---|
+| Bartz (3.16) | +21% | +44% | +116% |
+| Pipe flow | −10% | +16% | +78% |
+
+  The report does not state the throat's radius of curvature; $r_c = d_t$ is
+  read off its tabulated areas.
+- *Gyroid*: the volume of a thin wall is within 2% of
+  $3.0915\,t/a$ (Schoen 1970) at $t/a = 0.05$ and within 6% at 0.1.
+- *Strength* (8.6): the index at a uniform temperature is the cold one over
+  $\varphi$, and its gradient agrees with finite differences.
+
+Gradients of all of these with respect to dimensions agree with
+central differences on both backends, to $3\times10^{-3}$ for the coolant and
+$10^{-2}$ for the nozzle.
+
+**Not validated:** a whole cooled chamber, gas to coolant, against a
+measurement. NASA's subscale chambers (Wadel & Meyer 1996) are the natural
+case, but their coolant is supercritical hydrogen, whose properties vary far
+more along the channel than a `Fluid` can say.
+
 ### 13.2 Known limitations
 
 1. **The density model reads stress about 40% low** relative to the shape
@@ -2827,11 +3247,11 @@ temperature) passes the same gradient checks on both backends
    than about 7% cannot be resolved with three meshings.
 
 15. **Heat is steady, linear conduction** (§3.8). No radiation, transients or
-   temperature-dependent properties, strength included: a part at 150 °C is
-   judged on its room-temperature strength unless the material says
-   otherwise. A film's coefficient, area and ambient temperature are given,
-   not computed, and the film stays on its region: a surface the optimizer
-   opens does not cool. Contact between parts has no resistance.
+   temperature-dependent conductivity, expansion or stiffness. Strength falls
+   with temperature only where the material has a table (§8.8). A film's
+   coefficient and ambient temperature are given unless a correlation
+   supplies them. A film with an `area` stays on its region; without one it
+   follows the surface (§3.9). Contact between parts has no resistance.
 16. **Thermal stress converges at first order where the temperature varies**
    (§7.6, §13.1): four elements through a depth with a linear temperature
    read the held bar 8.3% low, and eight 5.4% low. The body-fitted check
@@ -2843,6 +3263,28 @@ temperature) passes the same gradient checks on both backends
 18. **Interfaces conduct in parallel.** A sub-cell shared by the part and an
    inclusion conducts as their weighted mean, which is right along the
    interface and too conductive across it (§13.1, −4.8% resistance).
+19. **Flow is reduced to correlations** (§3.10, §3.11). Coolant and gas are one-dimensional, with
+   constant properties and fully developed, smooth-pipe transfer. Such
+   correlations scatter by 10 to 20% where they apply, and Bartz's read 21
+   to 116% high against the one nozzle it was compared with. Conditions outside the range are
+   reported (`Evaluation.warnings`), but the model still gives a number.
+20. **Surface conditions are first order at the surface** (§5.6). Loads and
+   films act at sub-cell centres, sharp edges lose a tenth of a sub-cell
+   of area each, and the peak stress under a pressure $p$ carries noise of
+   up to $p/2$. That matters where the stress is of the order of the pressure,
+   not in a wall where it is many times larger. Thermal stress at a heated
+   curved surface scatters for another reason: (8.5) reads elements down to
+   5% full. On `examples/cooled_nozzle` the peak index reads 0.845, 0.784,
+   0.897 and 0.956 at $h$ = 1.25, 1, 0.8 and 0.625 mm. The highest readings come
+   from elements 6 to 12% full, while the median over the cut elements near
+   the throat goes 167, 175, 178, 185 MPa.
+21. **Surface conditions need a shape.** The density model refuses them, so
+   `generate` cannot place a cooling channel or a pressurised wall. `generate`
+   with a film of given `area` works as before.
+22. **A hot wall yields.** Where heat flux strains the hot side past yield,
+   as in most rocket chambers, the elastic index only says that it does. The
+   part may still serve for a number of cycles; jig has no plasticity and
+   no fatigue.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -2950,8 +3392,15 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
 | Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
 | Thermal strain and its penalized load (7.6a) | `ThermalExpansion` | Rodrigues & Fernandes 1995; Gao & Zhang 2010 | Standard. The trilinear temperature is used, not the element mean (§7.6) | Closed forms in `test_heat.py`; CalculiX C3D10 for the tetrahedra |
-| Peak temperature (7.7) | `MaxTemperature` | Le et al. 2010 (its P-norm and normalization) | jig's own use of them on nodal temperature, with the weight $\bar v_a^{\,q}$ | `test_heat.py` |
+| Peak temperature (7.7) | `MaxTemperature` | Le et al. 2010 (its P-norm and normalization) | jig's own use of them on temperature, at the stress samples and with the stress relaxation's weight | `test_heat.py` |
 | Chained adjoint (7.8) | `NumpyAnalysis._pull_back` | textbook (reverse-mode differentiation) | Standard | Finite differences, `test_heat.py`, `test_custom_physics.py` |
+| Surface area from the fill (5.7) | `SurfaceMeasure` | none | jig's own. Codes of the finite-cell kind integrate over a reconstructed surface | Areas of known shapes, closed surfaces and transposes, `test_surface.py` |
+| Pressure and films on it (§3.9) | `SurfaceLoadSolver`, `HeatSolver._films` | textbook, on the area above | Adapted: one point per sub-cell, beside the surface | Thick tube against Lamé and cylindrical conduction |
+| Pipe friction and heat transfer (§3.10) | `correlations.py` | Petukhov 1970; Gnielinski 1976, 2013 | Standard | Moody chart, Dittus–Boelter, `test_coolant.py` |
+| Coolant march and coupling (3.12)–(3.14) | `Channel`, `ConjugateSolver` | textbook (the exponential solution per station) | jig's own assembly | Energy balance and the constant-wall solution |
+| Isentropic nozzle (3.15) | `NozzleFlow` | NACA Report 1135 (Ames Research Staff 1953) | Standard | Its tables; JPL's wall pressures |
+| Nozzle film coefficient (3.16) | `bartz`, `pipe_flow` | Bartz 1957; Back, Massier & Gier 1965 | Standard. $T_w$ is one given constant, not the local wall's | JPL test 268: +21 to +116%, and −10 to +78% |
+| Strength against temperature (8.6) | `Thermal.strength_factor` | none | jig's own: one fraction for every direction | `test_heat.py` |
 
 **The departure the conformance tests found, and its fix.** Dual
 contouring used to take each crossing $\mathbf p_i$ from (11.4), which is
@@ -3003,7 +3452,7 @@ was a strict `xfail` and now passes.
 | $s^\Theta_{ek}$, $\epsilon_\Theta$ | `interpolate`, `LinearVoxelSolver.weights`; `HeatConduction.void_ratio` | `physics/base.py`, `physics/linear.py`, `physics/heat.py` |
 | $\mathbf q,\ \mathbf C_\Theta,\ \Theta_\infty,\ \Gamma_\Theta$ | `HeatSource.power`, `Convection.conductance`, `.ambient`, `FixedTemperature`; `HeatSolver.sources`, `.film` | `physics/heat.py` |
 | $\boldsymbol\alpha_T,\ \Theta_0$; $\mathbf f_\Theta$, $\mathbf g_{ka}$ (7.6a), (7.6b) | `Thermal.expansion`, `Elasticity.stress_free_temperature`; `ThermalExpansion.load`, `.g`, `.load_vjp`, `.stress` | `materials.py`, `physics/elasticity.py` |
-| $S_\Theta$, $\Theta_{\min}$, $\bar v_a$ (7.7) | `MaxTemperature.evaluate`, `coldest`, `ResponseView.node_fill` | `responses.py`, `physics/heat.py`, `physics/base.py` |
+| $S_\Theta$, $\Theta_{\min}$ (7.7) | `MaxTemperature.evaluate`, `coldest` | `responses.py`, `physics/heat.py` |
 | Conduction and thermal strain on tetrahedra (§11.3) | `TetConduction`, `thermal_load`, `at_gauss`; `TetHeat`, `TetElasticity`; `Validation.not_checked` | `physics/tet.py`, `body_fitted.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
@@ -3042,12 +3491,24 @@ was a strict `xfail` and now passes.
 | Symmetry holds | `_symmetry_holds` | `body_fitted.py` |
 | (11.16): $\mathbf G^{-1}$, $\bar{\boldsymbol\sigma}_a$; reported peaks | `_GAUSS_TO_CORNER`, `nodal_average`; `Validation.peaks`, `.unaveraged` | `physics/tet.py`, `body_fitted.py` |
 | CalculiX reference model | `write_inp`, `read_dat`, `solve`, `ensure_ccx` | `calculix.py` |
+| $A_{ek}$, $\mathbf A_{ek}$, $\Delta_{\mathbf c}$, $\hat\alpha$ (5.7) | `SurfaceMeasure.area`, `.vector`, `._differences`, `.solid`; transposes `area_vjp`, `vector_vjp` | `physics/surface.py` |
+| $\mathbf C_\Gamma$, $\mathbf q_\Gamma$; (7.9b) | `HeatSolver._films`, `.loads`; `._films_vjp`, `.pull` | `physics/heat.py` |
+| $\mathbf f_\Gamma$ (3.10), (7.9a) | `SurfaceLoadSolver.solve`, `.vjp`; `Pressure`, `AeroPressure`, `Profile` | `physics/loads.py` |
+| `heat_input`, `force_input` and their sum | `INPUTS`, `add_states`; `Discretization.record_inputs` | `physics/base.py`, `physics/discretize.py` |
+| $A_i,\ P_i,\ S_{i,ek}$; (3.12) | `Channel.flow` (`area`, `perimeter`, `S`), `.march`, `.march_T` | `physics/coolant.py` |
+| $f_D$, $\mathrm{Nu}$; complex step | `darcy_friction`, `nusselt`; `with_derivatives` | `physics/correlations.py` |
+| $\mathbf D,\ \mathbf G_c,\ \mathbf M_c$ (3.14); $\boldsymbol\mu$, (7.9c) | `ConjugateSolver._push`, `.G`, `.M`; `.vjp`, `Channel.flow_vjp`, `.geometry_vjp` | `physics/coolant.py` |
+| $A/A_t,\ M,\ p$ (3.15); $h_f$ (3.16) | `NozzleFlow.flow`, `mach_number`, `static_pressure_ratio`; `bartz`, `pipe_flow` | `physics/nozzle.py` |
+| $\varphi,\ \varphi'$ (8.6) | `Thermal.strength_factor`, `.strength_slope`; `StressResponse.softening` | `materials.py`, `responses.py` |
 
 ---
 
 ## 15. References
 
+- Ames Research Staff (1953). Equations, tables, and charts for compressible flow. *NACA Report 1135*.
 - Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
+- Back, L. H., Massier, P. F., Gier, H. L. (1965). Convective heat transfer in a convergent-divergent nozzle. *JPL Technical Report 32-415 (Revision 1)*.
+- Bartz, D. R. (1957). A simple equation for rapid estimation of rocket nozzle convective heat transfer coefficients. *Jet Propulsion* 27, 49–51.
 - Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
@@ -3055,15 +3516,17 @@ was a strict `xfail` and now passes.
 - Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
 - Cheng, G. D., Guo, X. (1997). ε-relaxed approach in structural topology optimization. *Structural Optimization* 13, 258–266.
 - Dowell, M., Jarratt, P. (1971). A modified regula falsi method for computing the root of an equation. *BIT Numerical Mathematics* 11, 168–174.
-- Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Dunavant, D. A. (1985). High degree efficient symmetrical Gaussian quadrature rules for the triangle. *Int. J. Numer. Methods Eng.* 21, 1129–1148.
+- Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Gao, T., Zhang, W. (2010). Topology optimization involving thermo-elastic stress loads. *Struct. Multidisc. Optim.* 42, 725–738.
+- Gnielinski, V. (1976). New equations for heat and mass transfer in turbulent pipe and channel flow. *Int. Chem. Eng.* 16, 359–368.
+- Gnielinski, V. (2013). On heat transfer in tubes. *Int. J. Heat Mass Transfer* 63, 134–140.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
 - Hu, Y., Schneider, T., Wang, B., Zorin, D., Panozzo, D. (2020). Fast tetrahedral meshing in the wild. *ACM Trans. Graph.* 39(4), 117.
-- ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
+- ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
@@ -3075,9 +3538,11 @@ was a strict `xfail` and now passes.
 - Osher, S., Fedkiw, R. (2003). *Level Set Methods and Dynamic Implicit Surfaces.* Springer, New York.
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
+- Petukhov, B. S. (1970). Heat transfer and friction in turbulent pipe flow with variable physical properties. *Adv. Heat Transfer* 6, 503–564.
 - Rodrigues, H., Fernandes, P. (1995). A material based model for topology optimization of thermoelastic structures. *Int. J. Numer. Methods Eng.* 38, 1951–1965.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
+- Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
 - Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
@@ -3088,6 +3553,7 @@ was a strict `xfail` and now passes.
 - Unser, M. (1999). Splines: a perfect fit for signal and image processing. *IEEE Signal Process. Mag.* 16(6), 22–38.
 - van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
+- Wadel, M. E., Meyer, M. L. (1996). Validation of high aspect ratio cooling in a 89 kN (20,000 lbf) thrust combustion chamber. *NASA TM-107270*.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

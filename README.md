@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 553 tests (one opens a window: skipped by default), about 8-13 min
+uv run pytest                                                    # 615 tests (one opens a window: skipped by default), about 8-13 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -208,8 +208,8 @@ and displacement responses have a version per backend instead
 
 ### Adding a physics
 
-A study's physics are plug-ins, jig's own included: linear elasticity and
-heat conduction use the interface in
+A study's physics are plug-ins, jig's own included: linear elasticity,
+heat conduction and the flow models use the interface in
 [`physics/base.py`](src/jig/physics/base.py) that yours does. A physics is
 
 | You write | What it is |
@@ -230,6 +230,11 @@ function (`jig.physics.autodiff.AutodiffSolver`).
   runs the `vjp`s in reverse, so gradients through a chain are exact
   ([theory §7.8](docs/theory.md#78-chained-physics)). Two physics that need each other's states must be written
   as one.
+* Your physics can load jig's. One that provides `heat_input` (mW per node)
+  heats conduction, and one that provides `force_input` (N per degree of
+  freedom) loads elasticity; several are added up. For a film or a pressure
+  on the part's surface, subclass `jig.SurfaceFilm` or `jig.SurfacePressure`
+  and return its values: jig supplies the area and its derivatives.
 * Studies that use your classes save to JSON and load again. For `jig-run`
   and sweep workers, which never import your module, list it under the
   entry point group `jig.plugins` in your package.
@@ -590,9 +595,10 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Ops | `ops.py` | The array functions geometry is written against; `NumpyOps` (dual numbers) and `JaxOps`. |
 | Autodiff | `ad.py` | Forward-mode dual numbers on NumPy, used by the `numpy` backend. Cost is O(params x points), which fits CAD. |
 | Parameters | `expr.py` | `Param`, `Const`, and arithmetic. Every node serializes to JSON. Params are shared by name. |
-| Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `SampledField` (a gridded distance field, used for generated designs). |
+| Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `Revolve` (a turned profile), `Sweep` and `RectSweep` (round and rectangular channels along a path), `PolarArray`, `Gyroid`, `SampledField` (a gridded distance field, used for generated designs). |
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
-| Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. `physics/elasticity.py` and `physics/heat.py` are jig's own two. See "Adding a physics". |
+| Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py`, `coolant.py` and `loads.py`. See "Adding a physics". |
+| Flow models | `physics/surface.py`, `correlations.py`, `coolant.py`, `nozzle.py`, `loads.py` | The area of the part's own surface, and what acts on it: films, pressure, coolant channels, a nozzle's gas. See "Flow models". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
 | Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
@@ -914,6 +920,13 @@ study = jig.Study(
   symmetry, and in the body-fitted check, like any other.
 * A `Part` takes `conditions` too. A shape check fails a design that cuts a
   heat source off from every `Convection` and `FixedTemperature`.
+* A `Convection` with an `area` is spread over its region's nodes and stays
+  there. Without one it acts on the part's own surface inside the region, and
+  follows it as the design changes (shapes only, see "Flow models").
+* `jig.Thermal(..., strength=((20, 1.0), (200, 0.87), (400, 0.67)))` says how
+  much strength is left at each temperature (°C), and `MaxFailureIndex` uses
+  it ([theory §8.8](docs/theory.md#88-strength-that-falls-with-temperature)).
+  Without it, a run says that the part was judged on its cold strength.
 * Units are W, W/(m K), W/(m² K), °C and 1/K, beside jig's mm, N and MPa.
 * A material needs `thermal=jig.Thermal(conductivity, expansion)`. The
   aluminium 6061, Ti-6Al-4V, 316L and brass cards have handbook values,
@@ -929,6 +942,65 @@ Errors against closed forms, on the voxel grid unless noted
 | Even heating: growth when free, stress when held | within 0.1%, within 1% |
 | Linear temperature through a held bar's depth, peak stress | −8.3% at 4 voxels deep, −5.4% at 8 |
 | Body-fitted check: conduction and thermal stress against CalculiX | 5e-6 °C of 22 °C; 7e-7 of the peak |
+
+### Flow models
+
+Coolant, hot gas and pressure act on the surface the design has, so the
+channels and the contour themselves can be design variables
+([theory §3.9 to §3.11](docs/theory.md#39-films-and-pressure-on-the-parts-own-surface)):
+
+```python
+gas = jig.Gas("burnt gas", gamma=1.2, molar_mass=23.0, viscosity=9e-5, prandtl=0.6)
+nozzle = jig.Nozzle(bore, gas, chamber_pressure=0.4, chamber_temperature=2900.0, axis="x")   # MPa, °C
+water = jig.Fluid("water", density=988.0, viscosity=5.5e-4, conductivity=0.64, specific_heat=4180.0)
+study = jig.Study(
+    ...,
+    conditions=[
+        jig.NozzleHeat(nozzle, wall_temperature=100.0, throat_curvature=10.0),
+        jig.NozzlePressure(nozzle),
+        jig.CoolantChannel("water", around_channel, path, water, mass_flow=0.1, inlet_temperature=20.0),
+        jig.Pressure(manifold, 1.5),                     # MPa, or a jig.Profile along an axis
+        jig.AeroPressure(fin, cp=-0.6, speed=80.0),      # your pressure coefficient
+    ],
+    constraints=[jig.CoolantPressureDrop("water") <= 0.1, jig.CoolantOutletTemperature("water") <= 60.0],
+)
+```
+
+| Condition | Model |
+|---|---|
+| `CoolantChannel` | One-dimensional flow along `path`, solved together with the wall: bulk temperature, pressure, and a film from Gnielinski's and Petukhov's correlations. The channel's area and perimeter are read off the shape |
+| `NozzleHeat`, `NozzlePressure` | One-dimensional isentropic flow from the contour; Bartz's film coefficient, or a pipe-flow one |
+| `Pressure`, `AeroPressure` | A pressure you give; a pressure coefficient times the dynamic pressure |
+| `Convection` without `area` | A film coefficient you give |
+
+* **Outside a model's range, the run says so.** The optimizer's log and report
+  say what was outside its range: a Reynolds number in the
+  transition, a bulk temperature past the fluid's, a nozzle whose flow would
+  separate, a channel region that reaches out of the part. They are in
+  `Evaluation.warnings` too.
+* **Regions select, the shape decides.** A channel's `region` must enclose the
+  channel and no other empty space, for every design within the bounds.
+* **The body-fitted check** covers `Pressure`, `AeroPressure` and
+  `Convection`. What depends on a coolant channel or a nozzle is
+  reported as `NOT CHECKED`.
+
+Errors (value / reference − 1; details in
+[theory §13.1](docs/theory.md#131-verified-in-tests)):
+
+| Case | Error |
+|---|---|
+| Thick tube under pressure: work of the pressure, against Lamé | −2.2% at 1 mm, −1.0% at 0.5 mm |
+| The same tube between a hot and a cold film: bore temperature | within 1 °C of 392 °C |
+| Coolant: heat taken up against heat put in | below 1e-8 |
+| Coolant: pressure drop in a 6 mm bore, against the correlation | −4.2% at 2 mm, within 0.4% at 1 mm |
+| Nozzle wall pressure, against JPL's measurement | within 1% before the throat, up to +39% just past it, within 6% downstream |
+| Bartz's film coefficient, against the same nozzle | +21% to +116%, +44% at the peak |
+| Pipe-flow film coefficient, the same | −10% to +78%, +16% at the peak |
+
+The correlations, not the grid, set the accuracy. Bartz's reads high, so
+a wall sized with it is colder in service than computed. Set `factor` if you
+have a measurement. No complete cooled chamber has been
+compared with a test.
 
 ## Examples
 
@@ -972,6 +1044,12 @@ returned its first, heaviest round. Its README has the grid study.
 
 [custom_physics](examples/custom_physics/) adds a physics jig does not have,
 electrical conduction, and sizes a busbar with it.
+
+[cooled_nozzle](examples/cooled_nozzle/) sizes the wall and the water
+channels of a small thrust chamber, 0.238 to 0.180 kg for the half chamber at
+1 mm. Its temperature and pressure drop hold on finer grids. Its failure
+index does not: 0.784 at 1 mm against a limit of 0.8, and 0.956 at 0.625 mm,
+read in voxels that are 6 to 12% full. Its README has the details.
 
 ## Accuracy and limits (v0.3)
 
@@ -1104,12 +1182,20 @@ electrical conduction, and sizes a busbar with it.
   design variable yet, and there are no overhang constraints
   ([theory §13.3](docs/theory.md), P7).
 * **Heat is steady, linear conduction.** There is no radiation, no
-  transient and no property that changes with temperature, strength
-  included: a hot part is judged on the strength you give it. A
-  `Convection`'s coefficient, area and ambient temperature are yours, not
-  computed from a flow, and the film stays on its region when the optimizer
-  moves the surface. jig does not model the fluid: no coolant channels,
-  heat exchangers or external aerodynamics yet (roadmap item 8).
+  transient, and conductivity, expansion and stiffness do not change with
+  temperature. Strength does, if the material has a table.
+* **Flow is one-dimensional and from correlations**, with the errors in
+  "Flow models". jig computes no flow field: no entry length, boiling, film
+  cooling, shocks or external aerodynamics (`AeroPressure` takes your
+  coefficient). Conditions on the surface need a shape, so `generate` cannot
+  place a cooling channel.
+* **The peak stress on a heated or pressurised curved surface scatters** from
+  grid to grid, because it is read in voxels that hold little material: 0.78
+  to 0.96 in failure index on the cooled nozzle. Check it on more than one
+  grid, or with the body-fitted check where that covers the conditions.
+* **There is no plasticity or fatigue.** The hot wall of a real rocket
+  chamber yields on every firing; jig reports a failure index above 1 and
+  cannot say how many firings it lasts.
 * **Thermal stress converges slowly where the temperature varies**, at
   first order on the voxel grid (table in "Heat and thermal stress"). The
   body-fitted check does not have this error.
@@ -1158,10 +1244,9 @@ electrical conduction, and sizes a busbar with it.
 7. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.
 8. **More physics**, as plug-ins of one interface ([design
-   note](docs/design/multiphysics.md)). Steady conduction and thermal stress
-   are done. Next: reduced flow models (coolant channels, a nozzle's
-   pressure and heat flux, simple aerodynamic loads) with the geometry they
-   need; then 3D laminar flow with heat transfer for heat exchangers; then
+   note](docs/design/multiphysics.md)). Steady conduction, thermal stress and
+   reduced flow models (coolant channels, a nozzle's pressure and heat flux,
+   pressure loads) are done. Next: 3D laminar flow with heat transfer for heat exchangers; then
    compressible and external flow through an external adjoint solver. Modal
    analysis (first frequency) fits the same interface.
 9. **Field-driven geometry:** lattices and TPMS whose thickness follows the

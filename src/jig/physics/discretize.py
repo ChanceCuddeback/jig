@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from ..errors import ModelError
-from .base import study_physics
+from .base import INPUTS, study_physics
 from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, shape_functions, stress_at, subcell_stiffness
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -154,6 +154,9 @@ class Discretization:
         # state -> (source nodes, sink nodes) that material must connect, put
         # there by the physics that have them; see ``unsupported_loads``.
         self.load_paths: dict[str, tuple] = {}
+        # Per node (Nn,), the size of what other physics put into heat
+        # conduction and elasticity in the last run (``base.INPUTS``).
+        self.inputs: dict[str, np.ndarray] = {}
         self.has_elasticity = any("displacement" in p.provides for p in self.physics)
         self.ndof = 3 * self.grid.n_nodes
         # D0 = E0 * D_hat in grid axes, from any ElasticMaterial.
@@ -491,6 +494,8 @@ class Discretization:
         The sources of other physics (``load_paths``) count the same way: a
         heat source that no material joins to a sink is as lost as a load."""
         lost = sum(self.unreached(fill, *path, solid) for path in self.load_paths.values())
+        if "heat_input" in self.inputs:
+            lost += self._lost_input(fill, "heat_input", self.load_paths["temperature"][1], solid)
         if not self.has_elasticity:
             return lost
         n = self.grid.n_nodes
@@ -502,7 +507,30 @@ class Discretization:
         if a is not None:
             held[3 * np.flatnonzero(self._on_plane()) + a] = False
         loaded = np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
-        return lost + self.unreached(fill, loaded, held.reshape(-1, 3).any(1), solid)
+        held = held.reshape(-1, 3).any(1)
+        if "force_input" in self.inputs:
+            lost += self._lost_input(fill, "force_input", held, solid)
+        return lost + self.unreached(fill, loaded, held, solid)
+
+    def record_inputs(self, states: dict) -> None:
+        """Keep what ``unsupported_loads`` needs of a run's ``INPUTS``."""
+        n = self.grid.n_nodes
+        self.inputs = {k: np.abs(np.asarray(states[k])).reshape(len(states[k]), n, -1).max(axis=(0, 2))
+                       for k in INPUTS if k in states}
+
+    def _lost_input(self, fill, name: str, held: np.ndarray, solid: float) -> int:
+        """``unreached`` for the input of another physics.  It follows the
+        shape, so some of it always lands on the empty side of the surface:
+        nodes that touch no material count only if together they take more
+        than 5% of it."""
+        size = self.inputs[name]
+        touches = np.zeros(self.grid.n_nodes, bool)
+        touches[self.element_nodes[np.asarray(fill, float).ravel() >= solid]] = True
+        lost = self.unreached(fill, (size > 1e-6 * size.max()) & touches, held, solid)
+        outside = (size > 0) & ~touches
+        if size[outside].sum() > 0.05 * size.sum():
+            lost += int(outside.sum())
+        return lost
 
     def unreached(self, fill: np.ndarray, loaded: np.ndarray, held: np.ndarray,
                   solid: float = 0.05) -> int:
@@ -526,13 +554,27 @@ class Discretization:
         """A ``StressResponse``'s measure for this study's material."""
         return response.measure(self.material)
 
+    def at_samples(self, kind: str, T: np.ndarray) -> np.ndarray:
+        """A nodal field (C, Nn) at the stress samples, (C, Ne, S)."""
+        return np.asarray(T)[:, self.element_nodes] @ self._sample_functions(kind).T
+
+    def from_samples(self, kind: str, grad: np.ndarray) -> np.ndarray:
+        """The transpose of ``at_samples``: (C, Ne, S) to (C, Nn)."""
+        per = grad @ self._sample_functions(kind)
+        return np.stack([np.bincount(self.element_nodes.ravel(), g.ravel(), minlength=self.grid.n_nodes)
+                         for g in per])
+
+    def _sample_functions(self, kind):
+        return shape_functions(self.xi_sub if kind == "shape" else np.zeros((1, 3)))
+
     def surface_von_mises(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
                           thermal: tuple | None = None) -> np.ndarray:
         """``surface_stress`` of von Mises stress."""
         return self.surface_stress(shape, values, u, fill, VON_MISES, thermal)
 
     def surface_stress(self, shape, values: dict, u: np.ndarray, fill: np.ndarray,
-                       measure: StressMeasure, thermal: tuple | None = None) -> np.ndarray:
+                       measure: StressMeasure, thermal: tuple | None = None,
+                       hot: tuple | None = None) -> np.ndarray:
         """Peak of a stress ``measure`` in each element (Ne,) for an explicit
         shape.
 
@@ -555,18 +597,29 @@ class Discretization:
         is then (C, Ne), and the geometry is evaluated once for all of them.
         ``thermal``: ``(rise, D_alpha)``, the temperature above stress-free at
         the elements' nodes (C, Ne, 8) and the stress per kelvin (6,), taken
-        off the stress of the strain (``ThermalExpansion``)."""
+        off the stress of the strain (``ThermalExpansion``).  ``hot``: the
+        temperature itself (C, Nn) and the ``Thermal`` whose strength table
+        the measure is divided by."""
         u = np.asarray(u)
         if u.ndim == 2:
             surf = self._surface_points(shape, values, fill)
             return np.stack([self._surface_measure(surf, uc, measure,
-                                                   None if thermal is None else (thermal[0][c], thermal[1]))
+                                                   None if thermal is None else (thermal[0][c], thermal[1]),
+                                                   None if hot is None else (hot[0][c], hot[1]))
                              for c, uc in enumerate(u)])
         return self._surface_measure(self._surface_points(shape, values, fill), u, measure)
 
+    _surface_memo = None
+
     def _surface_points(self, shape, values, fill):
         """The geometry part of ``surface_stress``: which elements can be
-        read, and where the samples near the surface move to."""
+        read, and where the samples near the surface move to.  The last answer
+        is kept: each stress measure of one run asks for the same points."""
+        values, fill = dict(values), np.array(fill)
+        if self._surface_memo is not None:
+            of, at, with_fill, points = self._surface_memo
+            if of is shape and at == values and np.array_equal(with_fill, fill):
+                return points
         h, Q = self.grid.h, self.xi_sub.shape[0]
         node_ids = self.edof[:, ::3] // 3                                    # (Ne, 8)
         anchored = np.zeros(self.grid.n_nodes, bool)
@@ -584,22 +637,28 @@ class Discretization:
             n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
             el = idx // Q
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
-        return readable, (phi <= 0) | near, idx, el, xi
+        points = readable, (phi <= 0) | near, idx, el, xi
+        self._surface_memo = (shape, values, fill, points)
+        return points
 
-    def _surface_measure(self, surf, u, measure, thermal=None):
+    def _surface_measure(self, surf, u, measure, thermal=None, hot=None):
         readable, counted, idx, el, xi = surf
         Q = self.xi_sub.shape[0]
         ue = u[self.edof]
         sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
         if idx.size:
             sig[idx] = stress_at(ue[el], xi, self.grid.h, self.D0)
-        if thermal is not None:
-            rise, D_alpha = thermal
-            at = (rise @ shape_functions(self.xi_sub).T).ravel()
+
+        def at_points(nodal):                       # (Ne, 8) at the samples, moved as they are
+            at = (nodal @ shape_functions(self.xi_sub).T).ravel()
             if idx.size:
-                at[idx] = np.einsum("na,na->n", shape_functions(xi), rise[el])
-            sig -= at[:, None] * D_alpha
+                at[idx] = np.einsum("na,na->n", shape_functions(xi), nodal[el])
+            return at
+        if thermal is not None:
+            sig -= at_points(thermal[0])[:, None] * thermal[1]
         vm = measure.value(sig, floor=0.0)
+        if hot is not None:
+            vm /= hot[1].strength_factor(at_points(np.asarray(hot[0])[self.element_nodes]))
         vm *= counted
         return vm.reshape(-1, Q).max(axis=1) * readable
 

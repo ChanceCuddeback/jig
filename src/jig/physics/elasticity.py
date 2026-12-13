@@ -1,7 +1,8 @@
 """Linear elasticity, with thermal expansion when the study has a temperature.
 
-``Elasticity`` provides ``displacement`` (C, 3 Nn) and uses ``temperature``
-(C, Nn) if another physics provides it.  It implements the interface of
+``Elasticity`` provides ``displacement`` (C, 3 Nn).  It uses ``temperature``
+(C, Nn) and adds ``force_input`` (C, 3 Nn), N, to its loads, if another
+physics provides them.  It implements the interface of
 ``physics/base.py``; the supports, loads and stiffness basis it works on are
 the ``Discretization``'s, and its linear algebra is ``fem.LinearElastic``.
 
@@ -32,7 +33,7 @@ class Elasticity(Physics):
     has no thermal strain."""
 
     provides: ClassVar[tuple] = ("displacement",)
-    uses: ClassVar[tuple] = ("temperature",)
+    uses: ClassVar[tuple] = ("temperature", "force_input")
 
     stress_free_temperature: float = 20.0
 
@@ -63,11 +64,16 @@ class ElasticitySolver(PhysicsSolver):
     def solve(self, model, states):
         fem = self.fems[model.kind]
         fem.factorize(model.scale)
-        F = fem.F
+        F = self.external(states)
         if self.expansion is not None:
             F = F + self.expansion.load(model.kind, model.scale, states["temperature"])
         fem.u = fem.solve_rhs(F)
         return {"displacement": fem.u}
+
+    def external(self, states) -> np.ndarray:
+        """The loads of the study and of other physics, (C, ndof)."""
+        more = states.get("force_input")
+        return self.disc.F if more is None else self.disc.F + more
 
     def vjp(self, model, states, grads):
         """One solver call for every response and case that needs an adjoint
@@ -79,9 +85,13 @@ class ElasticitySolver(PhysicsSolver):
         out = {"scale": dscale}
         if self.expansion is not None:
             out["temperature"] = np.zeros((len(g),) + states["temperature"].shape)
+        if "force_input" in states:
+            out["force_input"] = np.zeros(g.shape)
         if not len(r_of):
             return out
         lam = fem.solve_rhs(g[r_of, c_of])
+        if "force_input" in out:
+            out["force_input"][r_of, c_of] = lam
         for r in np.unique(r_of):
             rows = r_of == r
             c = c_of[rows]

@@ -23,7 +23,7 @@ from .errors import ModelError
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .expr import EvalContext, from_dict
 from .ops import NUMPY_OPS
-from .optimize import retarget, verify
+from .optimize import retarget, verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .responses import Maximize
 from .threads import serial_blas
@@ -337,7 +337,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                                     "voxel": check_voxel, "grid": cgrid,
                                     "targets": targets_by_label(), "model": model,
                                     "shape": shape_vals, "feasible": feasible,
-                                    "unsupported_loads": verdict["unsupported_loads"]},
+                                    "unsupported_loads": verdict["unsupported_loads"], **warned(ev)},
                           fields_of(ev))
             score = sign * shape_vals[obj]
             if feasible and (best is None or score < best[0]):

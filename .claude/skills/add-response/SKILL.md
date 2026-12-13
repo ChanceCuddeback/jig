@@ -43,6 +43,9 @@ Examples: `MeanTemperature`, `MaxTemperature`.
 * Use `view.cases(self)` for the load cases, `view.sym_factor` for extensive
   quantities, `view.discretization.mean_weights(region)` for regional means.
 * Weight nodal quantities by `view.node_fill()`: void has states too.
+* Read a *peak* at the stress samples (`Discretization.at_samples`), weighted
+  by `view.fill`, as `MaxTemperature` does. Nodes just outside a loaded or
+  heated surface carry on the gradient beyond it.
 
 ## 2b. NumPy implementation (`backends/numpy_backend.py`)
 

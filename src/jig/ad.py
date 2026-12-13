@@ -122,6 +122,16 @@ def tanh(x):
     return _chain(x, t, 1.0 - t * t)
 
 
+def sin(x):
+    x = lift(x)
+    return _chain(x, np.sin(x.v), np.cos(x.v))
+
+
+def cos(x):
+    x = lift(x)
+    return _chain(x, np.cos(x.v), -np.sin(x.v))
+
+
 def where(cond, a, b):
     a, b = lift(a), lift(b)
     v = np.where(cond, a.v, b.v)
@@ -131,6 +141,18 @@ def where(cond, a, b):
     P = (ga if ga is not None else gb).shape[0]
     z = np.zeros((P,) + v.shape)
     return Dual(v, np.where(cond, z if ga is None else ga, z if gb is None else gb))
+
+
+def pick(values, index):
+    """``values[index]`` per point, from a list of scalars."""
+    values = [lift(x) for x in values]
+    v = np.array([float(x.v) for x in values])[index]
+    grads = [x.g for x in values if x.g is not None]
+    if not grads:
+        return Dual(v)
+    zero = np.zeros(len(grads[0]))
+    g = np.stack([zero if x.g is None else x.g.reshape(len(zero)) for x in values], axis=1)
+    return Dual(v, g[:, index])
 
 
 def maximum(a, b):

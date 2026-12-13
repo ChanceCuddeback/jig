@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.7**
+**Schema:** `jig.events` version **1.8**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -22,7 +22,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.7: surface meshes of evaluations and voxel checks (the
+Out of scope for 1.8: surface meshes of evaluations and voxel checks (the
 body-fitted check's surface is in scope, §4.7), an HTTP or websocket API,
 and authentication. §11 describes how those are meant to sit on top of this
 interface.
@@ -94,7 +94,7 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.7"` |
+| `version` | string | Schema version, `"1.8"` |
 | `kind` | string | `"optimize"`, `"generate"` or (1.4) `"refine"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
@@ -166,6 +166,7 @@ coefficients, analysed on the `"shape"` grid.
 | `grey` | number, *opt.* | `generate`: mean 4ρ(1 − ρ) over design voxels; 0 is crisp |
 | `optimizer` | object, *opt.* | `generate` (1.1): the optimizer's state after this step (`Optimizer.info()`; MMA: `{move}`) plus `probes`, the extra analyses it made within the step (0 for MMA) |
 | `stage` | string, *opt.* | `"shape"` for the shape stage (1.4), which has no `beta` or `grey`; absent for the density stage and `optimize` |
+| `warnings` | array of strings, *opt.* | `optimize` (1.8): where this design left the range a model is valid in, one sentence for people each, such as a Reynolds number outside a correlation's. Absent when there are none |
 
 Arrays: the fields `rho` and those of the study's physics, such as
 `von_mises` (§5.3).
@@ -192,6 +193,7 @@ parametric design at its current values.
 | `feasible` | boolean | Every constraint met on the check grid within `check_tol` and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
 | `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
+| `warnings` | array of strings, *opt.* | (1.8) As for `evaluation` (§4.5). `feasible` does not depend on them, so consumers SHOULD show them beside it |
 
 Arrays: `rho` and the physics' fields on the check grid (§5.3).
 
@@ -250,7 +252,7 @@ cancelled.
 | `message` | string | The optimizer's message, or the error |
 | `seconds` | number | Run time |
 | `grid` | string, *opt.* | Grid of the arrays; present when the run completed |
-| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}`. With a body-fitted check (1.5) it has `validation`: the `validation` event's data without `iterations`; (1.6) when that check refused the shape, `validation_failure` instead, the reason as a string |
+| `result` | object, *opt.* | `OptResult.to_dict()` or `GenerationResult.to_dict()` without `study`/`part` and `history` (those are already in `run.started` and the evaluations); present when the run completed. After a shape stage (1.4) it has `stage`: `{voxel, spacing, n_design, origin, coefficients, iterations, first, reinits, seconds}`. With a body-fitted check (1.5) it has `validation`: the `validation` event's data without `iterations`; (1.6) when that check refused the shape, `validation_failure` instead, the reason as a string. (1.8) Its `checks`, and an `optimize` result itself, have `warnings` where there are some (§4.5) |
 
 Arrays, when the run completed: `rho` and the physics' fields (§5.3) of the final design on
 the grid named by `grid`: the analysis grid, or after a shape stage (1.4)
@@ -447,6 +449,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.5 | The body-fitted check: the event type `validation`, with the tetrahedral mesh's surface as arrays (§4.7); `generate`'s setting `validate` (§4.2) and `validation` in the result (§4.9). Section numbers after §4.6 moved down by one. |
 | 1.6 | The load path: `check`'s optional field `unsupported_loads`, and `feasible` false when a load reaches no support (§4.6); `validation_failure` in the result and a warning `note` when the body-fitted check refuses the shape (§4.8, §4.9). `generate`'s `validate` is on by default, with the setting `validate_auto` (§4.2). |
 | 1.7 | Physics beyond elasticity: the field `temperature`, fields of a user's own physics, and `von_mises` only with elasticity (§5.3, §4.7). `validation`'s optional `not_checked`, and its `feasible` for those constraints (§4.7); `unsupported_loads` also counts heat sources (§4.6). Runs of elastic studies are unchanged, so this is minor. |
+| 1.8 | Flow models with a range of validity: the optional field `warnings` on `evaluation` and `check` and in the result (§4.5, §4.6, §4.9). `validation`'s `not_checked` also names what its tetrahedra have no flow model for. |
 
 ## 11. Building on this interface (informative)
 
@@ -462,7 +465,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Schema 1.7 carries one surface mesh, the body-fitted check's
+  WebGL. Schema 1.8 carries one surface mesh, the body-fitted check's
   (`validation`, §4.7: vertices, triangles and per-vertex stress). For
   evaluations and voxel checks, the planned addition is the same arrays on a
   `mesh` event as a minor version, extracted from `rho` at 0.5 for

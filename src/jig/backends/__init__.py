@@ -1,7 +1,7 @@
 """Pluggable backends.  See ``base.py`` for the interfaces.
 
 Analysis (responses + gradients):  "numpy" (built in), "jax" and "jax-cg" (extra: jax);
-                                   "auto" (the default) is "jax-cg" if installed, else "numpy"
+                                   "auto" (the default): see ``default_analysis_backend``
 Realization (manufacturable part): "mesh" (built in), "picogk" (extra: picogk)
 """
 

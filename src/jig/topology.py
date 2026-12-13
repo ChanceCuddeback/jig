@@ -38,7 +38,7 @@ from . import spline
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
-from .optimize import retarget, verify
+from .optimize import retarget, verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
@@ -348,6 +348,9 @@ class GenerationResult:
             elif dropped:
                 rows.append(f"  [VIOLATED] load path: {dropped} loaded node(s) reach no support "
                             "through material")
+            if self.checks:
+                rows += [f"  OUTSIDE ITS RANGE: {w}"
+                         for w in self.checks[self.chosen_round].get("warnings", [])]
         for row in self.checks:
             rows.append(f"  round {row['round']} after {row['iterations']} iterations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -458,7 +461,8 @@ def judge_check(constraints, ev: Evaluation, check_tol: float) -> dict:
     unsupported = ev.discretization.unsupported_loads(ev.fields["rho"])
     feasible = unsupported == 0 and all(
         _violation(c, shape_vals[c.response.label]) <= check_tol for c in constraints)
-    return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible}
+    return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
+            **warned(ev)}
 
 
 def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
@@ -759,7 +763,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                 emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
                                     "grid": cgrid, "level": level, "targets": targets_by_label(),
                                     "model": model, "shape": shape_vals, "feasible": feasible,
-                                    "unsupported_loads": verdict["unsupported_loads"]},
+                                    "unsupported_loads": verdict["unsupported_loads"], **warned(ev)},
                           fields_of(ev))
             score = sign * shape_vals[obj]
             if feasible and (best is None or score < best[0]):

@@ -71,6 +71,8 @@ class Evaluation:
     backend: str = ""
     wrt: str = "params"   # gradients are w.r.t. "params" or per-element "density"
     states: dict = field(default_factory=dict)   # name -> np.ndarray (C, n)
+    #: Where a physics left the range its model is valid in, one sentence each.
+    warnings: list = field(default_factory=list)
 
     @property
     def rho(self) -> np.ndarray:
@@ -81,7 +83,8 @@ class Evaluation:
         return self.discretization.grid
 
     def summary(self) -> str:
-        return "\n".join(f"  {k:<28s} {v:12.5g}" for k, v in self.responses.items())
+        return "\n".join([f"  {k:<28s} {v:12.5g}" for k, v in self.responses.items()]
+                         + [f"  OUTSIDE ITS RANGE: {w}" for w in self.warnings])
 
 
 class Analysis(ABC):
@@ -130,29 +133,53 @@ class Analysis(ABC):
 
     # Shared helpers --------------------------------------------------------
     def _surface_peaks(self, geometry, values: dict, u: np.ndarray, fill: np.ndarray,
-                       vm_cases: np.ndarray, thermal: tuple | None = None) -> dict:
+                       vm_cases: np.ndarray, thermal: tuple | None = None,
+                       temperature: np.ndarray | None = None) -> dict:
         """Surface-recovered peak of each stress response over its load
         cases (theory §8.7), for an explicit ``geometry``.  ``vm_cases`` is
         the surface von Mises stress per case, (C, Ne); ``thermal`` as
-        ``surface_stress`` takes it."""
+        ``surface_stress`` takes it, ``temperature`` (C, Nn) if there is one."""
         from ..physics.fem import VON_MISES
         from ..responses import StressResponse
         d, peaks = self.discretization, {}
         for r in self.study.responses():
             if isinstance(r, StressResponse):
                 m = self.stress_measures[r.label]
-                field = vm_cases if m is VON_MISES else d.surface_stress(geometry, values, u, fill, m, thermal)
+                hot = self.hot_strength.get(r.label)
+                field = vm_cases if m is VON_MISES else d.surface_stress(
+                    geometry, values, u, fill, m, thermal,
+                    None if hot is None else (np.asarray(temperature), hot))
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
                 peaks[r.label] = float(np.max(keep * field[d.response_cases(r)]))
         return peaks
 
     def _init_stress_scales(self):
-        from ..responses import StressResponse
+        from ..responses import MaxFailureIndex, StressResponse
         stress = [r for r in self.study.responses() if isinstance(r, StressResponse)]
         peaks = [r for r in self.study.responses() if r.aggregate]
         self.stress_scales = {r.label: 1.0 for r in peaks}
         self.aggregate_bases = {r.label: r.aggregate_base(self.study) for r in peaks}
         self.stress_measures = {r.label: self.discretization.stress_measure(r) for r in stress}
+        # label -> the Thermal whose strength table it is judged with
+        self.hot_strength, self._cold_strength = {}, []
+        if any("temperature" in p.provides for p in self.discretization.physics):
+            found = {r.label: r.softening(self.study.material) for r in stress}
+            self.hot_strength = {k: t for k, t in found.items() if t is not None}
+            self._cold_strength = [r.label for r in stress if isinstance(r, MaxFailureIndex)
+                                   and found[r.label] is None]
+
+    def _strength_warnings(self, states: dict, vol: np.ndarray) -> list[str]:
+        """Failure indices judged outside what is known of the strength."""
+        if not (self.hot_strength or self._cold_strength):
+            return []
+        d = self.discretization
+        hottest = float(np.asarray(states["temperature"])[:, d.element_nodes[np.asarray(vol) >= 0.5]].max())
+        out = [f"{k}: judged with the strength at {t.strength[-1][0]:g} degC, the end of the material's "
+               f"table, where the part reaches {hottest:.0f} degC"
+               for k, t in self.hot_strength.items() if hottest > t.strength[-1][0]]
+        return out + [f"{k}: judged with one strength at every temperature, and the part reaches "
+                      f"{hottest:.0f} degC; give the material Thermal(strength=...)"
+                      for k in self._cold_strength]
 
     def recalibrate(self, ev: Evaluation, label: str, damping: float = 1.0,
                     gradients: dict | None = None) -> None:

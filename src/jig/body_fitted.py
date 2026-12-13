@@ -141,6 +141,22 @@ def solid(study):
     return union(study.geometry, *[inc.shape for inc in study.inclusions])
 
 
+def cut_to_domain(shape, values: dict, domain, size: float):
+    """``shape`` with what lies outside the domain cut off, as the voxel grid
+    cuts it.  A shape inside its domain is returned as it is, also one whose
+    faces lie on the domain's."""
+    from .geometry import Intersection, box_between
+    lo, hi = np.array(domain.lo), np.array(domain.hi)
+    axes = [np.linspace(a, b, max(2, int(np.ceil((b - a) / size)) + 1)) for a, b in zip(lo, hi)]
+    for i in range(3):
+        for end in (0, -1):
+            on = [ax if j != i else ax[[end]] for j, ax in enumerate(axes)]
+            face = np.stack(np.meshgrid(*on, indexing="ij"), -1).reshape(-1, 3)
+            if shape.evaluate(face, values).min() < -0.05 * size:
+                return Intersection(shape, box_between(domain.lo, domain.hi))
+    return shape
+
+
 def surface_mesh(shape, values: dict, domain, h: float,
                  method: str = "dual-contouring") -> tuple[np.ndarray, np.ndarray]:
     """Closed triangle surface of ``shape`` in the domain at spacing ``h``
@@ -320,6 +336,18 @@ class _Regions:
         return self.faces[inside[self.faces[:, :3]].all(1)]
 
 
+    def surface_of(self, region, domain) -> np.ndarray:
+        """Boundary faces that are the part's own surface in ``region``: their
+        centroids are inside it, and not on the domain's boundary, where the
+        part is cut off (as ``surface.SurfaceMeasure`` has it)."""
+        c = self.mesh.nodes[self.faces[:, :3]].mean(1)
+        cut = np.minimum(np.abs(c - domain.lo), np.abs(c - domain.hi)).min(1) < 1e-3 * self.size
+        found = self.faces[(region.selector.evaluate(c) <= 0) & ~cut]
+        if not len(found):
+            raise ModelError(f"region {region.name!r} holds no surface of the part")
+        return found
+
+
 def _area_weights(nodes: np.ndarray, faces: np.ndarray, hrz: bool = False) -> np.ndarray:
     """Each node's share (N,) of the faces' area, summing to 1: the integral
     of its shape function (consistent), or with ``hrz`` the HRZ lumping
@@ -473,6 +501,7 @@ class TetElasticity:
         held |= springs > 0
         loaded = np.abs(F.reshape(len(F), mesh.n_nodes, 3)).max(axis=(0, 2)) > 0
         loose, self.loose_volume = _loose_pieces(mesh, held.reshape(-1, 3).any(1), loaded)
+        self.loose = loose
         if loose.size:
             fixed = np.unique(np.concatenate([fixed, (3 * loose[:, None] + np.arange(3)).ravel()]))
         self.fixed, self.springs, self.F = fixed, springs, F
@@ -480,6 +509,11 @@ class TetElasticity:
 
     def solve(self, states: dict) -> dict:
         mm, mesh = self.mm, self.mm.mesh
+        if "force_input" in states:
+            if states["force_input"].reshape(len(self.F), -1, 3)[:, self.loose].any():
+                raise LoadPathError("a piece of the part under pressure touches no support: it would be "
+                                    "loose, so the body-fitted model cannot hold it")
+            self.F = self.F + states["force_input"]
         self.total, self.thermal = self.F, [None] * len(self.F)     # F plus the thermal load
         if "temperature" in states:
             study, T0 = mm.study, self.physics.stress_free_temperature
@@ -506,12 +540,30 @@ class TetElasticity:
                             [:, self.plane_dofs]).max())
 
 
+class TetSurfaceLoads:
+    """``SurfaceLoads`` on the mesh: the pressures integrated over the faces
+    that are the part's surface."""
+
+    def __init__(self, mm: MeshModel):
+        self.mm = mm
+
+    def solve(self, states: dict) -> dict:
+        from .physics.loads import pressures_of
+        mm = self.mm
+        F = np.zeros((len(mm.cases), 3 * mm.mesh.n_nodes))
+        for c in pressures_of(mm.study):
+            f = mm.regions.surface_of(c.region, mm.study.domain)
+            rows = [mm.cases.index(c.case)] if c.case else slice(None)
+            F[rows] += face_loads(mm.mesh.nodes, f, lambda x, n: -c.at(x)[:, None] * n)
+        return {"force_input": F}
+
+
 class TetHeat:
     """``HeatConduction`` on the mesh: sources and films over their regions'
     faces by area, held temperatures at their nodes."""
 
     def __init__(self, physics, mm: MeshModel):
-        from .physics.heat import MW, Convection, FixedTemperature, HeatSource, check_sink, coldest, conditions_of
+        from .physics.heat import FILM, MW, Convection, FixedTemperature, HeatSource, check_sink, coldest, conditions_of
         self.mm, study, mesh = mm, mm.study, mm.mesh
         check_sink(study)
         k = study.material.thermal_properties()[0]
@@ -520,7 +572,7 @@ class TetHeat:
                                         for inc in study.inclusions])
         n = mesh.n_nodes
         self.held = np.full(n, np.nan)
-        self.q, self.film = np.zeros((len(mm.cases), n)), np.zeros(n)
+        self.q, self.film, self.surface_films = np.zeros((len(mm.cases), n)), np.zeros(n), []
         source = np.zeros(n, bool)
         for c in conditions_of(study):
             if isinstance(c, FixedTemperature):
@@ -532,10 +584,17 @@ class TetHeat:
                     self.q[r] += MW * c.power * w
                 source |= w != 0
             elif isinstance(c, Convection):
+                if c.area is None:       # the part's own surface
+                    f, h = mm.regions.surface_of(c.region, study.domain), FILM * c.coefficient
+                    self.surface_films.append((f, h))
+                    self.q += h * c.ambient * face_areas(mesh.nodes, f).sum() * _area_weights(mesh.nodes, f)
+                    continue
                 w = MW * c.conductance * mm.region_share(c.region, hrz=True)
                 self.film += w
                 self.q += w * c.ambient
         sink = ~np.isnan(self.held) | (self.film > 0)
+        for f, _ in self.surface_films:
+            sink[f.ravel()] = True
         # A piece no sink touches has no steady temperature: it is left at the
         # coldest imposed one, as a piece no support touches is held still.
         loose, self.loose_volume = _loose_pieces(mesh, sink, source, "a heat source", "heat sink")
@@ -544,8 +603,9 @@ class TetHeat:
     def solve(self, states: dict) -> dict:
         fixed = np.flatnonzero(~np.isnan(self.held))
         self.model = TetConduction(self.mm.mesh, self.k, fixed, self.film if self.film.any() else None,
-                                   solver=self.mm.solver)
-        T = self.model.solve(self.q, np.nan_to_num(self.held))
+                                   solver=self.mm.solver, surface_films=self.surface_films)
+        q = self.q + states["heat_input"] if "heat_input" in states else self.q
+        T = self.model.solve(q, np.nan_to_num(self.held))
         self.mm.nodal["temperature"] = np.where(self.mm.in_part, T.max(0), np.nan)
         return {"temperature": T}
 
@@ -561,12 +621,12 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     A physics without a body-fitted solver, or a response without a
     body-fitted reading, is left out, and ``Validation.not_checked`` says
     why for each response: it is never reported as if it had been checked."""
-    from .physics.base import study_physics
+    from .physics.base import add_states, study_physics
     from .physics.sparse import pardiso_start
     t0 = time.perf_counter()
     values = study.initial_values() | dict(values or {})
     h_m = surface_resolution or 0.5 * size
-    shape = solid(study)
+    shape = cut_to_domain(solid(study), values, study.domain, size)
     verts, tris = surface_mesh(shape, values, study.domain, h_m)
     interfaces = [surface_mesh(inc.shape, values, study.domain, h_m) for inc in study.inclusions]
     t1 = time.perf_counter()
@@ -587,7 +647,7 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                 missing.update({s: why for s in p.provides})
                 continue
             got = model.solve(mm.states)
-            mm.states.update(got)
+            add_states(mm.states, got)
             mm.solvers.update({s: model for s in got})
             solvers.append(model)
     if physics and not solvers:
@@ -724,8 +784,13 @@ def _stress(r, mm):
     if r.within is not None:
         keep &= r.within.evaluate(mesh.nodes) <= 0
     both = [nodal_average(mm.part_mesh, el.gauss[c]) for c in mm.case_rows(r)]
-    avg = np.max([measure.value(a) for a, _ in both], 0)
-    own = np.max([measure.value(b) for _, b in both], 0)
+    left = [1.0] * len(both)
+    hot = r.softening(mm.study.material)
+    if hot is not None and "temperature" in mm.states:          # the strength left at each node
+        left = [hot.strength_factor(mm.states["temperature"][c]) for c in mm.case_rows(r)]
+    avg = np.max([measure.value(a) / f for (a, _), f in zip(both, left)], 0)
+    own = np.max([measure.value(b) / (f if np.ndim(f) == 0 else f[mm.part_mesh.tets])
+                  for (_, b), f in zip(both, left)], 0)
     keep_el = keep[mm.part_mesh.tets]                                    # (Ep, 10)
     avg_k = np.where(keep, avg, -np.inf)
     if not np.isfinite(avg_k).any():

@@ -1,8 +1,7 @@
 # Design: physics as plug-ins
 
-Status: **accepted** (2026-12-13). Steps 1 and 2 are **built**; steps 3 to
-5 are planned, with the decisions of §6 accepted as proposed. The case that
-validates step 3 is still to be picked (D4). Numbers marked *measured* come from runs on
+Status: **accepted** (2026-12-13). Steps 1 to 3 are **built**; steps 4 and
+5 are planned. Numbers marked *measured* come from runs on
 2026-12-13.
 
 ## 1. The goal
@@ -55,7 +54,7 @@ a temperature loads it, and the chain does the rest.
   matrices and the conditions.
 * `AutodiffSolver`: one JAX function for the states; JAX derives the `vjp`.
 * `PhysicsSolver`: both operations by hand. An external solver with its own
-  adjoint would go here (§5, step 5).
+  adjoint would go here (§6, step 5).
 
 **Both backends.** On the JAX backend, elasticity is traced natively, as
 before. Any other physics or response runs on the host and is wired into
@@ -132,36 +131,65 @@ temperature.
 
 ### Known gaps
 
-* A plug-in can read jig's states, but jig's physics read only what jig
-  defined: elasticity takes `temperature`. A plug-in cannot yet put a heat
-  source or a force into jig's physics, as electrical heating or a flow
-  solver's pressure would need. Step 3 needs this first (D1).
 * Elasticity's stiffness basis, loads and supports still live on the shared
   `Discretization`. This costs a heat-only study some memory, and it is the
   one place where elasticity is not like the others.
-* Conditions act on fixed regions. Cooling that follows a moving surface
-  needs the surface area as a differentiable field (D2).
 * The voxel grid resolves a wall with at least four voxels. Heat exchanger
   walls of 0.5 mm would need a 0.12 mm grid, far past what a direct solver
   holds for a whole part.
 
-## 5. Steps 3 to 5, planned
+Two gaps listed here before step 3 are closed: a plug-in can now put heat and
+force into jig's physics, and films and pressure follow the designed surface.
 
-**Step 3. Reduced flow models, and the geometry for them.** What most
-thrust-chamber and cold-plate sizing uses, at the cost of a conduction
-solve:
+## 5. Step 3, built: reduced flow models, and the geometry for them
 
-* one-dimensional coolant channels: bulk temperature and pressure along a
-  centreline, with heat transfer and friction from correlations, coupled to
-  the wall. Wall and coolant need each other, so this is one physics;
-* an isentropic nozzle with Bartz's heat flux and the wall pressure, from
-  the contour;
-* simple aerodynamic loads: a pressure from a coefficient, as a load;
-* geometry: bodies of revolution, channels swept along a curve, and gyroids,
-  each an SDF with gradients.
+What most thrust-chamber and cold-plate sizing uses, at the cost of a few
+conduction solves. The models are in
+[theory §3.9 to §3.11](../theory.md#39-films-and-pressure-on-the-parts-own-surface).
 
-Each correlation carries its range of validity, and a design outside it is
-reported as such.
+| Piece | What it is |
+|---|---|
+| `CoolantChannel` | One-dimensional coolant, coupled to the wall: one physics (`ConjugateHeat`) and one linear system |
+| `Nozzle`, `NozzleHeat`, `NozzlePressure` | Isentropic flow from the contour, with Bartz's film coefficient |
+| `Pressure`, `AeroPressure` | Pressure on the surface, given or from a coefficient (`SurfaceLoads`) |
+| `Revolve`, `Sweep`, `RectSweep`, `PolarArray`, `Gyroid` | Geometry, each an SDF with gradients |
+| `Thermal.strength` | Strength against temperature, used by `MaxFailureIndex` |
+| `Evaluation.warnings` | Where a run left a model's range: in the log, the report and the run events |
+
+| Check (*measured*) | Result |
+|---|---|
+| Thick tube under pressure, work against Lamé | −4.7, −2.2, −1.0% at 2, 1, 0.5 mm |
+| Coolant: heat in against heat taken up | $10^{-9}$ |
+| Nozzle wall pressure against JPL's test 306 | within 1% before the throat, up to +39% just past it, within 6% downstream |
+| Bartz's film coefficient against JPL's test 268 | +21 to +116%, +44% at the peak |
+| Gradients against finite differences, both backends | $3\times10^{-3}$ (coolant), $10^{-2}$ (nozzle) |
+
+**What the surface turned out to need.** The plan (D2) was a new material field,
+$\lvert\nabla H(\phi)\rvert$. The existing fill was enough: differences between
+neighbouring sub-cells give the area, on both backends, and for a generated
+shape as for a drawn one. What mattered more was where the load lands. Split
+evenly between the two sides of the surface, half of a pressure pushes on
+empty sub-cells, and the compliance of a pressurised tube came out 60% high.
+The area now goes to the sub-cells that hold material.
+
+**Regions are fixed, and that bites.** A coolant channel's region must enclose
+the channel for every design. In the first version of the
+[cooled nozzle](../../examples/cooled_nozzle/) example it reached out of the
+part when the part became thin, and the open air counted as water: the
+pressure drop read a tenth of what it was, with no sign of it. A run now
+reports this. Regions that follow the design would remove the problem.
+
+**Not done:**
+
+* A check against a whole cooled chamber (D4). The measurements found are for
+  hydrogen above its critical pressure (NASA TM-107270), whose properties vary too
+  much for a `Fluid` with constants, and are published as plots. The parts are
+  checked one by one instead.
+* Coolant and nozzle in the body-fitted check. Their responses are reported as
+  not checked.
+* Surface conditions in the density model, so `generate` cannot place a channel.
+
+## 6. Steps 4 and 5, planned
 
 **Step 4. Laminar flow with heat transfer, in 3D**, for heat exchangers
 whose channels are found rather than drawn: Navier–Stokes with a porosity
@@ -177,16 +205,15 @@ not write a compressible flow solver. The regime it would serve (shocks,
 turbulence, wall functions) takes years to validate, and those codes have
 done it.
 
-Step 3 gives most of the use for rocket engines and can be checked against
-published cases. Steps 4 and 5 are each larger than everything built here.
+Steps 4 and 5 are each larger than everything built so far.
 
-## 6. Decisions for step 3
+## 7. Decisions for step 3
 
-Accepted on 2026-12-13.
+Accepted on 2026-12-13; the last column says what became of them.
 
-| | Question | Decision |
-|---|---|---|
-| D1 | How does a physics feed another that does not know it? | Named nodal inputs that any physics may provide: `heat_input` (mW) read by conduction, `force_input` (N) read by elasticity, summed over providers |
-| D2 | Should convection and pressure follow the designed surface? | Yes, for shapes first: the surface measure $\lvert\nabla H(\phi)\rvert$ as a new material field. For densities, the boundary between solid and void is an approximation of its own, so decide it after the shape model is validated |
-| D3 | Temperature-dependent strength? | A table on `Thermal`, used by the failure index. Without it a hot part is judged on cold strength, which is unsafe for step 3's parts |
-| D4 | Which published case validates step 3? | A regeneratively cooled rocket chamber with measured wall temperatures and coolant rise. Which one is open |
+| | Question | Decision | Outcome |
+|---|---|---|---|
+| D1 | How does a physics feed another that does not know it? | Named nodal inputs that any physics may provide: `heat_input` (mW) read by conduction, `force_input` (N) read by elasticity, summed over providers | Built as decided. Any number of providers; jig switches the reader on |
+| D2 | Should convection and pressure follow the designed surface? | Yes, for shapes first: the surface measure $\lvert\nabla H(\phi)\rvert$ as a new material field. For densities, the boundary between solid and void is an approximation of its own, so decide it after the shape model is validated | Built for shapes, from the fill, without a new field |
+| D3 | Temperature-dependent strength? | A table on `Thermal`, used by the failure index. Without it a hot part is judged on cold strength, which is unsafe for step 3's parts | Built as decided |
+| D4 | Which published case validates step 3? | A regeneratively cooled rocket chamber with measured wall temperatures and coolant rise. Which one is open | Not settled. Parts checked against JPL TR 32-415 and closed forms; no whole chamber |

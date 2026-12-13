@@ -45,7 +45,7 @@ import numpy as np
 from ..errors import ModelError
 from ..expr import EvalContext
 from ..ops import Ops
-from ..physics.base import Model, ResponseView, prepare_physics
+from ..physics.base import Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
 from ..physics.elasticity import ElasticitySolver
 from ..physics.fem import VON_MISES, LinearElastic
@@ -66,6 +66,12 @@ class JaxOps(Ops):
     """Geometry operations on JAX arrays.  Gradients come from tracing."""
 
     name = "jax"
+    xp = jnp
+
+    def value(self, x): return jax.lax.stop_gradient(jnp.asarray(x))
+    def pick(self, values, index): return jnp.stack([jnp.asarray(v, dtype=float) for v in values])[index]
+    def sin(self, x): return jnp.sin(x)
+    def cos(self, x): return jnp.cos(x)
 
     def const(self, x):
         return jnp.asarray(x, dtype=jnp.float64)
@@ -331,7 +337,8 @@ class JaxAnalysis(Analysis):
 
     def _elasticity(self, kind, scale, states):
         """Displacements, stresses at the samples and the loads they answer to."""
-        F, thermal = self.F, None
+        F = external = self.F if "force_input" not in states else self.F + states["force_input"]
+        thermal = None
         if self.expansion is not None:       # theory (7.6a), as elasticity.ThermalExpansion
             ex = self.expansion
             rise = states["temperature"][:, ex["nodes"]] - ex["T0"]                 # (C, Ne, 8)
@@ -345,9 +352,14 @@ class JaxAnalysis(Analysis):
         if thermal is not None:
             sig = sig - thermal
         vm = VON_MISES.value(sig, xp=jnp)                                # (C, Ne, S)
-        return {"u": u, "F": F, "vm": vm,
-                "measures": {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
-                             for label, m in self.stress_measures.items()}}
+        measures = {label: vm if m is VON_MISES else m.value(sig, xp=jnp)
+                    for label, m in self.stress_measures.items()}
+        if self.hot_strength:
+            d = self.discretization
+            T = states["temperature"][:, jnp.asarray(d.element_nodes)] @ d._sample_functions(kind).T
+            for label, hot in self.hot_strength.items():
+                measures[label] = measures[label] / hot.strength_factor(T, xp=jnp)
+        return {"u": u, "F": F, "external": external, "vm": vm, "measures": measures}
 
     def _respond(self, kind, fill, vol, scale, ws, scales):
         fields = {"fill": fill, "vol": vol, "ws": ws, "scale": scale}
@@ -358,9 +370,9 @@ class JaxAnalysis(Analysis):
                 state.update(self._elasticity(kind, scale, states))
                 states["displacement"] = state["u"]
             elif hasattr(s, "trace"):
-                states.update(s.trace(kind, fields, states))
+                add_states(states, s.trace(kind, fields, states))
             else:
-                states.update(self._hosted[id(s), kind](fields, states))
+                add_states(states, self._hosted[id(s), kind](fields, states))
         state["states"] = states
         vals, peaks = [], []
         for i, r in enumerate(self.responses):
@@ -394,7 +406,10 @@ class JaxAnalysis(Analysis):
         states = {k: np.asarray(v) for k, v in states.items()}
         for s in self.solvers:
             fields.update(s.element_fields(states))
-        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt, states)
+        self.discretization.record_inputs(states)
+        return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt, states,
+                          [w for s in self.solvers for w in s.warnings(states)]
+                          + self._strength_warnings(states, fields["rho"]))
 
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
@@ -419,7 +434,7 @@ class JaxAnalysis(Analysis):
         ex = self.elastic.expansion
         thermal = None if ex is None else (ex.rise(np.asarray(states["temperature"])), ex.D_alpha)
         vm = self.discretization.surface_von_mises(geometry, vals, u, rho_np, thermal)    # (C, Ne)
-        found = self._surface_peaks(geometry, vals, u, rho_np, vm, thermal)
+        found = self._surface_peaks(geometry, vals, u, rho_np, vm, thermal, states.get("temperature"))
         peaks = np.asarray(peaks).copy()
         for i, r in enumerate(self.responses):
             if r.label in found:
@@ -573,7 +588,7 @@ def _volume(state, r, scale):
 def _compliance(state, r, scale):
     an = state["analysis"]
     k = an.case_idx[r.label]
-    return sum(an.F[c] @ state["u"][c] for c in k) * _sym(state), None
+    return sum(state["external"][c] @ state["u"][c] for c in k) * _sym(state), None
 
 
 @JaxBackend.implements(Displacement)

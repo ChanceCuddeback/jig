@@ -86,6 +86,8 @@ class OptResult:
             note = (f"  ({100 * over:.1f}% over, within the {100 * self.check_tol:g}% tolerance)"
                     if tag == "OK*" else "")
             rows.append(f"  [{tag}] {c.response.label} = {v:.4g} {c.sense} {c.limit:g}{note}")
+        rows += [f"  OUTSIDE ITS RANGE: {w}" for w in (
+            self.checks[self.chosen_round].get("warnings", []) if self.checks else self.final.warnings)]
         for row in self.checks:
             rows.append(f"  check {row['round']} after {row['iterations']} evaluations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -101,7 +103,14 @@ class OptResult:
                 "final_responses": self.final.responses,
                 "feasible": self.feasible(), "message": self.message,
                 "history": self.history, "seconds": self.seconds, "backend": self.backend,
-                "checks": self.checks, "chosen_round": self.chosen_round}
+                "checks": self.checks, "chosen_round": self.chosen_round,
+                **warned(self.final)}
+
+
+def warned(ev: Evaluation) -> dict:
+    """``{"warnings": [...]}`` if the run left a model's range, else {}: the
+    optional field of events and checks."""
+    return {"warnings": list(ev.warnings)} if ev.warnings else {}
 
 
 def _violation(c, responses) -> float:
@@ -179,8 +188,8 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 
     ``backend`` picks the analysis backend by name (``"numpy"``, ``"jax"``,
     ``"jax-cg"``) or instance (``JaxBackend(solver="cg")``).  The default,
-    ``"auto"``, is ``jax-cg`` when JAX is installed and ``numpy`` otherwise
-    (``$JIG_BACKEND`` overrides it).  Results do not depend on it beyond
+    ``"auto"``, is ``numpy`` when PARDISO is installed, else ``jax-cg`` when
+    JAX is, else ``numpy`` (``$JIG_BACKEND`` overrides it).  Results do not depend on it beyond
     solver tolerance.
 
     ``on_event`` is a listener or a list of listeners (``jig.events``,
@@ -260,7 +269,7 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
             history.append({"eval": len(history), "x": vals_of(x), **e.responses})
             emit.emit("evaluation", {"index": len(history) - 1, "round": current_round[0],
                                      "grid": grid, "values": vals_of(x),
-                                     "responses": e.responses},
+                                     "responses": e.responses, **warned(e)},
                       fields_of(e) if emit.active else None)
         return cache[key]
 
@@ -322,13 +331,14 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
             feasible = all(_violation(c, checked) <= check_tol for c in study.constraints)
             checks.append({"round": rnd, "iterations": len(history), "voxel": check_voxel,
                            "targets": list(targets), "values": vals_of(x), "model": model,
-                           "check": checked, "feasible": feasible})
+                           "check": checked, "feasible": feasible, **warned(on_check)})
             if emit.active:
                 cgrid = emit.grid(f"check@{check_voxel:g}", on_check.discretization.grid, "check",
                                   study.domain.symmetry)
                 emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
                                     "grid": cgrid, "values": vals_of(x), "targets": by_label(),
-                                    "model": model, "shape": checked, "feasible": feasible},
+                                    "model": model, "shape": checked, "feasible": feasible,
+                                    **warned(on_check)},
                           fields_of(on_check))
             score = sign * checked[obj_label]
             if feasible and (best is None or score < best[0]):

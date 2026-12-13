@@ -259,6 +259,9 @@ class LinearVoxel:
         # Where PARDISO's mode ladder starts: set by sparse.pardiso_start
         # around the code that builds this model (verify: "single").
         self.pardiso_start = pardiso_start_mode()
+        # True if the basis itself ties the unknowns to the ground (surface
+        # films), so that the system needs no held unknowns to be regular.
+        self.grounded = False
         self._factor = None
         self.basis = np.asarray(basis)
         per_node = self.basis.shape[-1] // 8
@@ -287,7 +290,7 @@ class LinearVoxel:
         shape (Ne,) or (Ne, Q), and factor its free block.  ``adjoint`` and
         ``solve_rhs`` reuse the factors.  The block's pattern (and PARDISO's
         symbolic analysis) is computed on the first call after ``set_bcs``."""
-        if self.fixed.size == 0 and self.springs is None:
+        if self.fixed.size == 0 and self.springs is None and not self.grounded:
             raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         self.scale = scale

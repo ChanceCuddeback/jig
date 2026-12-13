@@ -34,6 +34,21 @@ class Ops:
         tracing (JAX) can ignore both."""
         raise NotImplementedError
 
+    #: The array module (``numpy`` or ``jax.numpy``), for what carries no gradient.
+    xp = np
+
+    def value(self, x):
+        """``x`` as a plain array without its gradient: what decides a sign or
+        picks a copy, never a distance."""
+        raise NotImplementedError
+
+    def pick(self, values, index):
+        """``values[index]`` per point, with its gradient: ``values`` is a list
+        of scalars, ``index`` a plain integer array."""
+        raise NotImplementedError
+
+    def sin(self, x): raise NotImplementedError
+    def cos(self, x): raise NotImplementedError
     def sqrt(self, x): raise NotImplementedError
     def abs_(self, x): raise NotImplementedError
     def tanh(self, x): raise NotImplementedError
@@ -83,6 +98,10 @@ class NumpyOps(Ops):
         g[slot] = 1.0
         return ad.Dual(value, g)
 
+    def value(self, x): return np.asarray(ad.lift(x).v)
+    def pick(self, values, index): return ad.pick(values, index)
+    def sin(self, x): return ad.sin(x)
+    def cos(self, x): return ad.cos(x)
     def sqrt(self, x): return ad.sqrt(x)
     def abs_(self, x): return ad.abs_(x)
     def tanh(self, x): return ad.tanh(x)

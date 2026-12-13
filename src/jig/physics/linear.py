@@ -58,23 +58,43 @@ class LinearVoxelSolver(PhysicsSolver):
         return interpolate(self.disc, model.kind, model.fill, self.void_ratio, self.penal,
                            self.inclusion)
 
+    def loads(self, model, states) -> np.ndarray:
+        """The right-hand side ``f``, (C, n) or (1, n).  Override it to add
+        what depends on the model or on other physics' states, and ``pull``
+        and ``inputs`` with it."""
+        return self.F
+
+    #: States of other physics that ``loads`` adds as they are.
+    inputs: tuple = ()
+
     def solve(self, model, states):
         sys = self.systems[model.kind]
         sys.factorize(self.weights(model)[0])
-        rhs = self.F - sys.apply(self.held) if self.held.any() else self.F
+        F = self.loads(model, states)
+        rhs = F - sys.apply(self.held) if self.held.any() else F
         x = sys.solve_rhs(rhs) + self.held
+        self.one = len(F) == 1              # every case has the one solution
         return {self.state: np.broadcast_to(x, self.shapes()[self.state]).copy()}
+
+    def pull(self, model, lam, x, dw) -> np.ndarray:
+        """The partial with respect to ``fill`` of ``sum_c lam_c . (f - K x_c)``."""
+        return -self.systems[model.kind].contract(lam, x) * dw
 
     def vjp(self, model, states, grads):
         sys, g, x = self.systems[model.kind], grads[self.state], states[self.state]
-        if len(self.F) == 1:      # every case has the one solution
+        if self.one:
             g, x = g.sum(1, keepdims=True), x[:1]
-        ds = self.weights(model)[1]
-        out = np.zeros((len(g),) + ds.shape)
+        dw = self.weights(model)[1]
+        out = {"fill": np.zeros((len(g),) + dw.shape)}
+        added = [k for k in self.inputs if k in states]
+        for k in added:
+            out[k] = np.zeros((len(g),) + states[k].shape)
         r_of, c_of = np.nonzero(g.any(axis=2))
         if len(r_of):
             lam = sys.solve_rhs(g[r_of, c_of])
             for r in np.unique(r_of):
                 rows = r_of == r
-                out[r] = -sys.contract(lam[rows], x[c_of[rows]]) * ds
-        return {"fill": out}
+                out["fill"][r] = self.pull(model, lam[rows], x[c_of[rows]], dw)
+                for k in added:
+                    out[k][r, c_of[rows]] = lam[rows]
+        return out

@@ -376,3 +376,57 @@ def test_refusals():
             jig.MeanTemperature(EVERYWHERE)]}).analysis("numpy")
     with pytest.raises(jig.ModelError, match="one conductivity"):
         jig.Material("iso", E, NU, 2700.0, 200.0, thermal=jig.Thermal((1.0, 2.0, 3.0)))
+
+
+# -- strength that falls with temperature ------------------------------------------------------
+
+def softening_bar(strength, **kw):
+    """Held at 20 and 220 deg C at its ends and pulled along x."""
+    mat = dataclasses.replace(MAT, thermal=jig.Thermal(K, 0.0, strength=strength))
+    far = end(L, 0.0, "far")
+    return bar(2.0, 0.0, [jig.FixedTemperature(end(0, 0.0, "near"), 20.0), jig.FixedTemperature(far, 220.0)],
+               [jig.MaxFailureIndex(within=MIDDLE), jig.MaxVonMises(within=MIDDLE)],
+               axial_supports(0.0, False), material=mat, **kw) , far
+
+
+def test_the_failure_index_is_over_the_strength_left():
+    """Even tension, hotter along the bar: the index peaks at the hot end of
+    the region read, 26 mm along, where 145 to 150 deg C leave 0.69 to 0.7."""
+    study, far = softening_bar(((20.0, 1.0), (100.0, 0.9), (200.0, 0.5)))
+    study.loads = [jig.Force(far, (6400.0, 0, 0))]
+    ev = study.evaluate(gradients=False, backend="numpy")
+    ratio = ev.peaks["max_failure_index"] / (ev.peaks["max_von_mises"] / MAT.yield_strength)
+    assert ratio == pytest.approx(1 / (0.9 - 0.4 * 0.5), rel=0.03)
+    assert any("the end of the material's table" in w for w in ev.warnings)      # 220 > 200
+    v = jig.validate(study, size=3.0)
+    assert v.responses["max_failure_index"] == pytest.approx(ev.peaks["max_failure_index"], rel=0.05)
+    cold, far = softening_bar(None)
+    cold.loads = [jig.Force(far, (6400.0, 0, 0))]
+    ev = cold.evaluate(gradients=False, backend="numpy")
+    assert any("one strength at every temperature" in w for w in ev.warnings)
+    with pytest.raises(jig.ModelError, match="increasing temperatures"):
+        jig.Thermal(1.0, strength=((100.0, 1.0), (50.0, 0.5)))
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
+@pytest.mark.parametrize("ortho", [False, True])
+def test_gradients_with_falling_strength(backend, ortho):
+    from test_surface import check_gradients
+    b = jig.Param("b", 8.0, bounds=(6.0, 9.5))
+    study, far = softening_bar(((20.0, 1.0), (300.0, 0.3)))
+    study.geometry = G.Difference(G.Box((L / 2, 4, 4), (L, b, 8.0)), G.Cylinder((20, 4, 4), b * 0.2, 99))
+    study.loads = [jig.Force(far, (6400.0, 0, 0))]
+    study.conditions.append(jig.HeatSource(box("middle", (19, 0, 0), (21, 8, 8)), 30.0))
+    if ortho:
+        study.material = jig.OrthotropicMaterial(
+            "ortho", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.3, 0.4), G=(1200.0, 250.0, 600.0), density=1250.0,
+            strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0), compressive_strength=(50., 40., 30.),
+            thermal=jig.Thermal((20.0, 7.0, 3.0), (1e-5, 2e-5, 3e-5), strength=((20.0, 1.0), (900.0, 0.3))))
+    check_gradients(study.analysis(backend), rel=3e-3)
+    an = study.analysis(backend)
+    rng = np.random.default_rng(1)
+    rho = rng.uniform(0.3, 0.9, an.discretization.grid.n_elements)
+    v = rng.standard_normal(rho.size)
+    g = an.run_density(rho).gradients["max_failure_index"]
+    hi, lo = (an.run_density(rho + s * 1e-5 * v, gradients=False).responses["max_failure_index"] for s in (1, -1))
+    assert g @ v == pytest.approx((hi - lo) / 2e-5, rel=1e-4)

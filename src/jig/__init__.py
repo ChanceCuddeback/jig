@@ -35,9 +35,14 @@ from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass
                         Inclusion, MaxFailureIndex, MaxTemperature, MaxVonMises, MeanTemperature, Minimize, Reaction, ReactionForce,
                         ReactionMoment, Region, RemoteLoad, Response, Spring, StressResponse, Volume)
 from .physics.base import Condition, Physics, PhysicsSolver
+from .physics.coolant import (ConjugateHeat, CoolantChannel, CoolantOutletTemperature, CoolantPressureDrop,
+                              Fluid)
 from .physics.elasticity import Elasticity
 from .physics.heat import Convection, FixedTemperature, HeatConduction, HeatSource
 from .physics.linear import LinearVoxelSolver
+from .physics.loads import AeroPressure, Pressure, Profile, SurfaceLoads
+from .physics.nozzle import Gas, Nozzle, NozzleHeat, NozzlePressure
+from .physics.surface import SurfaceField, SurfaceFilm, SurfacePressure
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 from .refine import refine
@@ -54,6 +59,10 @@ __all__ = [
     "MaxVonMises", "MaxFailureIndex",
     "Response", "StressResponse", "MeanTemperature", "MaxTemperature",
     "Thermal", "FixedTemperature", "HeatSource", "Convection",
+    "Pressure", "AeroPressure", "Profile", "SurfaceLoads",
+    "Fluid", "CoolantChannel", "ConjugateHeat", "CoolantOutletTemperature", "CoolantPressureDrop",
+    "Gas", "Nozzle", "NozzleHeat", "NozzlePressure",
+    "SurfaceFilm", "SurfacePressure", "SurfaceField",
     "Physics", "PhysicsSolver", "LinearVoxelSolver", "Condition", "Elasticity", "HeatConduction",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",

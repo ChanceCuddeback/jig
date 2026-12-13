@@ -37,6 +37,12 @@ Material fields (``Model``) a solver may read and return partials for:
 ``scale``   (Ne, Q)  elasticity's own weights, made from ``fill``.
 
 States are ``(C, n)`` arrays, one row per load case of the study.
+
+**Inputs** (``INPUTS``) are the states through which a physics feeds jig's
+own without either knowing the other: ``heat_input`` (C, Nn), mW put into each
+node, which heat conduction adds to its sources, and ``force_input``
+(C, 3 Nn), N, which elasticity adds to its loads.  Any number of physics may
+provide one; their values are summed.
 """
 
 from __future__ import annotations
@@ -55,6 +61,16 @@ if TYPE_CHECKING:  # pragma: no cover
 
 #: The material fields a partial may be taken with respect to.
 MATERIAL_FIELDS = ("fill", "vol", "ws", "scale")
+
+#: States that several physics may provide, summed: name -> the physics of
+#: jig's that takes it (switched on if the study does not have it).
+INPUTS = {"heat_input": "HeatConduction", "force_input": "Elasticity"}
+
+
+def add_states(states: dict, new: dict) -> None:
+    """Put a physics' states ``new`` with the others, summing the ``INPUTS``."""
+    for k, v in new.items():
+        states[k] = states[k] + v if k in INPUTS and k in states else v
 
 
 @dataclass
@@ -122,6 +138,11 @@ class PhysicsSolver(ABC):
         """Per-element fields (Ne,) to plot and record, by name."""
         return {}
 
+    def warnings(self, states: dict) -> list[str]:
+        """Where the run just made left the range its model is valid in, one
+        sentence each: reported with the results (``Evaluation.warnings``)."""
+        return []
+
 
 def study_physics(study) -> list[Physics]:
     """The physics a study needs, in the order they run: the ones on
@@ -133,11 +154,15 @@ def study_physics(study) -> list[Physics]:
 
     active = list(study.physics)
     names = [p.kind for p in active]
+    wanted = []
     for c in study.conditions:
         cls = node_class(c.physics) if c.physics else None
         if cls is None or not issubclass(cls, Physics):
             raise ModelError(f"condition {c.kind} names the physics {c.physics!r}, which is not a "
                              "known Physics class")
+        wanted.append((c, cls))
+    # A subclass does its parent's job too, so the most derived come first.
+    for c, cls in sorted(wanted, key=lambda w: -len(w[1].__mro__)):
         if not any(isinstance(p, cls) for p in active):
             try:
                 active.append(cls())
@@ -145,6 +170,10 @@ def study_physics(study) -> list[Physics]:
                 raise ModelError(f"condition {c.kind} needs {cls.kind}, which has no default "
                                  f"settings; add it to Study.physics ({e})") from None
             names.append(cls.kind)
+    for name, reader in INPUTS.items():
+        cls = node_class(reader)
+        if any(name in p.provides for p in active) and not any(isinstance(p, cls) for p in active):
+            active.append(cls())
     needed = {s for r in study.responses() for s in r.reads}
     provided = {s for p in active for s in p.provides}
     if "displacement" not in provided and (
@@ -154,7 +183,7 @@ def study_physics(study) -> list[Physics]:
     provider: dict[str, Physics] = {}
     for p in active:
         for s in p.provides:
-            if s in provider:
+            if s in provider and s not in INPUTS:
                 raise ModelError(f"both {provider[s].kind} and {p.kind} provide {s!r}; "
                                  "a study can have one physics per state")
             provider[s] = p
@@ -172,9 +201,8 @@ def study_physics(study) -> list[Physics]:
     order: list[Physics] = []
     waiting = list(active)
     while waiting:
-        done = {s for p in order for s in p.provides}
         ready = [p for p in waiting
-                 if all(s in done or s not in provider for s in (*p.reads, *p.uses))]
+                 if not any(s in q.provides for q in waiting for s in (*p.reads, *p.uses))]
         if not ready:
             raise ModelError(f"{[p.kind for p in waiting]} need each other's states.  Two-way "
                              "coupling has to be one physics that provides them all")

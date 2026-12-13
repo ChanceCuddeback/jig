@@ -18,7 +18,7 @@ import numpy as np
 from .errors import ModelError
 from .expr import Node
 from .geometry import Shape
-from .physics.fem import VON_MISES, StressMeasure
+from .physics.fem import VON_MISES, StressMeasure, shape_functions
 
 
 # ---------------------------------------------------------------------------
@@ -372,6 +372,11 @@ class StressResponse(Response):
         """The stress measure for ``material``, in grid axes."""
         raise NotImplementedError
 
+    def softening(self, material):
+        """The ``Thermal`` whose ``strength`` table the measure is divided by
+        where the study has a temperature, or None."""
+        return None
+
 
 @dataclass(eq=False)
 class MaxVonMises(StressResponse):
@@ -400,13 +405,21 @@ class MaxFailureIndex(StressResponse):
     criterion as an inverse strength ratio (theory manual §8.1), which reads
     sigma / Xk under uniaxial tension along material axis k, |sigma| / Xck
     under compression and tau / Xkl under shear.  See ``StressResponse`` for
-    the options."""
+    the options.
+
+    Where the study has a temperature and the material a strength table
+    (``Thermal.strength``), the index is over the strength left at each
+    point's temperature."""
 
     unit: ClassVar[str] = ""
     name: str = "max_failure_index"
 
     def measure(self, material):
         return material.strength_measure()
+
+    def softening(self, material):
+        thermal = getattr(material, "thermal", None)
+        return thermal if thermal is not None and thermal.strength is not None else None
 
 
 @dataclass(eq=False)
@@ -442,10 +455,12 @@ class MaxTemperature(Response):
     ``case`` alone) and, with ``within``, inside that shape.
 
     The value is a P-norm of the temperature's rise over the coldest one
-    the conditions impose, weighted by how much material surrounds each
-    node, and scaled like a ``StressResponse`` to track the true peak
-    (theory manual §7.7).  ``Evaluation.peaks`` holds the true peak: for a
-    shape, the hottest node that touches material."""
+    the conditions impose, at the points where a ``StressResponse`` reads
+    stress, weighted by how full of material each is, and scaled like a
+    ``StressResponse`` to track the true peak (theory manual §7.7).
+    ``Evaluation.peaks`` holds the true peak: for a shape, the hottest point
+    inside the material.  Nodes are not read, because those just outside a
+    heated surface continue the gradient beyond it."""
 
     unit: ClassVar[str] = "degC"
     reads: ClassVar[tuple] = ("temperature",)
@@ -468,34 +483,29 @@ class MaxTemperature(Response):
     def evaluate(self, view):
         P, q, k = self.P, self.relax, view.cases(self)
         base = self.aggregate_base(view.discretization.study)
-        T = view.states["temperature"]
-        w, nodes = view.node_fill()
-        keep = np.ones(len(w))
+        d, T = view.discretization, view.states["temperature"]
+        shape = view.kind == "shape"
+        N = shape_functions(d.xi_sub if shape else np.zeros((1, 3)))        # (S, 8)
+        w = np.maximum(view.fill, 1e-9)                                     # (Ne, S)
+        keep = np.ones(w.shape)
         if self.within is not None:
-            keep[self.within.evaluate(view.discretization.nodes) > 0] = 0.0
+            keep[self.within.evaluate(d.sub_points if shape else d.centers).reshape(w.shape) > 0] = 0.0
             if not keep.any():
-                raise ModelError(f"{self.label}: no grid nodes inside its shape `within`")
-        touched = np.zeros(len(w))          # nodes of an element at least 5% full, as for stress
-        touched[nodes[view.vol >= 0.05]] = 1.0
-        touched *= keep
-        w = np.maximum(w, 1e-9)
-        rise = np.maximum(T[k] - base, 0.0)                         # (c, Nn)
+                raise ModelError(f"{self.label}: no sample points inside its shape `within`")
+        rise = np.maximum(T[k][:, d.element_nodes] @ N.T - base, 0.0)       # (c, Ne, S)
         s = keep * w ** q * rise
         smax = s.max()
-        if view.kind == "shape":
-            peak = base + float((touched * rise).max())
-        else:
-            peak = base + float(smax)
+        peak = base + float((keep * (w >= 0.5) * rise).max() if shape else smax)
         dT = np.zeros_like(T)
         if smax <= 0:
             return base, {"temperature": dT}, peak
         ratio = s / smax
         A = np.sum(ratio ** P)
         value = base + view.scale * smax * A ** (1.0 / P)
-        ds = view.scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)
-        dT[k] = ds * keep * w ** q * (rise > 0)
-        dw = (ds * keep * q * w ** (q - 1.0) * rise).sum(0)
-        return value, {"temperature": dT, "vol": view.node_fill_vjp(dw)}, peak
+        ds = view.scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0) * keep
+        for row, g in zip(k, (ds * w ** q) @ N):
+            dT[row] = np.bincount(d.element_nodes.ravel(), g.ravel(), minlength=d.grid.n_nodes)
+        return value, {"temperature": dT, "fill": (ds * q * w ** (q - 1.0) * rise).sum(0)}, peak
 
 
 # ---------------------------------------------------------------------------

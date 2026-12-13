@@ -199,6 +199,21 @@ def face_loads(nodes: np.ndarray, faces: np.ndarray, traction) -> np.ndarray:
     return out.ravel()
 
 
+def add_film(mesh: "TetMesh", ke: np.ndarray, faces: np.ndarray, h: float) -> None:
+    """Add a film of coefficient ``h``, mW/(mm^2 K), on the boundary ``faces``
+    to the element matrices ``ke`` (E, 10, 10): h int N_a N_b dA, consistent.
+    (Lumped, it read a cooled bore 5 K of 108 K off.)"""
+    N, dN = triangle_functions(TRI_L)
+    X = mesh.nodes[faces]
+    nA = np.cross(np.einsum("qa,fai->fqi", dN[:, :, 0], X), np.einsum("qa,fai->fqi", dN[:, :, 1], X))
+    m = h * np.einsum("qa,qb,fq,q->fab", N, N, np.linalg.norm(nA, axis=-1), TRI_W)
+    every, owner = boundary_faces(mesh)
+    at = {tuple(f): e for f, e in zip(every[:, :3].tolist(), owner)}
+    el = np.array([at[tuple(f)] for f in faces[:, :3].tolist()])
+    local = np.argmax(mesh.tets[el][:, None, :] == faces[:, :, None], axis=2)          # (F, 6)
+    np.add.at(ke, (el[:, None, None], local[:, :, None], local[:, None, :]), m)
+
+
 def face_areas(nodes: np.ndarray, faces: np.ndarray) -> np.ndarray:
     """Area of each 6-node face (F,), curved faces included."""
     _, dN = triangle_functions(TRI_L)
@@ -347,10 +362,11 @@ class TetConduction:
 
     ``k`` (3,) or (E, 3): conductivity along the grid axes, mW/(mm K).
     ``fixed``: nodes held at a temperature.  ``film``: each node's
-    conductance to the ambient, mW/K, (N,) or None."""
+    conductance to the ambient, mW/K, (N,) or None.  ``surface_films``: pairs
+    (boundary faces, coefficient) as ``add_film`` takes them."""
 
     def __init__(self, mesh: TetMesh, k: np.ndarray, fixed: np.ndarray,
-                 film: np.ndarray | None = None, solver: str | None = None):
+                 film: np.ndarray | None = None, solver: str | None = None, surface_films: list = ()):
         self.mesh, self.n = mesh, mesh.n_nodes
         self.fixed = np.unique(np.asarray(fixed, np.int64))
         self.film = film
@@ -359,6 +375,8 @@ class TetConduction:
             raise ModelError("a tetrahedron is inverted (Jacobian <= 0 at a Gauss point)")
         k = np.broadcast_to(np.asarray(k, float), (mesh.n_elements, 3))
         self.ke = np.einsum("egai,ei,egbi,eg->eab", dNdx, k, dNdx, det * GAUSS_W, optimize=True)
+        for faces, h in surface_films:
+            add_film(mesh, self.ke, faces, h)
         self.free = np.setdiff1d(np.arange(self.n), self.fixed)
         self.solver = resolve_solver(solver)
         self._factor = None
@@ -368,7 +386,7 @@ class TetConduction:
             self._factor.factor(self.ke.ravel(), film)
 
     def apply(self, T: np.ndarray) -> np.ndarray:
-        """``K T`` of the elements alone (no films), (N,)."""
+        """``K T`` of the elements and their ``surface_films``, without ``film``, (N,)."""
         fe = np.einsum("eab,eb->ea", self.ke, T[self.mesh.tets])
         return np.bincount(self.mesh.tets.ravel(), fe.ravel(), minlength=self.n)
 

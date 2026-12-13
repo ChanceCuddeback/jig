@@ -31,14 +31,20 @@ AXES = "xyz"
 
 @dataclass(eq=False)
 class Thermal(Node):
-    """Thermal properties of a material, constant with temperature.
+    """Thermal properties of a material.
 
     ``conductivity`` in W/(m K) and ``expansion``, the linear coefficient in
     1/K: one number, or one per material axis (1, 2, 3) for an
-    ``OrthotropicMaterial``."""
+    ``OrthotropicMaterial``.  Both are constant with temperature.
+
+    ``strength``: how the strength falls with temperature, as pairs
+    ``(deg C, fraction of the material's strength values)`` with increasing
+    temperatures, linear between them and constant beyond.  ``MaxFailureIndex``
+    uses it where the study has a temperature.  Stiffness does not change."""
 
     conductivity: float | tuple
     expansion: float | tuple = 0.0
+    strength: tuple | None = None
 
     def __post_init__(self):
         for f in ("conductivity", "expansion"):
@@ -53,6 +59,24 @@ class Thermal(Node):
             setattr(self, f, v)
         if np.min(self.conductivity) <= 0:
             raise ModelError(f"Thermal: conductivity must be positive, not {self.conductivity}")
+        if self.strength is not None:
+            self.strength = tuple((float(T), float(f)) for T, f in self.strength)
+            T, f = np.array(self.strength).reshape(-1, 2).T
+            if not len(T) or np.any(np.diff(T) <= 0) or np.min(f) <= 0:
+                raise ModelError("Thermal: strength is pairs (deg C, fraction) with increasing temperatures "
+                                 f"and positive fractions, not {self.strength}")
+
+    def strength_factor(self, T, xp=np):
+        """The fraction of the strength left at temperatures ``T`` (deg C);
+        ``xp`` is numpy or jax.numpy."""
+        at, f = np.array(self.strength).T
+        return xp.interp(T, at, f)
+
+    def strength_slope(self, T) -> np.ndarray:
+        """d(``strength_factor``)/dT, 1/K."""
+        at, f = np.array(self.strength).T
+        slope = np.concatenate([[0.0], np.diff(f) / np.diff(at), [0.0]])
+        return slope[np.searchsorted(at, T, side="right")]
 
     def per_axis(self) -> tuple[np.ndarray, np.ndarray]:
         """``(conductivity, expansion)``, each (3,), in material axes."""

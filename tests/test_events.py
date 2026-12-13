@@ -89,6 +89,24 @@ def test_optimize_stream_follows_the_icd():
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.final.fields["rho"])
 
 
+def test_warnings_reach_evaluations_checks_and_the_result(capsys):
+    """1.8: a channel in the transition to turbulence says so everywhere the
+    design is reported, and nowhere else."""
+    from test_coolant import block
+    study = block(0.0165, d=jig.Param("d", 6.0, bounds=(5.5, 6.5)))
+    study.constraints = [study.monitor.pop(0) <= 30.0]
+    seen = []
+    res = jig.optimize(study, rounds=1, maxiter=1, on_event=seen.append, check_voxel=2.0, check_rounds=0)
+    check_stream(seen, res.history)
+    for kind in ("evaluation", "check"):
+        found = [e.data["warnings"] for e in seen if e.type == kind]
+        assert found and all("transition" in w[0] for w in found)
+    assert "transition" in seen[-1].data["result"]["warnings"][0]
+    assert "OUTSIDE ITS RANGE" in res.report() and "outside its range" in capsys.readouterr().out
+    _, plain = run_optimize()
+    assert not any("warnings" in e.data for e in plain)
+
+
 def test_optimize_with_a_check_streams_checks_and_targets():
     """1.3: ``optimize(check_voxel=...)`` emits a ``check`` per check, with the
     design's values, and its rounds carry the targets they aim at."""

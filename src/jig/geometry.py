@@ -15,6 +15,8 @@ gradients where parts meet.
 
 from __future__ import annotations
 
+import functools
+import operator
 from dataclasses import dataclass, field
 from typing import Sequence
 
@@ -22,7 +24,7 @@ import numpy as np
 
 from .errors import ModelError
 from . import ad
-from .expr import EvalContext, Expr, Node, as_expr, evaluate
+from .expr import Const, EvalContext, Expr, Node, as_expr, evaluate
 
 Vec3 = tuple  # tuple[Expr, Expr, Expr]
 _AXES = {"x": 0, "y": 1, "z": 2}
@@ -267,6 +269,227 @@ class Shell(Shape):
 
 def union(*shapes: Shape, blend=0.0) -> Union:
     return Union(list(shapes), as_expr(blend))
+
+
+# ---------------------------------------------------------------------------
+# Turned, swept and periodic shapes
+# ---------------------------------------------------------------------------
+
+def _on_axis(radius) -> bool:
+    return isinstance(radius, Const) and radius.value == 0.0
+
+
+@dataclass(eq=False)
+class Revolve(Shape):
+    """A body of revolution: a closed polygon turned about a grid ``axis``
+    through ``center``.
+
+    ``profile``: the polygon's corners ``(position along the axis, radius)``,
+    in order, the last joined to the first; each may be a Param.  Sides that
+    lie on the axis are not surface, so a solid body starts and ends at
+    radius 0.  The distance is exact.  A curved contour is a polygon with
+    many corners."""
+
+    profile: tuple
+    axis: str = "z"
+    center: Vec3 = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        self.profile = tuple((as_expr(x), as_expr(r)) for x, r in self.profile)
+        self.center = _vec3(self.center)
+        if len(self.profile) < 3:
+            raise ModelError("Revolve: the profile needs at least three corners")
+        if self.axis not in _AXES:
+            raise ModelError(f"Revolve: axis must be 'x', 'y' or 'z', not {self.axis!r}")
+
+    def sdf(self, ctx, p):
+        ops, a = ctx.ops, _AXES[self.axis]
+        q = _sub(p, self.center, ctx)
+        x, r = q[a], ops.length(*[q[i] for i in range(3) if i != a])
+        ends = [(evaluate(px, ctx), evaluate(pr, ctx)) for px, pr in self.profile]
+        corners = [tuple(ops.value(v) for v in end) for end in ends]
+        xv, rv = ops.value(x), ops.value(r)
+        sides, crossings = [], 0
+        for k, (_, rb) in enumerate(self.profile):
+            if _on_axis(rb) and _on_axis(self.profile[k - 1][1]):
+                continue
+            sides.append(k)
+            # Does a ray from the point away from the axis cross this side?
+            (xb, yb), (xc, yc) = corners[k], corners[k - 1]
+            spans = (xc > xv) != (xb > xv)
+            at = yc + (yb - yc) * (xv - xc) / ops.xp.where(xb == xc, 1.0, xb - xc)
+            crossings = crossings + 1 * (spans & (at > rv))
+        near = _nearest(ops, [_to_section((xv, rv), corners[k - 1], corners[k])[0] for k in sides])
+        c, b = [[ops.pick([ends[k - back][i] for k in sides], near) for i in range(2)] for back in (1, 0)]
+        square, _ = _to_section((x, r), c, b, ops.clip)
+        return ops.sqrt(square + 1e-12) * (1.0 - 2.0 * (crossings % 2))
+
+
+@dataclass(eq=False)
+class Sweep(Shape):
+    """A polyline ``path`` swept by a ball of ``radius``, one number or one
+    per point with linear variation between: a round channel or a tube's
+    outside.  Where the radius varies the distance is to the nearest section
+    of the centreline, good for gentle tapers."""
+
+    path: tuple
+    radius: Expr | tuple
+
+    def __post_init__(self):
+        self.path = tuple(_vec3(p) for p in self.path)
+        self.radius = _per_point(self.radius, self.path, "Sweep", "radius")
+
+    def sdf(self, ctx, p):
+        path = [[evaluate(c, ctx) for c in q] for q in self.path]
+        return _along_path(ctx, path, p, [evaluate(r, ctx) for r in self.radius])
+
+
+@dataclass(eq=False)
+class RectSweep(Shape):
+    """A rectangular channel along a polyline ``path`` in a plane.
+
+    ``normal``: the direction across the channel, perpendicular to the plane
+    the path lies in.  ``width`` is measured along it; ``height`` across the
+    path within the plane, one number or one per point.  A cooling channel
+    that follows a chamber's contour has its path in the plane through the
+    axis, so its width is around the chamber and its height is radial.  In the
+    plane, joints and ends are round."""
+
+    path: tuple
+    width: Expr
+    height: Expr | tuple
+    normal: tuple = (0.0, 0.0, 1.0)
+
+    def __post_init__(self):
+        self.path, self.width = tuple(_vec3(p) for p in self.path), as_expr(self.width)
+        self.height = _per_point(self.height, self.path, "RectSweep", "height")
+        n = np.array([float(v) for v in self.normal])
+        if not np.linalg.norm(n) > 0:
+            raise ModelError("RectSweep: normal must be a nonzero vector")
+        self.normal = tuple(float(v) for v in n / np.linalg.norm(n))
+
+    def sdf(self, ctx, p):
+        ops, n = ctx.ops, self.normal
+
+        def flat(q):
+            """``q`` projected onto the plane through the origin, and its height over it."""
+            over = q[0] * n[0] + q[1] * n[1] + q[2] * n[2]
+            return [q[i] - over * n[i] for i in range(3)], over
+        path = [flat([evaluate(c, ctx) for c in q]) for q in self.path]
+        q, over = flat(p)
+        inside = _along_path(ctx, [a for a, _ in path], q, [evaluate(h, ctx) * 0.5 for h in self.height])
+        across = ops.abs_(over - path[0][1]) - evaluate(self.width, ctx) * 0.5
+        return (ops.length(ops.maximum(inside, 0.0), ops.maximum(across, 0.0))
+                + ops.minimum(ops.maximum(inside, across), 0.0))
+
+
+def _per_point(value, path, kind, what) -> tuple:
+    if len(path) < 2:
+        raise ModelError(f"{kind}: the path needs at least two points")
+    value = tuple(as_expr(v) for v in value) if isinstance(value, (list, tuple)) else (as_expr(value),) * len(path)
+    if len(value) != len(path):
+        raise ModelError(f"{kind}: {what} is one number or one per point of the path "
+                         f"({len(path)}), not {len(value)}")
+    return value
+
+
+def _to_section(p, a, b, clip=None):
+    """Squared distance from ``p`` to the line from ``a`` to ``b``, and where
+    along it (0 to 1) the nearest point is."""
+    e, w = [v - u for u, v in zip(a, b)], [q - u for u, q in zip(a, p)]
+    t = functools.reduce(operator.add, [u * v for u, v in zip(w, e)]) / sum(v * v for v in e)
+    t = t.clip(0.0, 1.0) if clip is None else clip(t, 0.0, 1.0)
+    gap = [u - v * t for u, v in zip(w, e)]
+    return functools.reduce(operator.add, [d * d for d in gap]), t
+
+
+def _nearest(ops, distances):
+    """Which of ``distances`` (plain arrays) is least, per point.  The
+    distance is then worked out, with its gradient, for that section alone:
+    the derivative of a minimum is that of whichever is least."""
+    return ops.xp.argmin(ops.xp.stack(distances), axis=0)
+
+
+def _along_path(ctx, path, p, radius):
+    """Distance from ``p`` to the polyline ``path`` less the radius there."""
+    ops = ctx.ops
+    at, pv, rv = [[ops.value(c) for c in q] for q in path], [ops.value(c) for c in p], [ops.value(r) for r in radius]
+    each = []
+    for k in range(len(path) - 1):
+        square, t = _to_section(pv, at[k], at[k + 1])
+        each.append(ops.xp.sqrt(square + 1e-12) - (rv[k] + (rv[k + 1] - rv[k]) * t))
+    near = _nearest(ops, each)
+    a, b = [[ops.pick([q[i] for q in some], near) for i in range(3)] for some in (path[:-1], path[1:])]
+    ra, rb = ops.pick(radius[:-1], near), ops.pick(radius[1:], near)
+    square, t = _to_section(p, a, b, ops.clip)
+    return ops.sqrt(square + 1e-12) - (ra + (rb - ra) * t)
+
+
+@dataclass(eq=False)
+class PolarArray(Shape):
+    """``count`` copies of a shape, evenly spaced around a grid ``axis``
+    through ``center`` (fixed numbers).  Each point sees only the copy of the
+    sector it lies in, so the child must stay inside its own sector and be
+    centred on it; its first copy is where it is drawn, around ``angle``
+    degrees (from the next axis in x, y, z order)."""
+
+    child: Shape
+    count: int
+    axis: str = "z"
+    center: tuple = (0.0, 0.0, 0.0)
+    angle: float = 0.0
+
+    def __post_init__(self):
+        self.center = tuple(float(v) for v in self.center)
+        if self.axis not in _AXES or int(self.count) != self.count or self.count < 1:
+            raise ModelError(f"PolarArray: needs an axis 'x', 'y' or 'z' and a whole count of at least 1, "
+                             f"not {self.axis!r} and {self.count}")
+
+    def sdf(self, ctx, p):
+        ops, a = ctx.ops, _AXES[self.axis]
+        i, j = (a + 1) % 3, (a + 2) % 3
+        u, v = p[i] - self.center[i], p[j] - self.center[j]
+        step, first = 2 * np.pi / self.count, np.radians(self.angle)
+        turn = step * ops.xp.round((ops.xp.arctan2(ops.value(v), ops.value(u)) - first) / step)
+        c, s = ops.xp.cos(turn), ops.xp.sin(turn)
+        q = list(p)
+        q[i], q[j] = u * c + v * s + self.center[i], v * c - u * s + self.center[j]
+        return self.child.sdf(ctx, tuple(q))
+
+
+@dataclass(eq=False)
+class Gyroid(Shape):
+    """A gyroid of period ``cell``: a wall of ``thickness`` that divides space
+    into two separate channels, as compact heat exchangers use.
+
+    With ``side`` 1 or -1 it is instead the space on that side of the wall's
+    middle surface, less half the thickness: one of the two channels, for
+    selecting the surface one fluid wets.
+
+    The distance is the level function over its gradient's size, right to
+    first order at the middle surface: a wall a tenth of the cell thick comes
+    out about 4% thin, and a thinner one closer.  Combine it with a box to bound it."""
+
+    cell: Expr
+    thickness: Expr
+    side: int = 0
+    center: Vec3 = (0.0, 0.0, 0.0)
+
+    def __post_init__(self):
+        self.cell, self.thickness, self.center = as_expr(self.cell), as_expr(self.thickness), _vec3(self.center)
+        if self.side not in (-1, 0, 1):
+            raise ModelError(f"Gyroid: side must be 0 (the wall), 1 or -1 (a channel), not {self.side}")
+
+    def sdf(self, ctx, p):
+        ops = ctx.ops
+        k = 2.0 * np.pi / evaluate(self.cell, ctx)
+        q = [c * k for c in _sub(p, self.center, ctx)]
+        s, c = [ops.sin(v) for v in q], [ops.cos(v) for v in q]
+        f = s[0] * c[1] + s[1] * c[2] + s[2] * c[0]
+        g = ops.length(c[0] * c[1] - s[2] * s[0], c[1] * c[2] - s[0] * s[1], c[2] * c[0] - s[1] * s[2])
+        d = f / (g * k + 1e-3 * k)
+        half = evaluate(self.thickness, ctx) * 0.5
+        return ops.abs_(d) - half if self.side == 0 else half - d * float(self.side)
 
 
 @dataclass(eq=False)
