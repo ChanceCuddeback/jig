@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* **`jig-view` colours any field against its own limit.** `--field NAME`
+  chooses `von_mises`, `failure_index`, `temperature` or a field of a
+  user's own physics, and `--range LOW HIGH` fixes the scale. The scale
+  ended at the lowest limit in MPa, whatever it limited, so a 0.1 MPa
+  pressure drop drew a whole part red. Responses now name the field they are
+  the peak of (`Response.peak_of`), and run events carry it (schema 1.9). A
+  study with a `MaxFailureIndex` also records the field `failure_index`.
+  Without `--field`, a field with a limit is shown ahead of one without.
 * **Dual contouring follows Ju et al. (2002).** Each edge crossing is now
   the root of the SDF on the edge (Illinois method), not the linear
   interpolation of the two samples, and the QEF drops singular values

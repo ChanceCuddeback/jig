@@ -6,12 +6,13 @@ run is still going, or replays one that has finished::
     uv run examples/bracket_generative/bracket_generative.py --record runs     # one terminal
     uv run jig-view runs                                     # another
 
-The window shows the current design as a surface coloured by von Mises
-stress, the latest shape check (``generate``), and each response against its
+The window shows the current design as a surface coloured by one of the run's
+fields (von Mises stress, failure index, temperature, or a field of a user's
+own physics; ``--field``), the latest shape check (``generate``), and each response against its
 limit over the iterations.  When the run ends with a body-fitted check
 (``generate(validate=...)``), the check panel shows that instead: the
-surface of the tetrahedral mesh, coloured by its stress.  It reads only the run directory
-(``docs/icd.md``), so it works on a run in another process or copied from
+surface of the tetrahedral mesh, coloured by the same field.  It reads only
+the run directory (``docs/icd.md``), so it works on a run in another process or copied from
 another machine.
 
 Draws with PyVista, a core dependency, imported on first use.
@@ -47,13 +48,24 @@ AXES = {"x": 0, "y": 1, "z": 2}
 # Okabe-Ito: distinguishable with the common colour-vision deficiencies.
 PALETTE = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"]
 OVER_LIMIT = "#d62728"
-# The fields a surface is coloured by, the first one a run has, with the title
-# of the scale (docs/icd.md §5.3).
-COLOURS = {"von_mises": "von Mises (MPa)", "temperature": "temperature (degC)"}
+UNCOLOURED = "#cbd2d9"
+# jig's own fields (docs/icd.md §5.3) with the title of their scale, in the
+# order the viewer prefers them.  Any other field is titled by its name.
+TITLES = {"von_mises": "von Mises (MPa)", "failure_index": "failure index",
+          "temperature": "temperature (degC)"}
+FROM_ZERO = ("von_mises", "failure_index")     # no stress is zero; other scales start at the data
+# The field a response's limit applies to, for recordings from before schema
+# 1.9, which do not say.
+PEAK_OF = {"MaxVonMises": "von_mises", "MaxFailureIndex": "failure_index",
+           "MaxTemperature": "temperature"}
 
 
-def _colour(arrays) -> str | None:
-    return next((k for k in COLOURS if k in arrays), None)
+def field_names(arrays) -> list[str]:
+    """The names of the scalar fields an event carries besides the density,
+    jig's own first: one value per element, or per vertex of a validation."""
+    n = len(arrays["rho"] if "rho" in arrays else arrays["vertices"])
+    found = [k for k, a in arrays.items() if k != "rho" and np.shape(a) == (n,)]
+    return [k for k in TITLES if k in found] + [k for k in found if k not in TITLES]
 
 
 # ---------------------------------------------------------------------------
@@ -99,9 +111,9 @@ def surface(grid: dict, rho, values=None, level: float = 0.5, solid: float = 0.5
     img.point_data["rho"] = _to_nodes(r, np.mean).ravel(order="F")
     if values is not None:
         v, _ = whole_volume(grid, values)
-        kept = r >= solid
-        # What void adds to the maximum: no stress, or the coldest material.
-        low = 0.0 if name == "von_mises" or not kept.any() else float(v[kept].min())
+        kept = (r >= solid) & np.isfinite(v)
+        # What void adds to the maximum: no stress, or the lowest value in material.
+        low = 0.0 if name in FROM_ZERO or not kept.any() else float(v[kept].min())
         img.point_data[name] = low + _to_nodes(np.where(kept, v - low, 0.0), np.max).ravel(order="F")
     return img.contour([level], scalars="rho")
 
@@ -121,9 +133,18 @@ class RunView:
 
     ``feed`` takes events in order and only updates state; ``draw`` brings
     the window up to date with the latest of them.  Feeding many events and
-    drawing once is how the viewer keeps up with a fast run."""
+    drawing once is how the viewer keeps up with a fast run.
 
-    def __init__(self, off_screen: bool = False, window_size=(1600, 650)):
+    ``field`` is the field that colours the surfaces; by default the first
+    of ``field_names`` that a constraint limits, else the first.  ``clim``,
+    (low, high), fixes the colour scale; by default it ends at the field's
+    limit, with what is above it in red, or at the largest value."""
+
+    def __init__(self, off_screen: bool = False, window_size=(1600, 650),
+                 field: str | None = None, clim: tuple[float, float] | None = None):
+        if clim is not None and not clim[0] < clim[1]:
+            raise ValueError(f"the colour range must rise, got {clim[0]:g} to {clim[1]:g}")
+        self.field, self.clim = field, clim
         self.off_screen = off_screen
         self.window_size = window_size
         self.plotter = None
@@ -220,9 +241,54 @@ class RunView:
     def kind(self) -> str:
         return self.start["kind"]
 
-    def _stress_limit(self):
-        lims = [c["limit"] for c in self.start["constraints"] if c["unit"] == "MPa"]
-        return min(lims) if lims else None
+    def _responses_of(self, name: str) -> dict:
+        """The responses (label -> catalogue entry) that are the largest value
+        of the field ``name``, so that a limit on one holds for the field."""
+        old = int(self.start["version"].split(".")[1]) < 9
+        return {r["label"]: r for r in self.start["responses"]
+                if (PEAK_OF.get(r["kind"]) if old else r.get("field")) == name}
+
+    def field_limit(self, name: str) -> float | None:
+        """The lowest upper limit on the field ``name``, if it has one."""
+        peaks = self._responses_of(name)
+        return min((c["limit"] for c in self.start["constraints"]
+                    if c["sense"] == "<=" and c["label"] in peaks), default=None)
+
+    def coloured_by(self) -> str | None:
+        """The field that colours the surfaces."""
+        names = field_names(self.fields.arrays) if self.fields is not None else []
+        if self.field in names:
+            return self.field
+        return next((k for k in names if self.field_limit(k) is not None),
+                    names[0] if names else None)
+
+    def unknown_field(self) -> str | None:
+        """What is wrong with the ``field`` asked for, once the run shows it."""
+        if self.field is None or self.fields is None:
+            return None
+        names = field_names(self.fields.arrays)
+        return None if self.field in names else \
+            f"the run has no field {self.field!r}; it has {', '.join(names) or 'none'}"
+
+    def _title_of(self, name: str) -> str:
+        unit = next((r["unit"] for r in self._responses_of(name).values() if r["unit"]), "")
+        return TITLES.get(name) or (f"{name} ({unit})" if unit else name)
+
+    def _colour_range(self, name: str, values) -> tuple[tuple[float, float], bool]:
+        """The colour scale for ``values`` of the field ``name``, and whether
+        it ends at a limit."""
+        if self.clim is not None:
+            return self.clim, False
+        seen = values[np.isfinite(values)]
+        low, top = (float(seen.min()), float(seen.max())) if len(seen) else (0.0, 1.0)
+        limit = self.field_limit(name)
+        if limit is not None:
+            top = limit
+        if name in FROM_ZERO:
+            low = 0.0
+        if low >= top:               # one value everywhere, or all of it over the limit
+            low = top - (abs(top) or 1.0)
+        return (low, top), limit is not None
 
     # -- drawing -----------------------------------------------------------------
     def _build(self):
@@ -252,9 +318,9 @@ class RunView:
 
     def _mesh(self, view: str, ev, grid_id: str, solid: float, title: str):
         grid = self.grids[grid_id]
-        name = _colour(ev.arrays)
-        self._show(view, surface(grid, ev.arrays["rho"], ev.arrays[name] if name else None,
-                                 solid=solid, name=name or "von_mises"), title)
+        name = self.coloured_by()
+        self._show(view, surface(grid, ev.arrays["rho"], ev.arrays.get(name), solid=solid,
+                                 name=name), title)
 
     def validation_surface(self):
         """The body-fitted check's surface (``docs/icd.md`` §4.7) as a
@@ -263,8 +329,7 @@ class RunView:
         tri = np.asarray(a["triangles"], np.int64)
         faces = np.hstack([np.full((len(tri), 1), 3), tri]).ravel()
         mesh = _pyvista().PolyData(np.asarray(a["vertices"], float), faces)
-        name = _colour(a)
-        if name:
+        for name in field_names(a):
             mesh.point_data[name] = np.asarray(a[name], float)
         return mesh
 
@@ -274,19 +339,18 @@ class RunView:
         if mesh.n_points == 0:
             p.remove_actor(view)
         else:
-            name = _colour(mesh.point_data)
-            values = mesh.point_data[name] if name else None
-            # NaN (a validation's vertices that only an inclusion holds) is grey.
-            seen = values is not None and np.isfinite(values).any()
-            low, top = (float(np.nanmin(values)), float(np.nanmax(values))) if seen else (0.0, 1.0)
-            lim = self._stress_limit() if name in (None, "von_mises") else None
-            clim = (0.0, lim) if lim else (0.0 if name != "temperature" else low, top)
-            p.add_mesh(mesh, scalars=name, cmap="viridis" if name != "temperature" else "inferno",
-                       clim=clim, above_color=OVER_LIMIT if lim else None, name=view,
-                       nan_color="#cbd2d9",
-                       smooth_shading=True, reset_camera=False,
-                       scalar_bar_args={"title": COLOURS.get(name, ""), "vertical": False,
-                                        "n_labels": 3, "fmt": "%.0f", "color": "black"})
+            name = self.coloured_by()
+            if name in mesh.point_data:
+                clim, limited = self._colour_range(name, mesh.point_data[name])
+                # NaN (a validation's vertices that only an inclusion holds) is grey.
+                how = dict(scalars=name, cmap="viridis" if name != "temperature" else "inferno",
+                           clim=clim, above_color=OVER_LIMIT if limited else None,
+                           nan_color=UNCOLOURED,
+                           scalar_bar_args={"title": self._title_of(name), "vertical": False,
+                                            "n_labels": 3, "fmt": "%.4g", "color": "black"})
+            else:                    # this check does not carry the field
+                how = dict(color=UNCOLOURED, scalars=None)
+            p.add_mesh(mesh, name=view, smooth_shading=True, reset_camera=False, **how)
             if view not in self._framed and not (view == "check" and "model" in self._framed):
                 p.view_isometric()
                 p.reset_camera()
@@ -402,8 +466,9 @@ class RunView:
     def _status(self) -> str:
         s = self.start
         head = f"{s['name']} ({s['kind']}, {s['backend']})"
-        if self.error:
-            return f"{head}: viewer error: {self.error}"
+        error = self.error or self.unknown_field()
+        if error:
+            return f"{head}: viewer error: {error}"
         if self.finished is None:
             return f"{head}: running"
         f = self.finished.data
@@ -498,8 +563,10 @@ def show_live(view: RunView, events: queue.Queue, title: str = "jig", interval_m
 
 def watch(path, next_run: bool = False, delay: float = 0.0, poll: float = 0.25,
           screenshot=None, timeout: float | None = None,
-          since: datetime | None = None) -> RunView:
-    """Show a run, following it until it finishes.
+          since: datetime | None = None, field: str | None = None,
+          clim: tuple[float, float] | None = None) -> RunView:
+    """Show a run, following it until it finishes, coloured as ``RunView``
+    describes for ``field`` and ``clim``.
 
     With ``screenshot`` nothing is shown on screen: the run is read to its
     end and the final view saved to that file (PNG)."""
@@ -507,9 +574,11 @@ def watch(path, next_run: bool = False, delay: float = 0.0, poll: float = 0.25,
     reader = RunReader(run)
 
     if screenshot is not None:
-        view = RunView(off_screen=True)
+        view = RunView(off_screen=True, field=field, clim=clim)
         for ev in reader.follow(poll=poll, timeout=timeout):
             view.feed(ev)
+        if view.unknown_field():
+            raise ValueError(view.unknown_field())
         view.draw()
         view.plotter.screenshot(str(screenshot))
         return view
@@ -526,7 +595,7 @@ def watch(path, next_run: bool = False, delay: float = 0.0, poll: float = 0.25,
             events.put(e)
 
     threading.Thread(target=pump, daemon=True).start()
-    view = RunView()
+    view = RunView(field=field, clim=clim)
     while view.plotter is None:          # the layout depends on run.started and the grid
         ev = events.get()
         if isinstance(ev, Exception):
@@ -553,10 +622,17 @@ def main(argv=None) -> int:
                     help="how often to look for new events")
     ap.add_argument("--screenshot", metavar="FILE",
                     help="save the final view to FILE (PNG) instead of opening a window")
+    ap.add_argument("--field", metavar="NAME",
+                    help="the field that colours the surfaces, such as von_mises, failure_index, "
+                         "temperature or one of your own physics (default: one with a limit)")
+    ap.add_argument("--range", type=float, nargs=2, metavar=("LOW", "HIGH"),
+                    help="fix the colour scale, with nothing in red (default: up to the field's "
+                         "limit, with what is above it in red, or to its largest value)")
     args = ap.parse_args(argv)
     try:
         watch(args.path, next_run=args.next, delay=args.delay, poll=args.poll,
-              screenshot=args.screenshot, since=launched)
+              screenshot=args.screenshot, since=launched, field=args.field,
+              clim=tuple(args.range) if args.range else None)
     except (FileNotFoundError, TimeoutError, ValueError) as e:
         print(f"jig-view: {e}", file=sys.stderr)
         return 1

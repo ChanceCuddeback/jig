@@ -89,6 +89,19 @@ def test_optimize_stream_follows_the_icd():
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.final.fields["rho"])
 
 
+def test_a_response_names_the_field_its_limit_applies_to():
+    """1.9: only a peak of the whole field does."""
+    study = build_study(voxel=8.0)
+    half = G.box_between((0, 0, 0), (9, 9, 9))
+    study.monitor = [jig.MaxFailureIndex(), jig.MaxTemperature(),
+                     jig.MaxVonMises(name="half", within=half)]
+    field = {r["label"]: r.get("field") for r in E.response_catalog(study)}
+    assert field["max_von_mises"] == "von_mises" and field["max_temperature"] == "temperature"
+    assert field["max_failure_index"] == "failure_index"
+    assert field["mass"] is None and field["half"] is None
+    assert all("field" not in r for r in E.response_catalog(study) if r["label"] in ("mass", "half"))
+
+
 def test_warnings_reach_evaluations_checks_and_the_result(capsys):
     """1.8: a channel in the transition to turbulence says so everywhere the
     design is reported, and nowhere else."""

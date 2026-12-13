@@ -230,13 +230,16 @@ def test_jax_matches_numpy(kw):
     phi = study.geometry.evaluate(d.sub_points)
     for run in (lambda an: an.run(), lambda an: an.run_density(rho), lambda an: an.run_sdf(phi, study.geometry)):
         ea, eb = run(a), run(b)
-        assert set(ea.fields) == set(eb.fields) == {"rho", "von_mises", "temperature"}
+        assert set(ea.fields) == set(eb.fields) == {"rho", "von_mises", "failure_index", "temperature"}
         for label in ea.responses:
             assert eb.responses[label] == pytest.approx(ea.responses[label], rel=1e-7), label
             np.testing.assert_allclose(eb.gradients[label], ea.gradients[label], rtol=1e-5,
                                        atol=1e-7 * np.abs(ea.gradients[label]).max(), err_msg=label)
         for label in ea.peaks:
             assert eb.peaks[label] == pytest.approx(ea.peaks[label], rel=1e-7), label
+        for name in ea.fields:
+            np.testing.assert_allclose(eb.fields[name], ea.fields[name], err_msg=name,
+                                       atol=1e-7 * np.abs(ea.fields[name]).max())
         for name in ea.states:
             np.testing.assert_allclose(eb.states[name], ea.states[name], atol=1e-7 * np.abs(ea.states[name]).max())
 
@@ -397,8 +400,17 @@ def test_the_failure_index_is_over_the_strength_left():
     ev = study.evaluate(gradients=False, backend="numpy")
     ratio = ev.peaks["max_failure_index"] / (ev.peaks["max_von_mises"] / MAT.yield_strength)
     assert ratio == pytest.approx(1 / (0.9 - 0.4 * 0.5), rel=0.03)
+    # The recorded field is over the strength left too, and so is the body-fitted one.
+    T = ev.fields["temperature"]
+    left = np.interp(T, (20.0, 100.0, 200.0), (1.0, 0.9, 0.5))
+    in_part = ev.fields["rho"] > 0.5
+    np.testing.assert_allclose((ev.fields["failure_index"] * left * MAT.yield_strength)[in_part],
+                               ev.fields["von_mises"][in_part], rtol=0.05)
     assert any("the end of the material's table" in w for w in ev.warnings)      # 220 > 200
     v = jig.validate(study, size=3.0)
+    n = {k: v.surface_fields()[2][k] for k in ("failure_index", "temperature", "von_mises")}
+    np.testing.assert_allclose(n["failure_index"] * MAT.yield_strength * np.interp(
+        n["temperature"], (20.0, 100.0, 200.0), (1.0, 0.9, 0.5)), n["von_mises"], rtol=1e-9)
     assert v.responses["max_failure_index"] == pytest.approx(ev.peaks["max_failure_index"], rel=0.05)
     cold, far = softening_bar(None)
     cold.loads = [jig.Force(far, (6400.0, 0, 0))]

@@ -18,6 +18,7 @@ pv = pytest.importorskip("pyvista", reason="PyVista is not installed")
 
 import jig  # noqa: E402
 from jig import view as V  # noqa: E402
+from jig.events import Event  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bracket import build_study  # noqa: E402
@@ -159,7 +160,93 @@ def test_a_heat_run_is_coloured_by_temperature(tmp_path):
     s = V.surface(grid, v.fields.arrays["rho"], v.fields.arrays["temperature"], name="temperature")
     assert s.point_data["temperature"].min() >= 20.0 - 1e-3       # void never colours it
     assert "temperature" in v.validation_surface().point_data
+    assert v.coloured_by() == "temperature"
     assert v.plotter.screenshot(return_img=True).std() > 10
+
+
+def fake_view(responses, constraints, arrays, version="1.9", **kw) -> V.RunView:
+    """A view that has seen one evaluation with ``arrays``; nothing is drawn."""
+    v = V.RunView(off_screen=True, **kw)
+    v.feed(Event("run.started", "r", 0, 0.0, {
+        "version": version, "kind": "optimize", "responses": responses,
+        "constraints": constraints, "objective": {"label": "mass", "sense": "min"}}))
+    v.feed(Event("evaluation", "r", 1, 0.0, {"index": 0, "responses": {}}, arrays))
+    return v
+
+
+def response(label, kind, unit, **kw):
+    return {"label": label, "kind": kind, "unit": unit, "internal": False, **kw}
+
+
+def limit(label, value, unit, sense="<="):
+    return {"label": label, "sense": sense, "limit": value, "unit": unit}
+
+
+STRESS = response("s", "MaxVonMises", "MPa", field="von_mises")
+DROP = response("drop", "PressureDrop", "MPa")
+HOT = response("hot", "MaxTemperature", "degC", field="temperature")
+FIELDS = {"rho": np.ones(4), "von_mises": np.array([1.0, 2.0, 3.0, 40.0]),
+          "temperature": np.array([20.0, 30.0, 40.0, 50.0])}
+
+
+def test_only_a_limit_on_the_field_ends_its_scale():
+    """A 0.1 MPa pressure drop once became the stress limit, and the cooled
+    nozzle was drawn all red."""
+    v = fake_view([STRESS, DROP], [limit("drop", 0.1, "MPa")], FIELDS)
+    assert v.coloured_by() == "von_mises" and v.field_limit("von_mises") is None
+    assert v._colour_range("von_mises", FIELDS["von_mises"]) == ((0.0, 40.0), False)
+    v = fake_view([STRESS, DROP], [limit("drop", 0.1, "MPa"), limit("s", 30.0, "MPa"),
+                                   limit("s", 5.0, "MPa", ">=")], FIELDS)
+    assert v._colour_range("von_mises", FIELDS["von_mises"]) == ((0.0, 30.0), True)
+
+
+def test_the_view_prefers_a_field_with_a_limit():
+    v = fake_view([STRESS, HOT], [limit("hot", 45.0, "degC")], FIELDS)
+    assert v.coloured_by() == "temperature"
+    assert v._colour_range("temperature", FIELDS["temperature"]) == ((20.0, 45.0), True)
+    v = fake_view([STRESS, HOT], [limit("hot", 10.0, "degC")], FIELDS)      # all of it over
+    (low, top), limited = v._colour_range("temperature", FIELDS["temperature"])
+    assert low < top == 10.0 and limited
+    assert fake_view([STRESS, HOT], [limit("hot", 45.0, "degC")], FIELDS,
+                     field="von_mises").coloured_by() == "von_mises"
+
+
+def test_recordings_from_before_the_field_was_named_go_by_the_kind():
+    old = [{k: r[k] for k in r if k != "field"} for r in (STRESS, HOT)]
+    limits = [limit("s", 30.0, "MPa"), limit("hot", 45.0, "degC")]
+    v = fake_view(old, limits, FIELDS, version="1.8")
+    assert v.field_limit("von_mises") == 30.0 and v.field_limit("temperature") == 45.0
+    v = fake_view(old, limits, FIELDS)              # 1.9 without ``field``: a region's peak
+    assert v.field_limit("von_mises") is None
+
+
+def test_a_plugin_field_is_shown_by_name_with_its_limit():
+    arrays = {"rho": np.ones(4), "current": np.ones((4, 3)), "potential": np.array([0, 1, 2, np.nan])}
+    peak = response("peak", "mine.Peak", "V", field="potential")
+    v = fake_view([peak], [limit("peak", 1.5, "V")], arrays)
+    assert V.field_names(arrays) == ["potential"]            # a vector has no one colour
+    assert v.coloured_by() == "potential" and v._title_of("potential") == "potential (V)"
+    assert v._colour_range("potential", arrays["potential"]) == ((0.0, 1.5), True)
+    assert fake_view([], [], arrays)._title_of("potential") == "potential"
+
+
+def test_a_fixed_range_has_nothing_in_red():
+    v = fake_view([STRESS], [limit("s", 30.0, "MPa")], FIELDS, clim=(5.0, 10.0))
+    assert v._colour_range("von_mises", FIELDS["von_mises"]) == ((5.0, 10.0), False)
+    with pytest.raises(ValueError, match="must rise"):
+        V.RunView(clim=(2.0, 2.0))
+
+
+def test_an_unknown_field_is_named_with_what_there_is(recorded, tmp_path, capsys):
+    v = fake_view([STRESS], [], FIELDS, field="stress")
+    assert v.coloured_by() == "von_mises"
+    assert v.unknown_field() == "the run has no field 'stress'; it has von_mises, temperature"
+    _, runs = recorded
+    out = tmp_path / "x.png"
+    assert V.main([str(runs["optimize"]), "--screenshot", str(out), "--field", "stress"]) == 1
+    assert "no field 'stress'" in capsys.readouterr().err and not out.exists()
+    assert V.main([str(runs["optimize"]), "--screenshot", str(out), "--field", "von_mises",
+                   "--range", "0", "20"]) == 0
 
 
 def test_an_unread_constraint_is_not_called_over():

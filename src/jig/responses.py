@@ -168,6 +168,10 @@ class Response(Node):
     #: A smooth estimate of a peak, ``base + scale * aggregate``, whose
     #: ``scale`` the drivers recalibrate to the true peak (``peak``).
     aggregate: ClassVar[bool] = False
+    #: The element field (docs/icd.md §5.3) whose largest value this is, if it
+    #: is one, such as ``"von_mises"``: the viewer then colours that field up
+    #: to this response's limit, and red above it.
+    peak_of: ClassVar[str] = ""
 
     def evaluate(self, view) -> tuple:
         """``(value, {name: partial}, peak)`` from a ``ResponseView``: the
@@ -386,6 +390,7 @@ class MaxVonMises(StressResponse):
     ``StressResponse`` for the options."""
 
     unit: ClassVar[str] = "MPa"
+    peak_of: ClassVar[str] = "von_mises"
     name: str = "max_von_mises"
 
     _legacy_fields = ("scale",)   # stored on the response before 0.2; ignored on load
@@ -412,6 +417,7 @@ class MaxFailureIndex(StressResponse):
     point's temperature."""
 
     unit: ClassVar[str] = ""
+    peak_of: ClassVar[str] = "failure_index"
     name: str = "max_failure_index"
 
     def measure(self, material):
@@ -465,6 +471,7 @@ class MaxTemperature(Response):
     unit: ClassVar[str] = "degC"
     reads: ClassVar[tuple] = ("temperature",)
     aggregate: ClassVar[bool] = True
+    peak_of: ClassVar[str] = "temperature"
 
     P: float = 8.0
     relax: float = 0.5

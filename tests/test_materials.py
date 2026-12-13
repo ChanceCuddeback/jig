@@ -245,6 +245,7 @@ def test_failure_index_of_an_isotropic_material_is_von_mises_over_yield():
                                                                   rel=1e-12)
         assert ev.peaks["max_failure_index"] == pytest.approx(ev.peaks["max_von_mises"] / y,
                                                               rel=1e-12)
+        np.testing.assert_allclose(ev.fields["failure_index"], ev.fields["von_mises"] / y, rtol=1e-12)
         g = ev.gradients["max_von_mises"] / y
         np.testing.assert_allclose(ev.gradients["max_failure_index"], g, rtol=1e-10,
                                    atol=1e-12 * np.abs(g).max())

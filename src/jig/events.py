@@ -39,7 +39,7 @@ from typing import Any, TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.8"
+SCHEMA_VERSION = "1.9"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
@@ -293,8 +293,13 @@ def fields_of(ev) -> dict:
 
 
 def response_catalog(study, internal=()) -> list:
+    """``run.started``'s ``responses``.  ``field`` is left out for a response
+    that reads only part of the part (``within``): its limit does not hold for
+    the rest of the field."""
     return [{"label": r.label, "kind": r.kind, "unit": type(r).unit,
-             "internal": r.label in internal} for r in study.responses()]
+             "internal": r.label in internal,
+             **({"field": r.peak_of} if r.peak_of and getattr(r, "within", None) is None else {})}
+            for r in study.responses()]
 
 
 def constraint_data(constraints) -> list:

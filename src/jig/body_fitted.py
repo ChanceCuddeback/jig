@@ -62,8 +62,8 @@ from .physics.fem import VON_MISES
 from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
                           face_loads, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
                           TRI_L, TRI_W)
-from .responses import (Compliance, Displacement, Mass, MaxTemperature, MeanTemperature, ReactionForce,
-                        ReactionMoment, StressResponse, Volume)
+from .responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxTemperature,
+                        MeanTemperature, ReactionForce, ReactionMoment, StressResponse, Volume)
 
 AXES = {"x": 0, "y": 1, "z": 2}
 
@@ -75,7 +75,8 @@ class Validation(Evaluation):
     ``responses``/``peaks``: stress responses are the peak averaged nodal
     value; ``unaveraged`` holds the peak of the elements' own nodal values.
     ``mesh``: the analysed mesh; ``nodal``: per-node fields (``von_mises``,
-    the largest over the load cases, and each stress response's measure);
+    ``failure_index`` and ``temperature`` where the study has them, the
+    largest over the load cases, and each stress response's measure);
     ``mesh_info``: sizes and the surface error; ``timings``: seconds per
     stage."""
 
@@ -112,15 +113,16 @@ class Validation(Evaluation):
 
     def surface_fields(self) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
         """``surface`` with every physics' field at the vertices by name:
-        ``von_mises`` (MPa) and ``temperature`` (deg C), the largest over the
-        load cases, where the study has them."""
+        ``von_mises`` (MPa), ``failure_index`` and ``temperature`` (deg C), the
+        largest over the load cases, where the study has them."""
         faces, _ = boundary_faces(self.mesh)
         a, b, c, ab, bc, ca = faces.T
         tris = np.stack([np.stack(t, 1) for t in
                          ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))], 1).reshape(-1, 3)
         used, tris = np.unique(tris, return_inverse=True)
         return self.mesh.nodes[used], tris.reshape(-1, 3), {
-            k: self.nodal[k][used] for k in ("von_mises", "temperature") if k in self.nodal}
+            k: self.nodal[k][used] for k in ("von_mises", "failure_index", "temperature")
+            if k in self.nodal}
 
     def to_dict(self) -> dict:
         """The numbers, as plain data: what ``GenerationResult.to_dict`` and
@@ -528,8 +530,13 @@ class TetElasticity:
                                 solver=mm.solver)
         u = self.model.solve(self.total)
         self.gauss = [self.model.gauss_stress(uc, t)[mm.part] for uc, t in zip(u, self.thermal)]
-        mm.nodal["von_mises"] = np.max([VON_MISES.value(nodal_average(mm.part_mesh, g)[0])
-                                        for g in self.gauss], 0)
+        at_nodes = [nodal_average(mm.part_mesh, g)[0] for g in self.gauss]
+        mm.nodal["von_mises"] = np.max([VON_MISES.value(s) for s in at_nodes], 0)
+        index = next((r for r in mm.study.responses() if isinstance(r, MaxFailureIndex)), None)
+        if index is not None:
+            measure = index.measure(mm.study.material)
+            mm.nodal["failure_index"] = np.max([measure.value(s) / f for s, f in zip(
+                at_nodes, _strength_left(index, mm, states))], 0)
         return {"displacement": u}
 
     def symmetry_reaction(self) -> float:
@@ -771,6 +778,14 @@ def _reaction(r, mm):
     return (w.ravel() * held) @ residual + r.offset
 
 
+def _strength_left(r, mm, states) -> list:
+    """Per load case, the fraction of the strength left at each node, or 1."""
+    hot = r.softening(mm.study.material)
+    if hot is None or "temperature" not in states:
+        return [1.0] * len(mm.cases)
+    return [hot.strength_factor(T) for T in states["temperature"]]
+
+
 @reads(StressResponse)
 def _stress(r, mm):
     """The peak averaged nodal value of the response's measure."""
@@ -784,10 +799,7 @@ def _stress(r, mm):
     if r.within is not None:
         keep &= r.within.evaluate(mesh.nodes) <= 0
     both = [nodal_average(mm.part_mesh, el.gauss[c]) for c in mm.case_rows(r)]
-    left = [1.0] * len(both)
-    hot = r.softening(mm.study.material)
-    if hot is not None and "temperature" in mm.states:          # the strength left at each node
-        left = [hot.strength_factor(mm.states["temperature"][c]) for c in mm.case_rows(r)]
+    left = [_strength_left(r, mm, mm.states)[c] for c in mm.case_rows(r)]
     avg = np.max([measure.value(a) / f for (a, _), f in zip(both, left)], 0)
     own = np.max([measure.value(b) / (f if np.ndim(f) == 0 else f[mm.part_mesh.tets])
                   for (_, b), f in zip(both, left)], 0)

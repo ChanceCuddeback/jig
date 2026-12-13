@@ -384,15 +384,19 @@ class JaxAnalysis(Analysis):
             vals.append(v)
             peaks.append(jnp.nan if peak is None else peak)
         out = jnp.stack(vals)
-        vm = state["vm"][:, :, 0].max(axis=0) if self.elastic is not None else None
-        return out, (out, jnp.stack(peaks), vol, vm, states)
+        stress = {}                       # the stress fields of a density model
+        if self.elastic is not None:
+            stress["von_mises"] = state["vm"][:, :, 0].max(axis=0)
+            if self.index_label is not None:
+                stress["failure_index"] = state["measures"][self.index_label][:, :, 0].max(axis=0)
+        return out, (out, jnp.stack(peaks), vol, stress, states)
 
     # -- Analysis interface ----------------------------------------------------------
     def _scales(self):
         return jnp.asarray([self.stress_scales.get(r.label, 1.0) for r in self.responses],
                            dtype=jnp.float64)
 
-    def _evaluation(self, vals, design, out, peaks, rho, vm, states, J, wrt):
+    def _evaluation(self, vals, design, out, peaks, rho, stress, states, J, wrt):
         out, peaks = np.asarray(out), np.asarray(peaks)
         res, grads, pk = {}, {}, {}
         for i, r in enumerate(self.responses):
@@ -400,9 +404,7 @@ class JaxAnalysis(Analysis):
             grads[r.label] = np.asarray(J[i]) if J is not None else np.zeros(0)
             if not np.isnan(peaks[i]):
                 pk[r.label] = float(peaks[i])
-        fields = {"rho": np.asarray(rho)}
-        if vm is not None:
-            fields["von_mises"] = np.asarray(vm)
+        fields = {"rho": np.asarray(rho), **{k: np.asarray(v) for k, v in stress.items()}}
         states = {k: np.asarray(v) for k, v in states.items()}
         for s in self.solvers:
             fields.update(s.element_fields(states))
@@ -421,25 +423,26 @@ class JaxAnalysis(Analysis):
             J = np.asarray(J)[:, [self.param_names.index(n) for n in design]]
         else:
             out, (_, peaks, rho, _, states) = self._fwd(x, self._scales())
-        peaks, vm = self._recover_peaks(self.study.geometry, vals, states, rho, peaks)
-        return self._evaluation(vals, design, out, peaks, rho, vm, states, J, "params")
+        peaks, stress = self._recover_peaks(self.study.geometry, vals, states, rho, peaks)
+        return self._evaluation(vals, design, out, peaks, rho, stress, states, J, "params")
 
     def _recover_peaks(self, geometry, vals, states, rho, peaks):
         """Explicit shape: the reported stress peaks are recovered on the
-        surface (host side).  Returns them and the surface von Mises stress,
-        the largest of the load cases (Ne,), or None without elasticity."""
+        surface (host side).  Returns them and the stress fields they come
+        from (none without elasticity)."""
         if self.elastic is None:
-            return peaks, None
+            return peaks, {}
         u, rho_np = np.asarray(states["displacement"]), np.asarray(rho)
         ex = self.elastic.expansion
         thermal = None if ex is None else (ex.rise(np.asarray(states["temperature"])), ex.D_alpha)
         vm = self.discretization.surface_von_mises(geometry, vals, u, rho_np, thermal)    # (C, Ne)
-        found = self._surface_peaks(geometry, vals, u, rho_np, vm, thermal, states.get("temperature"))
+        found, stress = self._surface_peaks(geometry, vals, u, rho_np, vm, thermal,
+                                            states.get("temperature"))
         peaks = np.asarray(peaks).copy()
         for i, r in enumerate(self.responses):
             if r.label in found:
                 peaks[i] = found[r.label]
-        return peaks, vm.max(axis=0)
+        return peaks, stress
 
     def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
         phi = jnp.asarray(np.asarray(phi, float))
@@ -448,17 +451,17 @@ class JaxAnalysis(Analysis):
             J, (out, peaks, rho, _, states) = self._sdf_jac[bool(hold_weights)](phi, self._scales())
         else:
             out, (_, peaks, rho, _, states) = self._sdf(phi, self._scales())
-        peaks, vm = self._recover_peaks(geometry, {}, states, rho, peaks)
-        return self._evaluation({}, [], out, peaks, rho, vm, states, J, "sdf")
+        peaks, stress = self._recover_peaks(geometry, {}, states, rho, peaks)
+        return self._evaluation({}, [], out, peaks, rho, stress, states, J, "sdf")
 
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = jnp.asarray(np.clip(np.asarray(rho, float), 1e-9, 1.0))
         J = None
         if gradients:
-            J, (out, peaks, rho, vm, states) = self._phys_jac(rho, self._scales())
+            J, (out, peaks, rho, stress, states) = self._phys_jac(rho, self._scales())
         else:
-            out, (_, peaks, rho, vm, states) = self._phys(rho, self._scales())
-        return self._evaluation({}, [], out, peaks, rho, vm, states, J, "density")
+            out, (_, peaks, rho, stress, states) = self._phys(rho, self._scales())
+        return self._evaluation({}, [], out, peaks, rho, stress, states, J, "density")
 
 
 # ---------------------------------------------------------------------------

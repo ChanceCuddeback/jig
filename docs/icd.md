@@ -1,6 +1,6 @@
 # Run events: interface control document
 
-**Schema:** `jig.events` version **1.8**
+**Schema:** `jig.events` version **1.9**
 **Reference implementation:** [`src/jig/events.py`](../src/jig/events.py) and [`src/jig/recorder.py`](../src/jig/recorder.py)
 **Conformance tests:** [`tests/test_events.py`](../tests/test_events.py)
 
@@ -22,7 +22,7 @@ In scope:
 * the **contract** between a driver and the listeners it calls (§8, §9), and
   how the schema may change (§10).
 
-Out of scope for 1.8: surface meshes of evaluations and voxel checks (the
+Out of scope for 1.9: surface meshes of evaluations and voxel checks (the
 body-fitted check's surface is in scope, §4.7), an HTTP or websocket API,
 and authentication. §11 describes how those are meant to sit on top of this
 interface.
@@ -94,7 +94,7 @@ reproduce it.
 | Field | Type | Meaning |
 |---|---|---|
 | `schema` | string | `"jig.events"` |
-| `version` | string | Schema version, `"1.8"` |
+| `version` | string | Schema version, `"1.9"` |
 | `kind` | string | `"optimize"`, `"generate"` or (1.4) `"refine"` |
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
@@ -104,7 +104,7 @@ reproduce it.
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |
 | `constraints` | array | The constraints as written: `{label, sense: "<=" \| ">=", limit, unit}` |
-| `responses` | array | Every response evaluated: `{label, kind, unit, internal}`. `internal` is true for the regional stress constraints that `generate` adds; reports leave those out. |
+| `responses` | array | Every response evaluated: `{label, kind, unit, internal, field}`. `internal` is true for the regional stress constraints that `generate` adds; reports leave those out. `field`, *opt.* (1.9): the field (§5.3) whose largest value the response is, so that its limit applies to that field; absent for a response that is no such peak, or reads only a region |
 | `design` | object | `optimize`: `{params: [{name, lo, hi, unit, initial}]}`. `generate`: `{n_design, filter_radius, internal: [labels]}`. `refine` (1.4): `{spacing, internal: [labels]}`, `spacing` null for the default |
 
 ### 4.3 `grid`
@@ -225,6 +225,7 @@ even with `symmetry` (no mirror, §5.2), and references no grid.
 | `vertices` | `<f8` | (n, 3) | Mesh nodes on the surface, mm |
 | `triangles` | `<u4` | (m, 3) | Indices into `vertices`, wound so the normal points out of the part. Each curved face of the mesh is four triangles through its midside nodes |
 | `von_mises` | `<f8` | (n,) | Averaged nodal von Mises stress at each vertex, MPa; the largest over the load cases. NaN (as a float) at vertices only an inclusion holds. (1.7) Absent if the study has no elasticity |
+| `failure_index` | `<f8` | (n,) | (1.9) With a `MaxFailureIndex` in the study: the failure index of the averaged nodal stress at each vertex, over the strength left at its temperature; the largest over the load cases. NaN at vertices only an inclusion holds |
 | `temperature` | `<f8` | (n,) | (1.7) With heat conduction: temperature at each vertex, °C; the largest over the load cases. NaN at vertices only an inclusion holds |
 
 ### 4.8 `note`
@@ -284,25 +285,35 @@ plane y = `origin[1]`. Responses in events are always for the whole part.
 |---|---|---|---|
 | `rho` | – | `optimize`: fraction of the element inside the shape. `generate`: physical density ρ̄ after filter and projection. Shape stage (1.4): fraction of the element inside the spline shape | Fraction of the element inside the generated shape |
 | `von_mises` | MPa | `optimize`: peak surface-recovered stress of the element. `generate`: element-centre stress for solid material, **not** scaled by density. Shape stage (1.4): as `optimize` | Peak surface-recovered stress of the element |
+| `failure_index` | – | (1.9) The material's failure index of the same stress as `von_mises`, over the strength left at the element's temperature | As `von_mises` |
 | `temperature` | °C | (1.7) Mean of the element's eight nodal temperatures | As on the analysis grid |
 
 `rho` is always there. The other fields come from the study's physics (1.7):
 `von_mises` from elasticity, `temperature` from heat conduction, and each is
 absent when its physics is not part of the study, so a study of heat alone
-has no `von_mises`. A user's own physics MAY add fields under names of its
+has no `von_mises`. `failure_index` (1.9) is there when the study has a
+`MaxFailureIndex` response. A user's own physics MAY add fields under names of its
 own, one finite or NaN value per element; jig sends them as they are and
 their unit and meaning are the plugin's to document. Consumers MUST ignore
-the ones they do not know (§10). A temperature in a void element is that of
+the ones they do not know (§10), or MAY show them by name. A temperature in a void element is that of
 the nearly insulating void, so viewers SHOULD show it, as `von_mises`, only
 where `rho` ≥ 0.5.
 
 Surface-recovered stress is 0 where an element cannot be read ([theory §8](theory.md)).
-In `generate`, `von_mises` in void elements is meaningless, because the
-strain there is held only by the void stiffness. Viewers SHOULD show it only
+In `generate`, `von_mises` and `failure_index` in void elements are
+meaningless, because the strain there is held only by the void stiffness. Viewers SHOULD show them only
 where `rho` ≥ 0.5.
 
-With several load cases ([theory §3.7](theory.md)), `von_mises` (and 1.7:
-`temperature`) is the envelope (1.2): in each element, the largest value over all load cases. Its
+**Limits (1.9).** A viewer that colours a field against a limit SHOULD use the
+lowest `<=` limit in `constraints` whose response names that field
+(`run.started` `responses[].field`), and none if there is none. The unit is
+not enough to tell: a pressure drop is in MPa too. The field also covers what
+a response leaves out (`ignore_near_bcs`) and, for a limit on one load case,
+the other cases, so a colour above the limit is a place to look at, and the
+response's value is the verdict.
+
+With several load cases ([theory §3.7](theory.md)), `von_mises` (1.7:
+`temperature`, 1.9: `failure_index`) is the envelope (1.2): in each element, the largest value over all load cases. Its
 unit and its meaning for a single load case are unchanged. Responses that
 read one case carry the case in their label, e.g. `max_von_mises[side]`;
 the run's load cases are in `run.started` `definition`.
@@ -450,6 +461,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.6 | The load path: `check`'s optional field `unsupported_loads`, and `feasible` false when a load reaches no support (§4.6); `validation_failure` in the result and a warning `note` when the body-fitted check refuses the shape (§4.8, §4.9). `generate`'s `validate` is on by default, with the setting `validate_auto` (§4.2). |
 | 1.7 | Physics beyond elasticity: the field `temperature`, fields of a user's own physics, and `von_mises` only with elasticity (§5.3, §4.7). `validation`'s optional `not_checked`, and its `feasible` for those constraints (§4.7); `unsupported_loads` also counts heat sources (§4.6). Runs of elastic studies are unchanged, so this is minor. |
 | 1.8 | Flow models with a range of validity: the optional field `warnings` on `evaluation` and `check` and in the result (§4.5, §4.6, §4.9). `validation`'s `not_checked` also names what its tetrahedra have no flow model for. |
+| 1.9 | Which field a limit applies to: the optional `field` of an entry of `run.started` `responses` (§4.2, §5.3). The field `failure_index` (§4.7, §5.3). |
 
 ## 11. Building on this interface (informative)
 
@@ -465,7 +477,7 @@ The intended path to a browser client, consistent with §1's scope:
   directory first, then switches to live frames.
 * **Viewer.** The browser decodes frames (§7.2: a JSON header, then typed
   arrays readable directly as `Float32Array` views) and draws surfaces with
-  WebGL. Schema 1.8 carries one surface mesh, the body-fitted check's
+  WebGL. Schema 1.9 carries one surface mesh, the body-fitted check's
   (`validation`, §4.7: vertices, triangles and per-vertex stress). For
   evaluations and voxel checks, the planned addition is the same arrays on a
   `mesh` event as a minor version, extracted from `rho` at 0.5 for

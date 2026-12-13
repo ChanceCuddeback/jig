@@ -27,7 +27,8 @@ with `evaluate`, and move to those only if a profile says so.
   `("temperature",)`): a study without a physics that provides them is then
   refused with a clear message; `one_case = True` if it reads one load case;
   `aggregate = True` if it is a smooth estimate of a peak that the drivers
-  should recalibrate.
+  should recalibrate; `peak_of = "<field>"` if it is the largest value of an
+  element field, so the viewer colours that field up to its limit.
 * Export it from `src/jig/__init__.py`.
 
 ## 2a. `evaluate(self, view)`

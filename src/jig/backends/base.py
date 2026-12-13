@@ -55,8 +55,9 @@ class Evaluation:
     NumPy arrays ordered like ``design``.  ``peaks`` holds the true (non-
     aggregated) maximum of each stress response, which the optimizer uses to
     recalibrate smooth aggregates.  ``fields`` holds per-element NumPy arrays
-    (at least ``rho`` and ``von_mises``) for plotting and post-processing;
-    with several load cases ``von_mises`` is the largest over the cases.
+    for plotting and post-processing: ``rho``, and those of the study's
+    physics (``von_mises``, ``temperature``, ``failure_index`` where the study
+    has a ``MaxFailureIndex``), the largest over the load cases.
     ``states`` holds each physics' states, one row per load case:
     ``displacement`` (C, 3 Nn), ``temperature`` (C, Nn).
     """
@@ -134,14 +135,16 @@ class Analysis(ABC):
     # Shared helpers --------------------------------------------------------
     def _surface_peaks(self, geometry, values: dict, u: np.ndarray, fill: np.ndarray,
                        vm_cases: np.ndarray, thermal: tuple | None = None,
-                       temperature: np.ndarray | None = None) -> dict:
+                       temperature: np.ndarray | None = None) -> tuple[dict, dict]:
         """Surface-recovered peak of each stress response over its load
-        cases (theory §8.7), for an explicit ``geometry``.  ``vm_cases`` is
-        the surface von Mises stress per case, (C, Ne); ``thermal`` as
-        ``surface_stress`` takes it, ``temperature`` (C, Nn) if there is one."""
+        cases (theory §8.7), for an explicit ``geometry``, and the element
+        fields they were read from, the largest over all load cases.
+        ``vm_cases`` is the surface von Mises stress per case, (C, Ne);
+        ``thermal`` as ``surface_stress`` takes it, ``temperature`` (C, Nn) if
+        there is one."""
         from ..physics.fem import VON_MISES
         from ..responses import StressResponse
-        d, peaks = self.discretization, {}
+        d, peaks, fields = self.discretization, {}, {"von_mises": vm_cases.max(axis=0)}
         for r in self.study.responses():
             if isinstance(r, StressResponse):
                 m = self.stress_measures[r.label]
@@ -151,13 +154,17 @@ class Analysis(ABC):
                     None if hot is None else (np.asarray(temperature), hot))
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
                 peaks[r.label] = float(np.max(keep * field[d.response_cases(r)]))
-        return peaks
+                if r.label == self.index_label:
+                    fields["failure_index"] = field.max(axis=0)
+        return peaks, fields
 
     def _init_stress_scales(self):
         from ..responses import MaxFailureIndex, StressResponse
         stress = [r for r in self.study.responses() if isinstance(r, StressResponse)]
         peaks = [r for r in self.study.responses() if r.aggregate]
         self.stress_scales = {r.label: 1.0 for r in peaks}
+        # Every failure index is the same measure; the first one gives the field.
+        self.index_label = next((r.label for r in stress if isinstance(r, MaxFailureIndex)), None)
         self.aggregate_bases = {r.label: r.aggregate_base(self.study) for r in peaks}
         self.stress_measures = {r.label: self.discretization.stress_measure(r) for r in stress}
         # label -> the Thermal whose strength table it is judged with

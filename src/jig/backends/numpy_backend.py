@@ -193,12 +193,14 @@ class NumpyAnalysis(Analysis):
             if model.kind == "shape":
                 vm_cases = self.discretization.surface_von_mises(geometry, values, u, model.vol,
                                                                  self.thermal)     # (C, Ne)
-                peaks = self._surface_peaks(geometry, values, u, model.vol, vm_cases,
-                                            self.thermal, self.states.get("temperature"))
+                peaks, stress = self._surface_peaks(geometry, values, u, model.vol, vm_cases,
+                                                    self.thermal, self.states.get("temperature"))
                 out = {lab: (v, g, peaks.get(lab, p)) for lab, (v, g, p) in out.items()}
             else:
-                vm_cases = self.vm[:, :, 0]
-            fields["von_mises"] = vm_cases.max(axis=0)
+                stress = {"von_mises": self.vm[:, :, 0].max(axis=0)}
+                if self.index_label is not None:
+                    stress["failure_index"] = self.measures[self.index_label][:, :, 0].max(axis=0)
+            fields.update(stress)
         for solver in self.solvers:
             fields.update(solver.element_fields(self.states))
         return out, fields

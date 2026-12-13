@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 615 tests (one opens a window: skipped by default), about 8-13 min
+uv run pytest                                                    # 622 tests (one opens a window: skipped by default), about 8-13 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -206,6 +206,10 @@ call, and chains them to design parameters or densities. jig's own stress
 and displacement responses have a version per backend instead
 (`@NumpyBackend.implements`, `@JaxBackend.implements`), for speed.
 
+If your response is the largest value of an element field, say which with
+`peak_of = "temperature"`: the [viewer](#the-viewer) then colours that field
+up to your limit, with red above it.
+
 ### Adding a physics
 
 A study's physics are plug-ins, jig's own included: linear elasticity,
@@ -238,6 +242,8 @@ function (`jig.physics.autodiff.AutodiffSolver`).
 * Studies that use your classes save to JSON and load again. For `jig-run`
   and sweep workers, which never import your module, list it under the
   entry point group `jig.plugins` in your package.
+* `PhysicsSolver.element_fields` names the fields to record, one value per
+  element. `jig-view` shows any of them (`--field potential`).
 * Name your classes with a prefix (`kind="mypackage.Ohmic"`). A name jig
   already uses is refused.
 * The body-fitted check has no model of your physics unless you give it one
@@ -425,7 +431,7 @@ for ev in jig.RunReader(rec.path).events():      # or .follow() while it runs
 | `run.started` | first | The problem: definition, objective, constraints with units, settings |
 | `grid` | before first use | Voxel grid (size, origin, element edge); for `generate`, which voxels are fixed |
 | `round.started` | each round | `generate`: the targets the density model aims at |
-| `evaluation` | each analysis | Responses; density `rho` and each physics' field per element (`von_mises`, `temperature`) |
+| `evaluation` | each analysis | Responses; density `rho` and each physics' field per element (`von_mises`, `failure_index`, `temperature`) |
 | `check` | each shape check | The shape's responses and stress field on the check grid |
 | `validation` | once, at the end of `generate` (unless `validate=False`) | The body-fitted check's responses, and its mesh's surface with nodal stress |
 | `run.finished` | last, always | Status (`converged`, `stopped`, `failed`, `cancelled`), result, final fields |
@@ -545,6 +551,8 @@ uv run jig-view runs                                           # another: the ne
 uv run jig-view runs --next                    # the first run to start after this: launch in any order
 uv run jig-view runs/<run id> --delay 0.05     # replay a finished run slowly
 uv run jig-view runs --screenshot view.png     # no window: save the final view
+uv run jig-view runs --field temperature       # colour by this field
+uv run jig-view runs --range 0 50              # fix the colour scale
 ```
 
 The test suite draws the viewer off screen. `JIG_TEST_WINDOWS=1 uv run pytest
@@ -556,24 +564,37 @@ that it updates as events arrive.
 For `generate`, the window has three panels:
 
 * **Left:** the density model's current design at the analysis grid (here 5
-  mm). It is the ρ = 0.5 surface, coloured by von Mises stress up to the
+  mm). It is the ρ = 0.5 surface, here coloured by von Mises stress up to the
   stress limit, with red above it.
 * **Middle:** the latest shape check, the generated shape re-analysed on
   the finer check grid (here 2 mm). When the run ends it shows the check of
   the round `generate` returned. This panel, not the left one, is what the
   part is judged on. When the run ends with a body-fitted check (the
   default) it shows that instead: the surface of the tetrahedral mesh, coloured
-  by its averaged nodal stress, with the voxel check's verdict beneath.
+  by the same field at its nodes, with the voxel check's verdict beneath.
 * **Right:** each constraint over the iterations as value / limit, and the
   objective as value / initial value. Dots mark the shape checks, diamonds
   the body-fitted check. The gap
   between a dot and its line is the gap between the density model and the
   shape that check-and-correct closes ([theory §12](docs/theory.md)).
 
-A study without elasticity is coloured by temperature instead of stress.
+The surfaces are coloured by one field of the run: `von_mises`,
+`failure_index` (when the study has a `MaxFailureIndex`), `temperature`, or a
+field of [your own physics](#adding-a-physics). Without `--field` it is the first of those
+that a constraint limits, else the first there is.
+
+* The scale ends at the lowest limit on that field, with red above it. Only a
+  response that is the field's largest value counts: a `MaxTemperature` limit
+  colours `temperature`, a pressure-drop limit colours nothing.
+* Without such a limit it ends at the field's largest value, and nothing is red.
+* `--range LOW HIGH` fixes it, and nothing is red.
+
+Red marks places to look at, not the verdict: the field also covers what the
+response leaves out (`ignore_near_bcs`, other load cases). The titles give the
+responses against their limits.
 
 For `optimize` there is no check panel. The left panel shows the shape on
-the analysis grid, coloured by surface-recovered stress.
+the analysis grid, where stresses are surface-recovered.
 
 The viewer reads only the run directory, so it can watch a run in another
 process or one copied from another machine. `jig.view.RunView` is the same
