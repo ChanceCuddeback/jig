@@ -10,6 +10,26 @@
   the peak of (`Response.peak_of`), and run events carry it (schema 1.9). A
   study with a `MaxFailureIndex` also records the field `failure_index`.
   Without `--field`, a field with a limit is shown ahead of one without.
+* **`blend` is now a fillet radius in mm.** Parametric unions, differences
+  and intersections are filleted by a rolling ball (Rossignac & Requicha
+  1986) instead of the polynomial smooth minimum: a circular arc of that
+  radius at any angle between the faces, which flush faces do not feel. On
+  an L of two boxes at 1 mm the volume error falls from +5.5% to +0.1%
+  (4 mm) and from +14.2% to +0.1% (8 mm). Theory §4, design note
+  `docs/design/fillets.md`.
+  **Upgrading:** the same `blend` gives a different shape, with much less
+  material where faces meet at a shallow angle, so re-check finished
+  designs. `method="polynomial"` on `Union`, `Difference` or `Intersection`
+  keeps the old blend. Files saved before this change load with it, and
+  generated parts still use it, because a fillet showed no clear gain on
+  them. An analysis of the parametric bracket takes about 1.6 times as long
+  at 1.5 mm (34 s against 21 s).
+* **The parametric bracket example changed.** With true 8 mm fillets it
+  returns 119 g at 134 MPa on the 1 mm check (was 114 g at 131 MPa), 0.8%
+  over the limit and within `optimize`'s 2% tolerance; the body-fitted check
+  reads 117 MPa. The strut's ends, which reached 3 mm past the wall face and
+  the arm's top, outside the analysed domain but partly in the exported STL,
+  are trimmed flush.
 * **Dual contouring follows Ju et al. (2002).** Each edge crossing is now
   the root of the SDF on the edge (Illinois method), not the linear
   interpolation of the two samples, and the QEF drops singular values

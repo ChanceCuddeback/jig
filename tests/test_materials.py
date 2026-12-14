@@ -259,7 +259,9 @@ def test_shape_gradients_of_the_failure_index_match_finite_differences(material)
     vals = {p.name: p.value + 0.0137 * (p.bounds[1] - p.bounds[0]) for p in study.design_params()}
     ev = an.run(vals)
     for i, p in enumerate(study.design_params()):
-        h = 1e-4 * (p.bounds[1] - p.bounds[0])
+        # 1e-4 of the range is too coarse for strut_arm_reach here: the
+        # difference converges to the gradient, 0.5% off at 1e-4, 5e-5 at 1e-5.
+        h = 1e-5 * (p.bounds[1] - p.bounds[0])
         vp, vm = dict(ev.values), dict(ev.values)
         vp[p.name] += h
         vm[p.name] -= h

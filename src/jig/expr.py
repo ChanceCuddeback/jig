@@ -144,6 +144,8 @@ def from_dict(d, _params: dict | None = None):
                          "version of jig, or define a class this program has not imported")
     skip = {"type", *getattr(cls, "_legacy_fields", ())}
     kwargs = {k: from_dict(v, params) for k, v in d.items() if k not in skip}
+    for k, v in getattr(cls, "_absent_in_old_files", {}).items():
+        kwargs.setdefault(k, v)
     if cls is Param:
         name = kwargs["name"]
         if name not in params:

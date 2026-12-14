@@ -80,7 +80,7 @@ uv run jig-install-calculix                  # CalculiX 2.24 from conda-forge, f
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
 uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
-uv run examples/bracket/bracket.py                               # 1.5 mm grid, checked and corrected at 1 mm, about 8 min (PARDISO)
+uv run examples/bracket/bracket.py                               # 1.5 mm grid, checked and corrected at 1 mm, 10-30 min (PARDISO)
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 1.5 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
@@ -1032,9 +1032,9 @@ deflection ≤ 0.6 mm, least mass.
 
 | | [Generative](examples/bracket_generative/), checked at 1 mm | [Parametric](examples/bracket/), checked at 1 mm |
 |---|---|---|
-| Mass | **70 g** | 114 g |
-| Peak surface von Mises | 122 MPa (≤ 133) | 131 MPa (≤ 133) |
-| Tip deflection | 0.308 mm (≤ 0.6) | 0.392 mm (≤ 0.6) |
+| Mass | **70 g** | 119 g |
+| Peak surface von Mises | 122 MPa (≤ 133) | 134 MPa (0.8% over, within `optimize`'s 2% tolerance) |
+| Tip deflection | 0.308 mm (≤ 0.6) | 0.373 mm (≤ 0.6) |
 
 The generated shape's peak is not converged: it sits on a sharp edge at its
 bolt bosses and climbs as the grid refines, 104 MPa at 2 mm to 127 MPa at
@@ -1042,12 +1042,11 @@ bolt bosses and climbs as the grid refines, 104 MPa at 2 mm to 127 MPa at
 and deflection (69.8 g, 0.307 mm) and reads the peak at 108 MPa (138
 unaveraged). Each example's README has the grid study.
 
-The parametric design's peak, on the underside of its strut, scatters
-without a trend: 121-140 MPa on check grids from 2 mm to 0.7 mm. It passes
-at 1 mm and 0.7 mm (132 MPa) and is 4.6% over at 0.8 mm (its README has
-the table). Both examples check on a
-finer grid and correct their limits from it, so the parametric one lands
-within 1 g on backends whose round-off differs. The generative example's
+The parametric design's peak, on the underside of its strut, reads
+131-135 MPa on check grids from 2 mm to 0.7 mm, up to 1.6% over the limit.
+The body-fitted check reads it at 117 MPa, within the limit, and agrees on
+mass and deflection (its README has the tables). Both backends return the
+same parametric design. The generative example's
 README also explains how `generate` constrains stress: regional p-norm
 aggregates, `ignore_near_bcs`, and check-and-correct rounds.
 
@@ -1086,12 +1085,13 @@ read in voxels that are 6 to 12% full. Its README has the details.
   about 1-2% light in volume and slightly soft. Leave a voxel of clearance
   where that matters. A face meant to sit on the boundary (a wall) is barely
   affected.
-* **Blends read light.** A smooth union's SDF is not a distance inside the
-  blend (its gradient is about 0.71 on a fillet), and the fill assumes it is.
-  On an L of two boxes at 1 mm the analysed volume falls below the mesh's by
-  1%, 3%, 4% and 5% for blends of 0, 4, 8 and 12 mm; the parametric
-  bracket's 8 mm blend reads it 2.2% light. Mass, and a stiffness that
-  depends on the blend, are that much low.
+* **`blend` is a fillet radius in mm**, the one a rolling ball leaves, at any
+  angle between the parts. The analysis reads it at its volume: on an L of
+  two boxes at 1 mm, within 0.1% for blends of 4 and 8 mm. Generated shapes
+  still join their fixed features with the older polynomial blend, and so do
+  files saved before the change. That blend is not a distance, so the fill
+  reads it light where it fills a corner, and it moves flush faces out by a
+  quarter of its width (theory §13.2 item 13).
 * **Regions select grid nodes, not material.** A support or load region
   that reaches past the part (the grid can overshoot the part's edge by up
   to a voxel) also grabs void nodes, and load put on those does not reach
@@ -1249,16 +1249,14 @@ read in voxels that are 6 to 12% full. Its README has the details.
    joint can open), threaded holes and captive nuts, bearing seats,
    relieved mating faces with machining stock, supports that differ
    between load cases.
-6. **Smooth joins at fixed features:** a fillet where generated material
-   meets a bolt boss, a load pad or an insert's boss, and a smooth run-out
-   round the mating face and the washer's contact patch. Today the
-   composition of theory (11.2) blends the fixed solids in over half a
-   voxel ($k = h/2$), so the fillet shrinks with the grid and the join
-   tends to a sharp re-entrant edge. The generative bracket's peak stress
-   sits there and climbs each time the check grid is refined, and the
-   shape stage's last rounds fail there. A fillet radius in mm, per
-   interface or from `Process`, would give these corners a finite stress
-   the check can resolve (theory §13.3, P8). Blurring the finished
+6. **Smooth surfaces at fixed features:** generated material meets bolt
+   bosses, load pads and insert bosses in a rough surface, and the checked
+   peak there moves as the check grid is refined. A fillet of fixed radius
+   was the plan. Tried at 2 and 3 mm on the saved brackets and motor mount,
+   it lowered no peak clearly: the density filter already makes these joins
+   shallow, so a ball of that size fills little
+   ([design note](docs/design/fillets.md)). What is left is the surface's
+   roughness, the shape stage's subject (theory §13.3, P8). Blurring the finished
    surface was tried and shelved (branch `shelved-smoothing`): the
    exported shape was then not the one optimized, and a strong blur
    thinned a strut.

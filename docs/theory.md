@@ -107,6 +107,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\tilde{\boldsymbol\rho}$ | Filtered density |
 | $\bar{\boldsymbol\rho}$ | Physical (projected) density |
 | $r$ | Filter radius |
+| $r_b$; $\mathbf n_i,\ \lambda_i,\ u_i,\ \mathbf G$ | Radius of the ball that rolls a fillet; normals, multipliers, clearances and normals' Gram matrix of its search (§4) |
 | $\beta,\ \eta$ | Projection sharpness and threshold ($\eta = 1/2$) |
 | $p$ | SIMP penalization exponent ($p = 3$) |
 | $E_{\min}$ | Void stiffness, $E_{\min} = \epsilon E_0$, $\epsilon = 10^{-6}$ |
@@ -887,8 +888,87 @@ wall (Summerfield's criterion; 0.4 is the usual rule of thumb).
 A shape is a tree of primitives and Boolean operations evaluated to an SDF
 $\phi(\mathbf x;\boldsymbol\theta)$. $\phi < 0$ inside, and $|\phi|$ is (at
 least near the surface) the distance to $\partial\Omega$. Sharp Booleans
-are $\min$ / $\max$. Blended Booleans with radius $k > 0$ use the polynomial
-smooth minimum:
+are $\min$ / $\max$. A blended Boolean has one of two forms: a rolling-ball
+fillet (4.2), the default, or the polynomial smooth minimum (4.1), which
+`generate` still joins its shapes with (11.2).
+
+**Rolling-ball fillet.** Filleting a solid by a radius $r_b$ is growing it by
+$r_b$ and then shrinking it by $r_b$ (Rossignac & Requicha 1986, §2.5), which
+fills every place a ball of radius $r_b$ cannot reach from outside. For the
+union of solids with distances $f_1, \dots, f_n$ that is
+
+$$
+\phi(\mathbf x) = r_b - \min_{\mathbf y}\big\{\,\|\mathbf y - \mathbf x\| \;:\; f_i(\mathbf y) \ge r_b,\ i = 1, \dots, n \,\big\},
+\tag{4.2}
+$$
+
+where $\mathbf y$ is the centre of the ball. The concave edges become
+circular arcs of radius $r_b$ at any angle between the faces, a corner of
+three faces becomes a sphere, and $|\nabla\phi| = 1$. Intersection and
+difference apply (4.2) to the complements, which rounds their convex edges.
+
+Moved off the solid nearest to $\mathbf x$ until it clears that one, a ball
+often clears the others too. Then $\mathbf y$ is found and $\phi$ is the
+sharp value. Elsewhere jig searches once from each solid within $3r_b$,
+starting with $\mathbf y$ moved off that one alone, and keeps the shortest
+result that clears them all. One search is not enough, because the places a
+ball fits are not a convex set. Starting outside also keeps the normals away
+from the kinks in the solids' middles. Each step replaces the constraints by
+their linearization at the current $\mathbf y$:
+
+$$
+\mathbf y \leftarrow \mathbf x + \sum_i \lambda_i \mathbf n_i,
+\qquad
+\mathbf n_i = \frac{\nabla f_i}{|\nabla f_i|}(\mathbf y),
+\qquad
+u_i = r_b - f_i(\mathbf y) + \mathbf n_i\cdot(\mathbf y - \mathbf x),
+\tag{4.3}
+$$
+
+with $\boldsymbol\lambda \ge 0$ the multipliers of the nearest point to
+$\mathbf x$ in the linearized set. On the set $S$ of touched solids
+$\boldsymbol\lambda_S = \mathbf G_S^{-1}\mathbf u_S$, $G_{ij} = \mathbf n_i\cdot\mathbf n_j$.
+At most three can be independent in space, so every set of one, two or three
+is tried, and the one with $\boldsymbol\lambda_S > 0$ and the largest
+$\mathbf u_S^{\mathsf T}\boldsymbol\lambda_S = \|\mathbf y - \mathbf x\|^2$ is the solution.
+Where the faces are flat the first step is exact. For convex solids the $f_i$
+are convex, so every step lands on a feasible point and no step is longer
+than the one before: the concave-convex procedure (Yuille & Rangarajan
+2003). For other solids this is not guaranteed. jig takes at most 16 steps:
+within 1 mm of the surface of an L-shaped union and of the parametric
+bracket, both with $r_b = 8$ mm, they leave $\phi$ within $2\cdot10^{-5}$ mm
+of its value after 200. The flush ends of the L, where the ball also rolls
+in from the side, converge slowest.
+
+At the solution, to first order only the constraints move it (the envelope
+theorem), so the derivative needs none of $\mathbf y$ or $\mathbf n_i$:
+
+$$
+\frac{\partial\phi}{\partial\theta}
+= \frac{\partial r_b}{\partial\theta}
+- \sum_i \frac{\lambda_i}{\|\mathbf y - \mathbf x\|}
+\left(\frac{\partial r_b}{\partial\theta} - \frac{\partial f_i}{\partial\theta}(\mathbf y)\right).
+\tag{4.4}
+$$
+
+Approximations: faces whose normals are more than 170° apart are treated as
+at 170°, where $\mathbf G$ is close to singular; points deeper than $r_b$
+inside keep the sharp value, where the fill is already 1 unless $r_b$ is near
+the width of its ramp. Faces within 0.08° of parallel are flush and count as
+one.
+
+The search is local, so it can miss a shorter way out that no start leads
+to. Against a brute-force closing (distance transforms on a 0.4 mm grid) of
+the parametric bracket's joins, $\phi$ agreed to the grid's own error except
+in two places. Within about 0.3 mm of a fillet's free end, such as the
+plate's top edge, the ball could also roll in from beyond the end and scoop
+the fillet; jig's runs straight to the end. Between the strut and the arm
+$\phi$ was up to 0.5 mm lower, so slightly more is filled. Deep inside a
+solid $\phi$ can also jump midway between two faces. That moves no surface,
+and can change the fill only where a member is thinner than about two ramp
+widths.
+
+**Polynomial smooth minimum.** With width $k > 0$:
 
 $$
 \operatorname{smin}_k(a,b) = b(1-\chi) + a\chi - k\,\chi(1-\chi),
@@ -900,7 +980,10 @@ $$
 $$
 
 Union is $\operatorname{smin}$, intersection is $\operatorname{smax}$, and
-difference is $\operatorname{smax}(a,-b)$.
+difference is $\operatorname{smax}(a,-b)$. Its zero set is not circular, the
+fillet's size depends on the angle between the faces, $|\nabla\phi| < 1$
+inside it (§13.2 item 13), and where two faces are flush it moves the
+surface out by $k/4$.
 
 **Remarks.**
 
@@ -3214,14 +3297,18 @@ more along the channel than a `Fluid` can say.
    edges at every $h_m$ from 1 to 0.25 mm, and the count does not fall as
    the grid is refined (box: 4, 9, 15). At 2 mm the 1.5 mm wall has 89, and
    every method loses 37 to 65% of its volume.
-13. **Blends read light.** Inside a blended Boolean (4.1), $\phi$ is not a
+13. **Polynomial blends read light.** This concerns generated shapes (11.2)
+   and files saved before the rolling-ball fillet (4.2), which keeps
+   $|\nabla\phi| = 1$ and reads an L of two boxes, and the parametric
+   bracket, within 0.3% of their volume at 1 and 1.5 mm. Inside a blended
+   Boolean (4.1), $\phi$ is not a
    distance: on the bisector of a 90° fillet $|\nabla\phi| \approx 0.71$.
    The fill (§5) assumes $|\nabla\phi| = 1$ near the surface, and the
    analysed volume falls below the mesh's as $k$ grows: on an L of two
    boxes at $h = 1$ mm, by 0.95%, 3.1%, 4.0% and 4.9% for $k$ = 0, 4, 8 and
-   12 mm (the 0.95% is the boundary faces of item 2). The parametric
-   bracket's $k = 8$ mm reads 2.2% light at 1 mm. Renormalizing $\phi$ by
-   $|\nabla\phi|$ in the fill should remove it; that is not yet tried.
+   12 mm (the 0.95% is the boundary faces of item 2). With $k = 8$ mm the
+   parametric bracket read 2.2% light at 1 mm. The mesh itself was then too
+   heavy: where two faces are flush, (4.1) moves them out by $k/4$.
 14. **The body-fitted mesh is not repeatable** (§11.3). fTetWild meshes
    differently on every run, even on one thread, so `validate` does too:
    on the 2 mm beam the peak stress varies by about 0.15% between runs.
@@ -3332,18 +3419,19 @@ more along the channel than a `Fluid` can say.
   $\mathbf Y$ and $\mathbf w$, which couples normal stress and shear, so §3.5's mirror
   plane must be refused unless the rotation keeps it. (c) Overhang and
   minimum-feature constraints tied to the build direction.
-- **P8. Fillets at fixed features.** (11.2) blends each fixed solid into
-  $\phi_{\text{gen}}$ with $k = h/2$, so as $h \to 0$ the join tends to a
-  sharp re-entrant edge, whose elastic stress is unbounded. The checked
-  peak at a bolt boss therefore grows under refinement (§13.2). Give the
-  blend a length $k_j$ in mm, per interface or from `Process`, so that the
-  join has a fixed fillet radius and $\sigma^\star$ converges with $h$.
-  The same applies to the run-out round a mating face and a washer's
-  contact patch. Open: an smin whose blend radius matches a circular
-  fillet of radius $r$ (the polynomial smin's is not circular), its
-  derivative with respect to $\phi_{\text{gen}}$ near the join for the
-  shape stage (§11.2), and whether the fillet's material should count as
-  designed or fixed.
+- **P8. Rough joins at fixed features.** The checked peak of a generated
+  part next to a bolt boss moves as the check grid is refined (§13.2).
+  This problem used to blame the blend of (11.2), whose width $k = h/2$
+  tends to a sharp re-entrant edge, and asked for a fillet of fixed radius.
+  For parametric shapes (4.2) is that fillet, and peaks at sharp joins
+  settle with it. On three generated parts, radii of 2 and 3 mm gave no
+  clear gain (`docs/design/fillets.md`). On the two brackets the filter has
+  already made the joins shallow (a median of about 30° between the
+  normals), so the ball fills little. Open: how much of the remaining
+  movement is the roughness of $\phi_{\text{gen}}$, and whether the shape
+  stage (§11.2) removes it. Using (4.2) in the shape stage would make
+  $\phi(\mathbf x)$ depend on $\phi_{\text{gen}}$ at the ball's centre
+  $\mathbf y$, so (11.9) would need a second set of sample points.
 
 ### 13.4 Provenance: what is standard, adapted or jig's own
 
@@ -3388,7 +3476,8 @@ symmetry). The plan for the adapted and jig's-own rows is
 | `mc-project` (11.5) | `project_to_surface` | none | jig's own | `test_surfaces.py` |
 | Dual contouring (11.6)–(11.7) | `contour.dual_contour` | Ju et al. 2002 | Standard: exact crossings (roots of $\phi$ on each edge, `edge_roots`, Illinois method: Dowell & Jarratt 1971), singular values below 0.1 truncated. Kept and documented: the vertex is clamped to its cell; edges to the closing layer keep (11.4) | The QEF solve, brute force against Brent roots, on a box and a sphere; every vertex on a box and one on each corner; the root search on a near-tangent edge |
 | Cubic B-spline field (11.8) | `spline.evaluate`, `fit` | Unser 1999 | Standard | Against `scipy.ndimage.map_coordinates`; `fit` interpolates |
-| Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice. R-functions are the published alternative | none |
+| Rolling-ball fillet (4.2)–(4.4) | `Ops.rolling_ball` | Rossignac & Requicha 1986; the search: Yuille & Rangarajan 2003 | The operation is standard. The pointwise search (4.3) is an adaptation: a convex-feasible descent for convex solids only | `test_fillet.py`: arcs at five angles, a three-face corner, a torus, the L's volume, finite differences, NumPy against JAX |
+| Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice, now only in (11.2) and in files saved before the fillet | `test_fillet.py` (an old file) |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
 | Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
 | Thermal strain and its penalized load (7.6a) | `ThermalExpansion` | Rodrigues & Fernandes 1995; Gao & Zhang 2010 | Standard. The trilinear temperature is used, not the element mean (§7.6) | Closed forms in `test_heat.py`; CalculiX C3D10 for the tetrahedra |
@@ -3478,7 +3567,8 @@ was a strict `xfail` and now passes.
 | $f_0$, $f_i$ and gradients in $\mathbf z$; probe | `problem_values`, `trial` | `topology.py` `_generate` |
 | $\lambda_{\text{oc}},\ \zeta$ (10.3) | `lam`, `OCOptimizer.damping` | `optimizers.py` |
 | $\varrho_i$, $\delta_i$, $d$ (10.5) | `rho0`/`rho`, `short0`/`short`, `dist` | `mma.py` `GCMMA.step` |
-| $\operatorname{smin}_k$ | `ad.smin`, `ops.smin` | `ad.py`, `ops.py` |
+| $\operatorname{smin}_k$ | `ad.smin`, `ops.smin`; `method="polynomial"` | `ad.py`, `ops.py`, `geometry.py` |
+| $r_b$, (4.2)–(4.4) | `blend` with `method="rolling-ball"`; `Ops.rolling_ball`, `_ball_centre`, `BALL_STEPS`, `FILLET_MIN_COS` | `geometry.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `edge_roots`, `QEF_TRUNCATION`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
 | (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients`; `ops.interp_bspline` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
 | $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
@@ -3540,6 +3630,7 @@ was a strict `xfail` and now passes.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
 - Petukhov, B. S. (1970). Heat transfer and friction in turbulent pipe flow with variable physical properties. *Adv. Heat Transfer* 6, 503–564.
 - Rodrigues, H., Fernandes, P. (1995). A material based model for topology optimization of thermoelastic structures. *Int. J. Numer. Methods Eng.* 38, 1951–1965.
+- Rossignac, J. R., Requicha, A. A. G. (1986). Offsetting operations in solid modelling. *Comput. Aided Geom. Des.* 3, 129–148.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
 - Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
@@ -3555,5 +3646,6 @@ was a strict `xfail` and now passes.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wadel, M. E., Meyer, M. L. (1996). Validation of high aspect ratio cooling in a 89 kN (20,000 lbf) thrust combustion chamber. *NASA TM-107270*.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
+- Yuille, A. L., Rangarajan, A. (2003). The concave-convex procedure. *Neural Comput.* 15, 915–936.
 - Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

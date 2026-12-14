@@ -64,17 +64,18 @@ at its default size, 1.38 mm here, it is about 100,000 elements.
 
 | | Generated shape, checked at 1 mm | Same shape, body-fitted at 1.38 mm | Parametric optimum, checked at 1 mm |
 |---|---|---|---|
-| Mass | **70 g** | 69.8 g | 114 g |
-| Peak surface von Mises | 122 MPa (≤ 133) | 108 MPa (138 unaveraged) | 131 MPa (≤ 133) |
-| Tip deflection | 0.308 mm (≤ 0.6) | 0.307 mm | 0.392 mm (≤ 0.6) |
+| Mass | **70 g** | 69.8 g | 119 g |
+| Peak surface von Mises | 122 MPa (≤ 133) | 108 MPa (138 unaveraged) | 134 MPa (0.8% over 133, accepted) |
+| Tip deflection | 0.308 mm (≤ 0.6) | 0.307 mm | 0.373 mm (≤ 0.6) |
 
 The run renders this shape to `out/mass/bracket_generative.png` and writes it
 as `out/mass/bracket_generative.stl`.
 
 It found a truss on its own: a top chord from the upper bolts to the pad, a
 lower chord that turns into a long diagonal passing under the cable run, and
-an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 39%
-lighter than the sized parametric design, and both pass their 1 mm checks. The holes in the exported STL are the exact
+an X brace between them crossing at about x = 40 mm, z = 38 mm. It is 41%
+lighter than the sized parametric design, whose 1 mm check is 0.8% over the
+stress limit, within `optimize`'s 2% tolerance. The holes in the exported STL are the exact
 cylinders, not voxels.
 
 In v0.3 the same example returned 74.9 g (124 MPa, 0.284 mm at 1 mm). The

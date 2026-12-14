@@ -232,7 +232,7 @@ class Discretization:
         This is adapted from the finite cell method, whose sharp 0/1
         indicator is not differentiable in the design parameters (theory
         (5.2), §13.4).  It assumes ``|grad phi| = 1`` near the surface; where
-        it is less (blends, generated shapes; theory §13.2 item 13) the ramp
+        it is less (polynomial blends in generated shapes; theory §13.2 item 13) the ramp
         is wider than ``w``: material reads partly empty and void near it
         partly full, which can bridge a thin gap.  A separate open fix."""
         w = self.projection_width

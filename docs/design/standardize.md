@@ -3,8 +3,8 @@
 Status: **accepted** (2026-12-10). Steps 1, 2 and 3 are done: step 3,
 the body-fitted check, is built as `jig.validate` and
 `generate(validate=...)`, and CalculiX is packaged (§2.5). Of step 4,
-orders 1 to 3 (items 4a to 4e, 4i to 4k) are done; 4g (order 6) is not
-built. Decisions are listed in §5. D2, D3 and D4 are decided; the rest
+orders 1 to 3 (items 4a to 4e, 4i to 4k) are done, and so is 4g (order 6)
+for parametric shapes. Decisions are listed in §5. D2, D3 and D4 are decided; the rest
 stand as proposed.
 
 ## 1. The goal, and what "standard" means
@@ -234,6 +234,9 @@ their blends are not distances either. P8 already asks for a blend with a
 circular fillet of a given radius. The proposal is to solve P8 with a
 published construction, then retire the polynomial. Until then, §13.4
 labels it. Results move: yes, when P8 lands.
+*Done for parametric shapes* (2026-12-13): `blend` is the rolling-ball
+fillet of Rossignac & Requicha 1986 ([fillets.md](fillets.md)). Generated
+parts keep the polynomial, because the fillet showed no clear gain on them.
 
 **4h. Nodal loads on the voxel model: keep.** Voxel topology codes,
 top3d among them, apply nodal loads. Consistent loads need a boundary
@@ -270,7 +273,7 @@ no standard one to adopt. Results move: no. **Done:** theory §9.5 and
 | 3 | 4b, 4c, then 4d: exact crossings, threshold, label | 1–2 days | dual-contouring meshes, so the body-fitted check | done; `surface-nets` dropped (D4) |
 | 4 | §2.5: package CalculiX, amend the architecture rule | open until the packaging option is chosen | no | done (`jig-install-calculix`) |
 | 5 | Step 3: body-fitted check, with §2.2's tests | the body-fitted note's work plan, about 2 weeks (*estimate*) | adds `validate`; existing numbers unchanged when off | done (`jig.validate`, `generate(validate=...)`) |
-| 6 | 4g with P8 | open research | yes | |
+| 6 | 4g with P8 | open research | yes | done for parametric shapes; generated parts keep the polynomial ([fillets.md](fillets.md)) |
 
 Items 1–3 are independent and can run in parallel worktrees. Item 4 must
 land before the first CalculiX test in item 5.

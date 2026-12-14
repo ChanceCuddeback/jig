@@ -90,7 +90,7 @@ def test_realized_mesh_is_closed_and_matches_voxel_volume(study):
     assert np.all(counts == 2)
     fine = jig.verify(study, vals, voxel=2.0).responses["mass"]
     mass_mesh = mesh.volume() * study.material.density * 1e-9
-    # The analysis reads the example's 8 mm blend light (theory §13.2 item 11).
+    # The mesh chamfers and the fill is coarse at 2 mm; blends no longer read light.
     assert mass_mesh == pytest.approx(fine, rel=0.04)
 
 

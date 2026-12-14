@@ -95,6 +95,24 @@ class JaxOps(Ops):
         inside = (x > lo) & (x < hi)
         return jnp.where(inside, x, jax.lax.stop_gradient(jnp.clip(x, lo, hi)))
 
+    def where(self, cond, a, b): return jnp.where(cond, a, b)
+
+    def only_where(self, mask, fn, p, default):
+        # Shapes must be static under tracing: evaluate every point.
+        return jnp.where(mask, fn(p), default)
+
+    def stop(self, x): return jax.lax.stop_gradient(jnp.asarray(x))
+
+    def gradient(self, field, p):
+        p = tuple(p)
+        one, zero = jnp.ones_like(p[0]), jnp.zeros_like(p[0])
+        out = [jax.jvp(lambda *q: field(q), p, tuple(one if j == i else zero for j in range(3)))
+               for i in range(3)]
+        return out[0][0], [d for _, d in out]
+
+    def repeat(self, step, x, y, n, tol, where):
+        return jax.lax.fori_loop(0, n, lambda _, y: step(x, y), tuple(y))
+
     def interp_grid(self, values, origin, h, p):
         coords = [(p[i] - origin[i]) / h for i in range(3)]
         return jax.scipy.ndimage.map_coordinates(jnp.asarray(values), coords, order=1, mode="nearest")

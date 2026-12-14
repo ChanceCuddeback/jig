@@ -135,7 +135,7 @@ def compose(part: Part, field: G.Shape, blend) -> G.Shape:
     """A generated ``field`` with the part's exact interfaces: unioned with
     its solids (blended by ``blend``), cut by its voids, inside its envelope
     (theory (11.2))."""
-    body = G.Union([field, *part.solids()], blend=blend)
+    body = G.Union([field, *part.solids()], blend=blend, method="polynomial")
     voids = part.voids()
     if voids:
         body = G.Difference(body, G.Union(voids))
