@@ -14,7 +14,7 @@ GPL-3.0.  The tests restate their published formulas and constants instead.
 import numpy as np
 import pytest
 from scipy import ndimage
-from scipy.optimize import minimize
+from scipy.optimize import brentq
 
 from jig.backends.contour import dual_contour
 from jig.backends.mesh import sample_sdf
@@ -218,19 +218,31 @@ class Mmasub:
 
 
 def solve_subproblem(low, upp, alfa, beta, p0, q0, P, Q, b):
-    """The MMA subproblem, solved by SLSQP, independently of jig's
-    interior-point solver: minimize sum(p0/(U-x) + q0/(x-L)) subject to
-    P/(U-x) + Q/(x-L) <= b and alfa <= x <= beta.  This is Svanberg's
-    subproblem with a0 = 1, a = 0, c = 1000, d = 1 when it is feasible,
-    since then the artificial variables y and z are 0 at its optimum."""
-    def cons(x):
-        return b - (P @ (1 / (upp - x)) + Q @ (1 / (x - low)))
+    """The MMA subproblem with one constraint, solved through its dual
+    (Svanberg 1987), independently of jig's interior-point solver:
+    minimize sum(p0/(U-x) + q0/(x-L)) subject to P/(U-x) + Q/(x-L) <= b and
+    alfa <= x <= beta.  For a multiplier lam, each x_j is the closed-form
+    minimum of p/(U-x) + q/(x-L) with p = p0 + lam P, q = q0 + lam Q, clipped
+    to its bounds; the constraint then falls as lam grows, so the optimum is
+    one root.  This is Svanberg's subproblem with a0 = 1, a = 0, c = 1000,
+    d = 1 when lam <= c, since then the artificial variables y and z are 0 at
+    its optimum.  (SciPy's SLSQP served here before.  On a few percent of
+    solves, as rounding had it, it stopped with "Positive directional
+    derivative for linesearch", which failed CI at random.)"""
+    (P,), (Q,), (b,) = P, Q, b
 
-    res = minimize(lambda x: p0 @ (1 / (upp - x)) + q0 @ (1 / (x - low)), 0.5 * (alfa + beta),
-                   method="SLSQP", constraints=[{"type": "ineq", "fun": cons}],
-                   bounds=list(zip(alfa, beta)), options={"ftol": 1e-15, "maxiter": 1000})
-    assert res.success, res.message
-    return res.x
+    def design(lam):
+        p, q = np.sqrt(p0 + lam * P), np.sqrt(q0 + lam * Q)
+        return np.clip((p * low + q * upp) / (p + q), alfa, beta)
+
+    def excess(lam):
+        x = design(lam)
+        return P @ (1 / (upp - x)) + Q @ (1 / (x - low)) - b
+
+    if excess(0.0) <= 0:
+        return design(0.0)
+    assert excess(1000.0) < 0                      # feasible, and lam <= c
+    return design(brentq(excess, 0.0, 1000.0, xtol=1e-13, rtol=1e-14))
 
 
 def beam(x):
@@ -257,8 +269,8 @@ def test_mma_asymptotes_and_bounds_are_mmasubs():
 
 def test_mma_step_solves_mmasubs_subproblem():
     """Each step's design is the optimum of mmasub's approximation: on
-    Svanberg's beam, the first five steps against SLSQP on the same
-    subproblem."""
+    Svanberg's beam, the first five steps against the same
+    subproblem's dual."""
     lo, hi = np.full(5, 1.0), np.full(5, 10.0)
     ours, ref = MMA(5, 1, lo, hi, **SVANBERG), Mmasub(lo, hi)
     x = np.full(5, 5.0)
@@ -267,7 +279,7 @@ def test_mma_step_solves_mmasubs_subproblem():
         low, upp, alfa, beta = ref.bounds(x)
         expected = solve_subproblem(low, upp, alfa, beta, *ref.approximation(x, df0, f, df))
         x = ours.step(x, f0, df0, f, df)
-        np.testing.assert_allclose(x, expected, atol=2e-6)
+        np.testing.assert_allclose(x, expected, atol=1e-7)
 
 
 @pytest.mark.parametrize("method", ["mma", "gcmma"])
