@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 646 tests (one opens a window: skipped by default), about 10-30 min
+uv run pytest                                                    # 666 tests (one opens a window: skipped by default), about 10-30 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -968,7 +968,7 @@ Errors against closed forms, on the voxel grid unless noted
 
 Coolant, hot gas and pressure act on the surface the design has, so the
 channels and the contour themselves can be design variables
-([theory §3.9 to §3.11](docs/theory.md#39-films-and-pressure-on-the-parts-own-surface)):
+([theory §3.9 to §3.12](docs/theory.md#39-films-and-pressure-on-the-parts-own-surface)):
 
 ```python
 gas = jig.Gas("burnt gas", gamma=1.2, molar_mass=23.0, viscosity=9e-5, prandtl=0.6)
@@ -994,6 +994,37 @@ study = jig.Study(
 | `Pressure`, `AeroPressure` | A pressure you give; a pressure coefficient times the dynamic pressure |
 | `Convection` without `area` | A film coefficient you give |
 
+**A nozzle from its thrust.** `NozzleContour.for_thrust` works out the bore from
+the gas, the pressures and the thrust, without an optimizer
+([theory §3.12](docs/theory.md#312-thrust-and-a-contour-from-it)):
+
+```python
+c = jig.NozzleContour.for_thrust(500.0, gas, chamber_pressure=2.0, chamber_temperature=2900.0,
+                                 ambient=0.101325, characteristic_length=1000.0)   # N, MPa, °C, mm
+c.throat_radius, c.exit_radius, c.expansion          # 7.59 mm, 14.4 mm, 3.59
+c = dataclasses.replace(c, exit_radius=jig.Param("exit", c.exit_radius, bounds=(13.0, 16.0)))
+line = c.points(exit_at=120.0)                       # (x, radius) corners, for Revolve and Sweep
+constraints = [jig.Thrust(nozzle) >= 500.0]          # N, read off the shape
+```
+
+* The exit lets the gas out at the ambient pressure, which gives the most
+  thrust for the gas burnt. In vacuum you give the `expansion` ratio.
+* You give the characteristic length: the chamber's volume over the throat's
+  area, which your propellants need to burn. jig does not model combustion.
+* The diverging part is a 15° cone, or with `bell=0.8` the wall of most thrust
+  at 80% of that cone's length, from the axisymmetric flow in it (Rao's method,
+  [theory §3.13](docs/theory.md#313-the-bell-the-diverging-wall-of-most-thrust)).
+  At an expansion of 14 that bell gives 1.0% more thrust in vacuum than the
+  cone. Below about 6 it gives less than the cone, and only saves length.
+* For a bell, pass `c.flow_factor` to `Thrust(nozzle, ambient, factor=...)`: what
+  the flow in the bell gives over what its areas alone would, 0.986 to 0.992.
+  The optimizer stretches the bell with the radii, and does not reshape it.
+* Any dimension can be a `Param`; walls and channels built on `points` follow.
+  The exit must stay in one plane, the end of the nozzle's region or of the
+  domain, for every design.
+* `Thrust` leaves out friction, incomplete combustion and separation, so the
+  real thrust is lower.
+
 * **Outside a model's range, the run says so.** The optimizer's log and report
   say what was outside its range: a Reynolds number in the
   transition, a bulk temperature past the fluid's, a nozzle whose flow would
@@ -1015,6 +1046,8 @@ Errors (value / reference − 1; details in
 | Coolant: heat taken up against heat put in | below 1e-8 |
 | Coolant: pressure drop in a 6 mm bore, against the correlation | −4.2% at 2 mm, within 0.4% at 1 mm |
 | Nozzle wall pressure, against JPL's measurement | within 1% before the throat, up to +39% just past it, within 6% downstream |
+| `Thrust` of a nozzle sized for 500 N, off the grid, against the closed form | +0.8% at 4 mm, +0.2% at 2 and 1 mm (throat radius 7.6 mm); with an 80% bell +0.4%, 0.0% and −0.3% |
+| The bell's wall angle at the exit, 80% at expansion 14, against the chart in NASA SP-125 | 9.4° for 9.8° |
 | Bartz's film coefficient, against the same nozzle | +21% to +116%, +44% at the peak |
 | Pipe-flow film coefficient, the same | −10% to +78%, +16% at the peak |
 
@@ -1065,11 +1098,12 @@ returned its first, heaviest round. Its README has the grid study.
 [custom_physics](examples/custom_physics/) adds a physics jig does not have,
 electrical conduction, and sizes a busbar with it.
 
-[cooled_nozzle](examples/cooled_nozzle/) sizes the wall and the water
-channels of a small thrust chamber, 0.238 to 0.180 kg for the half chamber at
-1 mm. Its temperature and pressure drop hold on finer grids. Its failure
-index does not: 0.784 at 1 mm against a limit of 0.8, and 0.956 at 0.625 mm,
-read in voxels that are 6 to 12% full. Its README has the details.
+[cooled_nozzle](examples/cooled_nozzle/) starts from a thrust of
+100 N at 16 km altitude, works out the bore and its bell from it, and sizes
+the wall and the water channels around it, 0.236 to 0.185 kg for the half
+chamber at 1 mm. Its thrust, temperature and pressure drop hold on finer
+grids. Its failure index does not: 0.792 at 1 mm against a limit of 0.8, and
+0.901 at 0.8 mm. Its README has the details.
 
 ## Accuracy and limits (v0.3)
 
@@ -1218,7 +1252,7 @@ read in voxels that are 6 to 12% full. Its README has the details.
   place a cooling channel.
 * **The peak stress on a heated or pressurised curved surface scatters** from
   grid to grid, because it is read in voxels that hold little material: 0.78
-  to 0.96 in failure index on the cooled nozzle. Check it on more than one
+  to 0.90 in failure index on the cooled nozzle. Check it on more than one
   grid, or with the body-fitted check where that covers the conditions.
 * **There is no plasticity or fatigue.** The hot wall of a real rocket
   chamber yields on every firing; jig reports a failure index above 1 and

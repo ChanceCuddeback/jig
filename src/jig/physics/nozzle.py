@@ -9,7 +9,7 @@ On the part's surface it acts through two conditions:
   correlation;
 * ``NozzlePressure``: the static pressure on the wall.
 
-So the contour can be designed, and the throat is wherever it is narrowest.
+``Thrust`` reads what the nozzle delivers.  So the contour can be designed, and the throat is wherever it is narrowest.
 """
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ import numpy as np
 
 from ..errors import ModelError
 from ..expr import Node
-from ..responses import Region
+from ..responses import Region, Response
 from .correlations import with_derivatives
-from .surface import SurfaceField, SurfaceFilm, SurfacePressure, region_mask
+from .surface import SurfaceField, SurfaceFilm, SurfaceMeasure, SurfacePressure, region_mask
 
 KELVIN = 273.15
 GAS_CONSTANT = 8314.46     # J/(kmol K)
@@ -116,6 +116,26 @@ def mach_number(ratio: np.ndarray, gamma: float, supersonic: np.ndarray) -> np.n
 def static_pressure_ratio(M, gamma):
     """p / p0."""
     return (1 + (gamma - 1) / 2 * M ** 2) ** (-gamma / (gamma - 1))
+
+
+def mach_at_pressure(ratio, gamma):
+    """The Mach number where p / p0 is ``ratio``."""
+    return np.sqrt(2 / (gamma - 1) * (ratio ** (-(gamma - 1) / gamma) - 1))
+
+
+def thrust(throat, ratio, angle, gamma, p0, ambient):
+    """Thrust (N) of a choked nozzle: throat area ``throat`` (mm^2), exit over
+    throat area ``ratio``, the wall's ``angle`` (radians) to the axis at the
+    exit, pressures in MPa.  Theory (3.17)."""
+    M = mach_number(ratio, gamma, np.ones(np.shape(ratio), bool))
+    return _thrust(throat, ratio, M, angle, gamma, p0, ambient)
+
+
+def _thrust(throat, ratio, M, angle, gamma, p0, ambient):
+    p = static_pressure_ratio(M, gamma)
+    speed = np.sqrt(2 * gamma ** 2 / (gamma - 1) * (2 / (gamma + 1)) ** ((gamma + 1) / (gamma - 1))
+                    * (1 - p ** ((gamma - 1) / gamma)))           # exit momentum over p0 A_t
+    return throat * (0.5 * (1 + np.cos(angle)) * p0 * speed + (p0 * p - ambient) * ratio)
 
 
 def adiabatic_wall_ratio(M, gas: Gas):
@@ -329,3 +349,73 @@ class NozzlePressure(SurfacePressure):
 
     def surface_field(self, disc, measure):
         return _PressureField(self, disc, measure)
+
+
+# ---------------------------------------------------------------------------
+# What it delivers
+# ---------------------------------------------------------------------------
+
+@dataclass(eq=False)
+class Thrust(Response):
+    """Thrust (N) of a ``Nozzle`` against the ``ambient`` pressure (MPa), of
+    the whole nozzle where the study models a part of it.
+
+    The throat and the exit are read off the shape.  The exit is where the
+    nozzle's region ends, or the domain if that ends first, so it must be the
+    same plane for every design.  The wall's angle there gives the loss to
+    divergence.  ``factor`` multiplies the thrust in vacuum: a bell's
+    ``NozzleContour.flow_factor``, or a measured efficiency.  Friction, incomplete combustion, two-phase flow and separation
+    are not modelled: the real thrust is lower (theory §3.12)."""
+
+    unit: ClassVar[str] = "N"
+    nozzle: Nozzle
+    ambient: float = 0.101325
+    factor: float = 1.0
+    name: str = "thrust"
+
+    def __post_init__(self):
+        if self.ambient < 0 or self.factor <= 0:
+            raise ModelError("Thrust: ambient must not be negative, and factor must be positive")
+
+    def evaluate(self, view):
+        disc, n = view.discretization, self.nozzle
+        key = ("nozzle", id(n))
+        if key not in disc._region_cache:
+            disc._region_cache[key] = NozzleFlow(n, disc, SurfaceMeasure(disc))
+        fl = disc._region_cache[key]
+        fl.measure.check(view.fill)
+        fl.flow(view.fill)
+        A, t, w = fl.A, fl.t, fl.measure.w
+        order = np.arange(len(A))[::fl.downstream]                 # from the chamber to the exit
+        last = order[-1]
+        # The exit's radius and slope: a line through the stations within half
+        # an exit radius of it, and nearer to it than to the throat.  Which
+        # stations those are is not differentiated; on a cone it makes no
+        # difference.
+        beyond = abs(int(last) - t)                                # stations past the throat
+        count = min(int(round(0.5 * np.sqrt(A[last] / np.pi) / w)), beyond // 2)
+        if count < 2:
+            raise ModelError(f"{self.label}: {beyond} stations of {w:.3g} mm lie between the throat and the "
+                             "exit, and it takes 4; refine the grid, or let the nozzle's region reach "
+                             "from the chamber to the exit")
+        near = order[-count:]
+        r = np.sqrt(A[near] / np.pi)
+        x = (np.arange(count) - (count - 0.5)) * w                 # mm from the exit plane
+        weights = np.linalg.pinv(np.stack([np.ones(count), x], 1))
+        (a0, b0), g, p0 = weights @ r, n.gas.gamma, n.chamber_pressure
+
+        def force(At, radius, slope):
+            ratio = np.pi * radius ** 2 / At
+            M0 = mach_number(np.real(ratio), g, np.array(True))
+            # M carries its derivative by (3.15), which the bisection loses.
+            dM = M0 / np.real(ratio) * (1 + (g - 1) / 2 * M0 ** 2) / (M0 ** 2 - 1)
+            M = M0 + dM * (ratio - np.real(ratio))
+            return self.factor * _thrust(At, ratio, M, np.arctan(slope), g, p0, 0.0) - self.ambient * At * ratio
+
+        if np.pi * a0 ** 2 <= A[t]:
+            raise ModelError(f"{self.label}: the nozzle does not widen between its throat and its exit")
+        F, (dAt, da, db) = with_derivatives(force, A[t], a0, b0)
+        dA = np.zeros(len(A))
+        dA[near] = (da * weights[0] + db * weights[1]) / (2 * np.pi * r)
+        dA[t] += dAt
+        return float(np.real(F)), {"fill": -w ** 2 / fl.share * fl.spread(dA)}, None

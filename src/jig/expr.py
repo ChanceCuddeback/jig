@@ -258,6 +258,20 @@ class BinOp(Expr):
         raise ModelError(f"unknown op {self.op!r}")
 
 
+@dataclass(eq=False)
+class Sqrt(Expr):
+    """Square root of a positive expression; write ``jig.expr.sqrt(x)``."""
+
+    a: Expr
+
+    def eval(self, ctx):
+        return ctx.ops.sqrt(self.a.eval(ctx))
+
+
+def sqrt(x) -> Expr:
+    return Sqrt(as_expr(x))
+
+
 def as_expr(x) -> Expr:
     return x if isinstance(x, Expr) else Const(float(x))
 

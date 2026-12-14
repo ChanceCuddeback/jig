@@ -147,6 +147,10 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\mathbf D,\ \mathbf M_c$ | Film conductance between nodes and stations, and the coolant's march as a matrix (3.14) |
 | $M,\ \gamma,\ p_0,\ T_0,\ c^*$ | Mach number, ratio of specific heats, stagnation pressure and temperature (K), characteristic velocity (§3.11) |
 | $A_t,\ d_t,\ r_c$ | Throat area, its diameter, the contour's radius of curvature there |
+| $A_{\text{ex}},\ R_{\text{ex}},\ M_{\text{ex}},\ p_{\text{ex}},\ \theta_{\text{ex}}$ | Nozzle exit: area, radius, Mach number, pressure, the wall's angle to the axis (§3.12) |
+| $F,\ C_u,\ \lambda_\theta,\ \varepsilon$ | Thrust, its momentum part over $p_0A_t$, the divergence loss, $A_{\text{ex}}/A_t$ (3.17) |
+| $R_t,\ L,\ \theta_c,\ L^*$ | Throat radius, length from throat to exit, converging cone's angle, characteristic length of the chamber (§3.12) |
+| $\mu,\ \nu,\ W;\ B,\ D,\ E$ | In §3.13 only: Mach angle, Prandtl–Meyer angle, speed over the throat's sound speed; the arc's end, the start of the control surface, the exit's lip |
 | $\varphi(\Theta)$ | Fraction of the strength left at temperature $\Theta$ (§8.8) |
 
 ---
@@ -880,6 +884,133 @@ nozzle with a tight throat the wall's pressure falls earlier than (3.15) says
 reaction. A run reports a nozzle that would not choke, and one whose gas
 expands below 0.4 of the ambient pressure, where the flow separates from the
 wall (Summerfield's criterion; 0.4 is the usual rule of thumb).
+
+### 3.12 Thrust, and a contour from it
+
+With $\varepsilon = A_{\text{ex}}/A_t$ the expansion ratio, $M_{\text{ex}}$ and
+$p_{\text{ex}}$ from (3.15), and $\theta_{\text{ex}}$ the wall's angle to the
+axis at the exit, the thrust of a choked nozzle is
+
+$$
+F = A_t\Big[\lambda_\theta\,p_0\,C_u + (p_{\text{ex}} - p_{\text{amb}})\,\varepsilon\Big],
+\qquad
+C_u = \sqrt{\frac{2\gamma^2}{\gamma-1}\Big(\frac{2}{\gamma+1}\Big)^{\frac{\gamma+1}{\gamma-1}}
+\Big[1 - \Big(\frac{p_{\text{ex}}}{p_0}\Big)^{\frac{\gamma-1}{\gamma}}\Big]},
+\qquad
+\lambda_\theta = \frac{1 + \cos\theta_{\text{ex}}}{2} .
+\tag{3.17}
+$$
+
+$p_0A_tC_u$ is the momentum leaving with the gas. $\lambda_\theta$ is its loss to
+divergence, exact for flow that spreads from a cone's apex. For $\lambda_\theta = 1$,
+(3.17) equals the pressure integrated over the walls (§13.1), so `Thrust` and
+`NozzlePressure` describe one flow.
+
+**Sizing** (`NozzleContour.for_thrust`). For a given $A_t$, the $\lambda_\theta = 1$
+form of $F$ is largest where $p_{\text{ex}} = p_{\text{amb}}$, because
+$\mathrm dF = (p_{\text{ex}} - p_{\text{amb}})\,\mathrm dA_{\text{ex}}$. (3.15) then gives
+$\varepsilon$, (3.17) gives $A_t$ for the thrust asked for, and the chamber's
+cylinder is as long as a volume $L^*A_t$ up to the throat needs. The
+characteristic length $L^*$ is an input: it stands for the time combustion
+takes, which jig does not model. $\lambda_\theta < 1$ moves the true
+optimum to a slightly smaller exit; the sizing ignores that. With a bell, $A_t$
+also makes up for its `flow_factor` (below).
+
+**The contour** is a cylinder, an arc, a cone at $\theta_c$, an arc of radius
+$1.5\,R_t$ before the throat and one of $k R_t$, $k = 0.382$, after it, and a cone
+or a bell (§3.13) to the exit, all tangent. For the cone, with $r = kR_t$, $L$ the length from throat to exit
+and $D = R_{\text{ex}} - R_t - r$, the last cone leaves its arc at
+
+$$
+\sin\theta_{\text{ex}} = \frac{L\,r + D\sqrt{L^2 + D^2 - r^2}}{L^2 + D^2},
+\qquad
+\cos\theta_{\text{ex}} = \frac{L\sqrt{L^2 + D^2 - r^2} - D\,r}{L^2 + D^2},
+\tag{3.18}
+$$
+
+so every point of the contour is an algebraic expression of the radii and
+lengths, and any of them can be a design parameter.
+
+**On the grid** (`Thrust`). $A_t$ is the smallest area, as in §3.11. The exit
+is where the nozzle's region or the domain ends, which must be one plane for
+every design. The radius and the wall's slope there are a least-squares line
+through $\sqrt{A_i/\pi}$ of the stations within half an exit radius of the exit,
+and nearer to it than to the throat.
+
+**Limits.** (3.17) has no friction, no loss in combustion, no reaction in the
+nozzle and no separation, so a real nozzle of this contour gives less. A cone and
+a bell of the same areas differ only through $\lambda_\theta$: the model cannot
+shape a bell, and leaving the contour free under it would be meaningless. The
+bell comes from §3.13, whose thrust in vacuum over that of (3.17), the
+`flow_factor`, then multiplies (3.17)'s: 0.986 to 0.992 at the area ratios in
+the table there. For a cone jig leaves it at 1, where the same flow solution
+gives 0.991 at $\varepsilon$ = 14 and 0.998 at 4.7.
+
+### 3.13 The bell: the diverging wall of most thrust
+
+`moc.optimum_bell` finds, among all walls that start on the throat's arc and
+end at radius $R_{\text{ex}}$ a length $L$ downstream, the one with the most
+thrust (Rao 1958). Lengths here are over $R_t$ and speeds $W$ over the sound speed
+at the throat; $\mu = \arcsin(1/M)$ is the Mach angle.
+
+**Flow.** Steady, axisymmetric, isentropic and irrotational supersonic flow of a
+perfect gas is solved along its Mach lines. With $\theta$ the angle to the axis
+and $\nu(M)$ the Prandtl–Meyer angle,
+
+$$
+\mathrm d(\nu \mp \theta) = \frac{\sin\mu\,\sin\theta}{y}\,\mathrm ds
+\quad\text{along}\quad \frac{\mathrm dy}{\mathrm dx} = \tan(\theta \pm \mu),
+\tag{3.19}
+$$
+
+integrated by the modified Euler method between the points of the net. It starts on
+the falling Mach line from the throat's wall, through the transonic series of
+Hall (1962) to second order, expanded in $1/(r_c/R_t + 1)$ as Kliegel & Levine
+(1969) do. The throat's arc then turns the flow, one falling line
+for each step of the wall's angle: the kernel.
+
+**The optimum.** Let $B$ be the arc's end, $D$ a point on the falling line from $B$,
+and $DE$ the rising Mach line from there to the exit's lip. The thrust and the
+mass flow are integrals over $DE$ and the rest of the falling line. Making the thrust
+stationary at fixed mass and length gives two conditions on $DE$:
+
+$$
+\frac{W\cos(\theta - \mu)}{\cos\mu} = \text{const},
+\qquad
+y\,\varrho\,W^2\sin^2\theta\,\tan\mu = \text{const}.
+\tag{3.20}
+$$
+
+Both constants are known at $D$, so (3.20) gives $\theta$ and $y$ for each $M$
+along $DE$, and $E$ is where the mass that crossed $BD$ has crossed $DE$. The two
+unknowns, $B$ and the place of $D$ on its line, are found from $y_E = R_{\text{ex}}$
+and $x_E = L$. The flow between $BD$ and $DE$ then follows from (3.19), and the wall is the
+streamline that carries all the mass.
+
+**When there is none.** (3.20) leads outwards from $D$ only if $\theta_D < \mu_D$.
+That bounds the length from below, at 0.68, 0.76 and 0.87 of a 15° cone's for
+$\varepsilon$ = 5, 14 and 50 at $\gamma = 1.2$. This construction has
+no answer for a shorter wall, and jig refuses it with the shortest length in the message.
+
+| $\varepsilon$ | $\gamma$ | Bell, 80% | 15° cone | Cone as long as the bell |
+|---|---|---|---|---|
+| 3.6 | 1.2 | 1.547 | 1.562 | 1.544 |
+| 4.7 | 1.2 | 1.598 | 1.606 | 1.592 |
+| 8 | 1.2 | 1.684 | 1.677 | 1.671 |
+| 14 | 1.23 | 1.736 | 1.718 | 1.714 |
+
+The table is $F/(p_0A_t)$ in vacuum, all from (3.19). Below about $\varepsilon = 6$ an 80%
+bell is a way to a shorter nozzle, not to more thrust than a 15° cone's.
+
+**In the model** (`NozzleContour.bell`). The wall is stored as fractions of the way
+from the arc's end to the exit, so it stretches when a radius or the length
+changes. The stretched wall is not the optimum for the new dimensions. But
+the thrust is stationary at the optimum, so it loses only to second order in the change.
+
+**Limits.** No boundary layer, whose displacement a real contour adds, no
+reaction, constant $\gamma$, and an ambient pressure low enough for the flow to
+stay attached. `NozzlePressure` and `NozzleHeat` keep to the one-dimensional
+flow of §3.11 on a bell too.
 
 ---
 
@@ -1686,6 +1817,21 @@ $$
 and with respect to $h_{f,i}$ the same terms with $h_{f,i}$ replaced by $A_{ek}$
 and summed over the sub-cells. $h_{f,i}$ and the pressure drops depend on
 $A_i$ and $P_i$, hence on the fill and the area. All of this is exact.
+
+**Thrust.** (3.17) reads the fill only, through the areas $A_i$, so it has an
+explicit partial and no adjoint. Let $R_{\text{ex}}$ and $s = \tan\theta_{\text{ex}}$ be
+the line's value and slope at the exit, with least-squares weights $w^R_i$ and $w^s_i$:
+
+$$
+\frac{\partial F}{\partial A_i} = \delta_{it}\,\frac{\partial F}{\partial A_t}
++ \frac{1}{2\pi\sqrt{A_i/\pi}}\Big(w^R_i\,\frac{\partial F}{\partial R_{\text{ex}}} + w^s_i\,\frac{\partial F}{\partial s}\Big),
+\tag{7.9d}
+$$
+
+with the derivative of $M$ by (3.15). Which stations are the throat and which
+carry the line is not differentiated. The first is exact wherever the
+smallest area is unique; the second makes no difference on a cone, and on a bell
+$F$ steps slightly when a station joins or leaves the line.
 
 ---
 
@@ -3231,6 +3377,23 @@ temperature) passes the same gradient checks on both backends
 
   The report does not state the throat's radius of curvature; $r_c = d_t$ is
   read off its tabulated areas.
+- *Thrust* (3.17) with $\lambda_\theta = 1$ equals the entering momentum and
+  pressure plus the pressure integrated over the walls, to $10^{-6}$, at
+  $\varepsilon$ = 1.5, 4 and 20. A nozzle sized for 500 N at 2 MPa reads +0.81,
+  +0.16 and +0.16% off the grid at $h$ = 4, 2 and 1 mm (`tests/test_contour.py`;
+  throat radius 7.6 mm). With an 80% bell it reads +0.35, +0.01 and −0.29%.
+- *Bell* (3.20), for the A-1 engine's nozzle, $\varepsilon = 14$, 80% of a
+  15° cone, $\gamma = 1.23$:
+
+| | jig | Chart of Rao's parabolas (Huzel & Huang 1967) |
+|---|---|---|
+| Wall angle where the bell starts | 26.4°, rising to 27.6° | 27.4° |
+| Wall angle at the exit | 9.4° | 9.8° |
+
+  The chart describes the parabola that fits the bell, so its start is not the same
+  point. The thrust through the control surface and the pressure on the walls agree to
+  $2\times10^{-4}$. Analysed as a given wall, its thrust falls by 0.013% when its middle
+  moves in or out by $0.04R_t$, and by four times that at $0.08R_t$: it is the optimum.
 - *Gyroid*: the volume of a thin wall is within 2% of
   $3.0915\,t/a$ (Schoen 1970) at $t/a = 0.05$ and within 6% at 0.1.
 - *Strength* (8.6): the index at a uniform temperature is the cold one over
@@ -3362,10 +3525,11 @@ more along the channel than a `Fluid` can say.
    up to $p/2$. That matters where the stress is of the order of the pressure,
    not in a wall where it is many times larger. Thermal stress at a heated
    curved surface scatters for another reason: (8.5) reads elements down to
-   5% full. On `examples/cooled_nozzle` the peak index reads 0.845, 0.784,
+   5% full. On an earlier contour of `examples/cooled_nozzle` the peak index reads 0.845, 0.784,
    0.897 and 0.956 at $h$ = 1.25, 1, 0.8 and 0.625 mm. The highest readings come
    from elements 6 to 12% full, while the median over the cut elements near
-   the throat goes 167, 175, 178, 185 MPa.
+   the throat goes 167, 175, 178, 185 MPa. The present contour reads 0.781,
+   0.901 and 0.881 at 1, 0.8 and 0.625 mm.
 21. **Surface conditions need a shape.** The density model refuses them, so
    `generate` cannot place a cooling channel or a pressurised wall. `generate`
    with a film of given `area` works as before.
@@ -3489,6 +3653,9 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Pipe friction and heat transfer (§3.10) | `correlations.py` | Petukhov 1970; Gnielinski 1976, 2013 | Standard | Moody chart, Dittus–Boelter, `test_coolant.py` |
 | Coolant march and coupling (3.12)–(3.14) | `Channel`, `ConjugateSolver` | textbook (the exponential solution per station) | jig's own assembly | Energy balance and the constant-wall solution |
 | Isentropic nozzle (3.15) | `NozzleFlow` | NACA Report 1135 (Ames Research Staff 1953) | Standard | Its tables; JPL's wall pressures |
+| Thrust and the matched exit (3.17) | `thrust`, `Thrust`, `NozzleContour.for_thrust` | textbook (Huzel & Huang 1992) | Standard equations; the exit read off the grid by a line fit is jig's own | Wall pressure integral; the sized thrust on three grids, `test_contour.py` |
+| Nozzle contour (3.18) | `NozzleContour` | Huzel & Huang 1992 (the arcs' radii) | Standard shape | Its tangents, volume and areas |
+| Bell of most thrust (3.19), (3.20) | `moc.py` | Rao 1958; Hall 1962; Kliegel & Levine 1969 | Standard. Stretching the bell with the dimensions is jig's own | NASA SP-125's chart, conservation, and neighbouring walls, `test_contour.py` |
 | Nozzle film coefficient (3.16) | `bartz`, `pipe_flow` | Bartz 1957; Back, Massier & Gier 1965 | Standard. $T_w$ is one given constant, not the local wall's | JPL test 268: +21 to +116%, and −10 to +78% |
 | Strength against temperature (8.6) | `Thermal.strength_factor` | none | jig's own: one fraction for every direction | `test_heat.py` |
 
@@ -3590,6 +3757,9 @@ was a strict `xfail` and now passes.
 | $f_D$, $\mathrm{Nu}$; complex step | `darcy_friction`, `nusselt`; `with_derivatives` | `physics/correlations.py` |
 | $\mathbf D,\ \mathbf G_c,\ \mathbf M_c$ (3.14); $\boldsymbol\mu$, (7.9c) | `ConjugateSolver._push`, `.G`, `.M`; `.vjp`, `Channel.flow_vjp`, `.geometry_vjp` | `physics/coolant.py` |
 | $A/A_t,\ M,\ p$ (3.15); $h_f$ (3.16) | `NozzleFlow.flow`, `mach_number`, `static_pressure_ratio`; `bartz`, `pipe_flow` | `physics/nozzle.py` |
+| $F,\ C_u,\ \lambda_\theta$ (3.17), (7.9d) | `thrust`, `Thrust.evaluate` | `physics/nozzle.py` |
+| $R_t,\ R_{\text{ex}},\ L,\ L^*$; (3.18) | `NozzleContour` (`throat_radius`, `exit_radius`, `length`), `for_thrust(characteristic_length=)`; `._turn`, `.points` | `physics/contour.py` |
+| $\nu(M)$; (3.19); (3.20); $B$, $D$, $E$ | `Expansion`; `_cross`, `_axis`, `_next_line`, `throat_line`; `_surface`; `optimum_bell`, `_to_exit`, `_wall`, `thrust_of_wall` | `physics/moc.py` |
 | $\varphi,\ \varphi'$ (8.6) | `Thermal.strength_factor`, `.strength_slope`; `StressResponse.softening` | `materials.py`, `responses.py` |
 
 ---
@@ -3616,6 +3786,11 @@ was a strict `xfail` and now passes.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
 - Hu, Y., Schneider, T., Wang, B., Zorin, D., Panozzo, D. (2020). Fast tetrahedral meshing in the wild. *ACM Trans. Graph.* 39(4), 117.
+- Hall, I. M. (1962). Transonic flow in two-dimensional and axially-symmetric nozzles. *Q. J. Mech. Appl. Math.* 15, 487–508.
+- Kliegel, J. R., Levine, J. N. (1969). Transonic flow in small throat radius of curvature nozzles. *AIAA J.* 7, 1375–1378.
+- Rao, G. V. R. (1958). Exhaust nozzle contour for optimum thrust. *Jet Propulsion* 28, 377–382.
+- Huzel, D. K., Huang, D. H. (1967). *Design of Liquid Propellant Rocket Engines*. NASA SP-125.
+- Huzel, D. K., Huang, D. H. (1992). *Modern Engineering for Design of Liquid-Propellant Rocket Engines*. AIAA Progress in Astronautics and Aeronautics 147.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.

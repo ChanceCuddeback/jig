@@ -41,7 +41,8 @@ from .physics.elasticity import Elasticity
 from .physics.heat import Convection, FixedTemperature, HeatConduction, HeatSource
 from .physics.linear import LinearVoxelSolver
 from .physics.loads import AeroPressure, Pressure, Profile, SurfaceLoads
-from .physics.nozzle import Gas, Nozzle, NozzleHeat, NozzlePressure
+from .physics.nozzle import Gas, Nozzle, NozzleHeat, NozzlePressure, Thrust
+from .physics.contour import NozzleContour
 from .physics.surface import SurfaceField, SurfaceFilm, SurfacePressure
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
@@ -61,7 +62,7 @@ __all__ = [
     "Thermal", "FixedTemperature", "HeatSource", "Convection",
     "Pressure", "AeroPressure", "Profile", "SurfaceLoads",
     "Fluid", "CoolantChannel", "ConjugateHeat", "CoolantOutletTemperature", "CoolantPressureDrop",
-    "Gas", "Nozzle", "NozzleHeat", "NozzlePressure",
+    "Gas", "Nozzle", "NozzleHeat", "NozzlePressure", "NozzleContour", "Thrust",
     "SurfaceFilm", "SurfacePressure", "SurfaceField",
     "Physics", "PhysicsSolver", "LinearVoxelSolver", "Condition", "Elasticity", "HeatConduction",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",

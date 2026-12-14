@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+* **A nozzle from its thrust.** `NozzleContour.for_thrust` sizes the throat,
+  exit and chamber from the gas, the pressures and a thrust, and draws the
+  bore (theory §3.12). Any of its dimensions can be a `Param`, and the new
+  response `Thrust` reads what the changed nozzle delivers off the shape:
+  +0.2% at 2 mm of a nozzle sized for 500 N. The cooled nozzle example now
+  starts from a thrust instead of radii. Expressions gain `jig.expr.sqrt`.
+* **Bells.** `for_thrust(bell=0.8)` gives the diverging wall the most thrust for
+  80% of a 15° cone's length, by Rao's method on the axisymmetric flow (theory
+  §3.13). At an expansion of 14 it gives 1.0% more thrust in vacuum than the
+  15° cone; below about 6 it gives less, and only saves length. Its exit angle
+  is 9.4° where the chart in NASA SP-125 gives 9.8°.
 * **`jig-view` colours any field against its own limit.** `--field NAME`
   chooses `von_mises`, `failure_index`, `temperature` or a field of a
   user's own physics, and `--range LOW HIGH` fixes the scale. The scale
