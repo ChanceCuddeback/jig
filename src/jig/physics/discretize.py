@@ -133,6 +133,39 @@ def check_held(nodes: np.ndarray, fixed: np.ndarray, h: float, supports) -> None
                      "directions (dofs='xyz') or add a support away from the others")
 
 
+def past_domain(shape, values: dict, domain, spacing: float | None = None) -> list[str]:
+    """Where ``shape`` reaches past the faces of ``domain``, one sentence in
+    all or none: every analysis cuts the shape there.  Faces in
+    ``domain.cuts`` are meant to, and are left out.
+
+    The shape is sampled every ``spacing`` (default: a voxel) over each face,
+    a twentieth of that outside it, so a shape flush with the face passes, and
+    so does a piece narrower than ``spacing`` between the samples.  A ball of
+    radius ``-phi`` around a sample inside the shape is inside it too, which
+    gives the least distance the shape reaches."""
+    lo, hi, h = np.array(domain.lo), np.array(domain.hi), spacing or domain.voxel
+    gap = 0.05 * h
+    axes = [np.linspace(a, b, int(np.ceil((b - a) / h)) + 1) for a, b in zip(lo, hi)]
+    found = []
+    for a, name in enumerate("xyz"):
+        for end, x in (("lo", lo[a] - gap), ("hi", hi[a] + gap)):
+            if f"{name} {end}" in domain.cuts:
+                continue
+            face = [np.array([x]) if i == a else axes[i] for i in range(3)]
+            pts = np.stack(np.meshgrid(*face, indexing="ij"), -1).reshape(-1, 3)
+            phi = shape.evaluate(pts, values)
+            i = int(np.argmin(phi))
+            if phi[i] < 0:
+                at = ", ".join(f"{c:.4g}" for j, c in enumerate(pts[i]) if j != a)
+                others = ", ".join(n for n in "xyz" if n != name)
+                found.append(f"{name} {end} by at least {gap - phi[i]:.2g} mm (near {others} = {at})")
+    if not found:
+        return []
+    return ["the shape reaches past the domain, where it is not analysed but an exported mesh can "
+            f"keep part of it: {'; '.join(found)}.  Enlarge the Domain, crop the shape to it, or name the "
+            "face in Domain(cuts=...) if the cut is meant"]
+
+
 class Discretization:
     def __init__(self, study: "Study"):
         self.study = study

@@ -27,12 +27,18 @@ class Domain(Node):
     """Analysis box and voxel size.  With ``symmetry='y'`` only the upper half
     (y >= centre) is analysed.  The Study still describes the whole part:
     geometry, supports and loads must be mirror-symmetric, and analysis
-    refuses loads or supports that are not."""
+    refuses loads or supports that are not.
+
+    Material past the box is not analysed, and a run whose shape reaches past
+    a face says so (``Evaluation.warnings``).  ``cuts`` names the faces that
+    are meant to cut the part, such as ``("z lo",)`` for a half model whose
+    supports hold the plane z = lo; they are not reported."""
 
     lo: tuple
     hi: tuple
     voxel: float
     symmetry: str | None = None
+    cuts: tuple = ()
 
     def __post_init__(self):
         self.lo, self.hi = tuple(map(float, self.lo)), tuple(map(float, self.hi))
@@ -44,6 +50,10 @@ class Domain(Node):
             raise ModelError(f"Domain: voxel must be a positive size in mm, not {self.voxel}")
         if self.symmetry not in (None, "x", "y", "z"):
             raise ModelError(f"Domain: symmetry must be None, 'x', 'y' or 'z', not {self.symmetry!r}")
+        faces = [f"{a} {end}" for a in "xyz" for end in ("lo", "hi")]
+        self.cuts = (self.cuts,) if isinstance(self.cuts, str) else tuple(self.cuts)
+        if not set(self.cuts) <= set(faces):
+            raise ModelError(f"Domain: cuts must be among {faces}, not {list(self.cuts)}")
 
 
 @dataclass(eq=False)

@@ -72,7 +72,8 @@ class Evaluation:
     backend: str = ""
     wrt: str = "params"   # gradients are w.r.t. "params" or per-element "density"
     states: dict = field(default_factory=dict)   # name -> np.ndarray (C, n)
-    #: Where a physics left the range its model is valid in, one sentence each.
+    #: Where the run left what its model is valid for, one sentence each: a
+    #: physics outside its range, a shape that reaches past the domain.
     warnings: list = field(default_factory=list)
 
     @property
@@ -174,6 +175,12 @@ class Analysis(ABC):
             self.hot_strength = {k: t for k, t in found.items() if t is not None}
             self._cold_strength = [r.label for r in stress if isinstance(r, MaxFailureIndex)
                                    and found[r.label] is None]
+
+    def _shape_warnings(self, wrt: str, values: dict) -> list[str]:
+        """Whether an explicit shape reaches past the domain.  A density field
+        cannot, and the shape stage crops its shapes."""
+        from ..physics.discretize import past_domain
+        return past_domain(self.study.geometry, values, self.study.domain) if wrt == "params" else []
 
     def _strength_warnings(self, states: dict, vol: np.ndarray) -> list[str]:
         """Failure indices judged outside what is known of the strength."""

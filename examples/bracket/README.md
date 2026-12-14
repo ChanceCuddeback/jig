@@ -112,7 +112,8 @@ check.
   exported STL had bumps there, one on the face that bolts to the wall. They
   are now trimmed flush. Before the trim, this version's optimum read
   135 MPa on the 1 mm check but 161 MPa, over the limit, on the body-fitted
-  check.
+  check, which meshed the bumps. That check now cuts a part at the domain
+  too, and any run whose shape reaches past it says so.
 
 The versions before that, with the polynomial blend:
 

@@ -2872,7 +2872,8 @@ whose centroids lie in the region and not on the domain's boundary. Both are
 integrated with the rule of (11.14); the film's matrix is consistent,
 $\int_\Gamma h_fN_aN_b\,\mathrm dS$ (lumping it read the tube of §13.1 5 °C
 high). A part that reaches past the domain is cut at it before meshing, as
-the grid cuts it. Coolant channels and nozzles have no model here: what
+the grid cuts it, and both checks report it (`past_domain`), except on the
+faces named in `Domain.cuts`. Coolant channels and nozzles have no model here: what
 depends on them is not checked.
 
 **What it cannot check.** A physics may have no model on tetrahedra, and a

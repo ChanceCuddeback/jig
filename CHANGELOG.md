@@ -24,6 +24,12 @@
   generated parts still use it, because a fillet showed no clear gain on
   them. An analysis of the parametric bracket takes about 1.6 times as long
   at 1.5 mm (34 s against 21 s).
+* **A shape that reaches past its `Domain` is reported.** The analysis stops
+  at the domain's faces and left the rest out without a word. The run's
+  warnings (`Evaluation.warnings`, log, report, events) now name the face,
+  the place and how far. `Domain(cuts=("z lo",))` marks a cut that is meant,
+  such as a half model's plane. `sweep` reruns cached points once, since
+  `cuts` is now part of their key.
 * **The parametric bracket example changed.** With true 8 mm fillets it
   returns 119 g at 134 MPa on the 1 mm check (was 114 g at 131 MPa), 0.8%
   over the limit and within `optimize`'s 2% tolerance; the body-fitted check

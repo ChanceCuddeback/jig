@@ -166,7 +166,7 @@ coefficients, analysed on the `"shape"` grid.
 | `grey` | number, *opt.* | `generate`: mean 4ρ(1 − ρ) over design voxels; 0 is crisp |
 | `optimizer` | object, *opt.* | `generate` (1.1): the optimizer's state after this step (`Optimizer.info()`; MMA: `{move}`) plus `probes`, the extra analyses it made within the step (0 for MMA) |
 | `stage` | string, *opt.* | `"shape"` for the shape stage (1.4), which has no `beta` or `grey`; absent for the density stage and `optimize` |
-| `warnings` | array of strings, *opt.* | `optimize` (1.8): where this design left the range a model is valid in, one sentence for people each, such as a Reynolds number outside a correlation's. Absent when there are none |
+| `warnings` | array of strings, *opt.* | `optimize` (1.8): where this design left the range a model is valid in, one sentence for people each, such as a Reynolds number outside a correlation's or (1.9) a shape that reaches past the analysed domain. Absent when there are none |
 
 Arrays: the fields `rho` and those of the study's physics, such as
 `von_mises` (§5.3).
@@ -461,7 +461,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.6 | The load path: `check`'s optional field `unsupported_loads`, and `feasible` false when a load reaches no support (§4.6); `validation_failure` in the result and a warning `note` when the body-fitted check refuses the shape (§4.8, §4.9). `generate`'s `validate` is on by default, with the setting `validate_auto` (§4.2). |
 | 1.7 | Physics beyond elasticity: the field `temperature`, fields of a user's own physics, and `von_mises` only with elasticity (§5.3, §4.7). `validation`'s optional `not_checked`, and its `feasible` for those constraints (§4.7); `unsupported_loads` also counts heat sources (§4.6). Runs of elastic studies are unchanged, so this is minor. |
 | 1.8 | Flow models with a range of validity: the optional field `warnings` on `evaluation` and `check` and in the result (§4.5, §4.6, §4.9). `validation`'s `not_checked` also names what its tetrahedra have no flow model for. |
-| 1.9 | Which field a limit applies to: the optional `field` of an entry of `run.started` `responses` (§4.2, §5.3). The field `failure_index` (§4.7, §5.3). |
+| 1.9 | Which field a limit applies to: the optional `field` of an entry of `run.started` `responses` (§4.2, §5.3). The field `failure_index` (§4.7, §5.3). `warnings` also reports a shape that reaches past its domain (§4.5). |
 
 ## 11. Building on this interface (informative)
 

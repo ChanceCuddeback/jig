@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 622 tests (one opens a window: skipped by default), about 8-13 min
+uv run pytest                                                    # 646 tests (one opens a window: skipped by default), about 10-30 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -1085,6 +1085,12 @@ read in voxels that are 6 to 12% full. Its README has the details.
   about 1-2% light in volume and slightly soft. Leave a voxel of clearance
   where that matters. A face meant to sit on the boundary (a wall) is barely
   affected.
+* **Material past the domain is not analysed**, though an exported mesh can
+  keep part of it. The run says so, with the face, the place and how far
+  (`Evaluation.warnings`, the log and the report). `Domain(cuts=("z lo",))`
+  names the faces that are meant to cut the part, such as a half model's
+  plane. Each face is sampled once a voxel, so a thinner piece can be
+  missed, and so is a separate piece wholly outside.
 * **`blend` is a fillet radius in mm**, the one a rolling ball leaves, at any
   angle between the parts. The analysis reads it at its volume: on an L of
   two boxes at 1 mm, within 0.1% for blends of 4 and 8 mm. Generated shapes

@@ -1,4 +1,5 @@
 """Bad input is refused early, as a jig.ModelError that says what to change."""
+import json
 from pathlib import Path
 
 import numpy as np
@@ -115,3 +116,43 @@ def test_jig_run_prints_a_model_error_as_one_line(tmp_path, capsys):
     assert code == 1
     assert err.strip() == ("jig-run: unknown analysis backend 'nmpy'; "
                            "known: ['jax', 'numpy', 'jax-cg', 'auto']")
+
+
+# -- shapes that reach past the domain -----------------------------------------------
+
+BAR = G.box_between((0, 0, 0), (40, 8, 8))
+POST = G.Capsule(a=(20, 4, 4), b=(20, 4, 8), radius=3.0)      # 3 mm past the bar's top
+
+
+def bar(shape, voxel=2.0, **domain):
+    end = [jig.Region(f"x = {x}", G.box_between((x - 1, -1, -1), (x + 1, 9, 9))) for x in (0, 40)]
+    return jig.Study(geometry=shape, material=AL,
+                     domain=jig.Domain((0, 0, 0), (40, 8, 8), voxel=voxel, **domain),
+                     supports=[jig.Fixed(end[0])], loads=[jig.Force(end[1], (0, 0, -100.0))],
+                     objective=jig.Minimize(jig.Mass()), constraints=[jig.MaxVonMises() <= 100.0])
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=pytest.mark.skipif(
+    not jig.available_backends()["analysis"]["jax"], reason="JAX not installed"))])
+def test_a_shape_past_the_domain_is_reported(backend):
+    """It is cut at the domain's faces, so the run says where and how far."""
+    ev = bar(G.union(BAR, POST)).evaluate(backend=backend, gradients=False)
+    assert len(ev.warnings) == 1 and ev.warnings[0] in ev.summary()
+    assert "z hi by at least 3 mm (near x, y = 20, 4)" in ev.warnings[0]
+    assert not any(f"{face} by" in ev.warnings[0] for face in ("x lo", "x hi", "y lo", "y hi", "z lo"))
+
+
+def test_a_flush_cropped_or_meant_cut_is_not():
+    for shape, domain in ((BAR, {}), (G.Intersection(G.union(BAR, POST, blend=2.0), BAR), {}),
+                          (G.union(BAR, POST), {"cuts": "z hi"})):
+        study = bar(shape, voxel=3.0, **domain)        # a grid that overshoots the domain
+        assert jig.from_dict(json.loads(study.to_json())).domain.cuts == study.domain.cuts
+        assert not study.evaluate(gradients=False).warnings
+    with pytest.raises(jig.ModelError, match="cuts must be among"):
+        jig.Domain((0, 0, 0), (1, 1, 1), 0.5, cuts=("top",))
+
+
+def test_the_body_fitted_check_reports_it_too():
+    v = jig.validate(bar(G.union(BAR, POST)), size=4.0)
+    assert "z hi by at least 3 mm" in v.warnings[0] and v.warnings[0] in v.summary()
+    assert v.mesh.nodes[:, 2].max() < 8.01                     # and cuts it, as the voxel grid does

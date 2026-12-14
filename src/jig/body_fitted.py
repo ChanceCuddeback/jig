@@ -52,7 +52,7 @@ removed (``_symmetry_holds``).
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -92,6 +92,7 @@ class Validation(Evaluation):
         lines = [f"  {k:<28s} {v:12.5g}" + (f"   (unaveraged {self.unaveraged[k]:.5g})"
                                              if k in self.unaveraged else "")
                  for k, v in self.responses.items()]
+        lines += [f"  OUTSIDE ITS RANGE: {w}" for w in self.warnings]
         lines += [f"  {k:<28s}   NOT CHECKED: {why}" for k, why in self.not_checked.items()]
         i = self.mesh_info
         lines.append(f"  mesh: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
@@ -148,14 +149,9 @@ def cut_to_domain(shape, values: dict, domain, size: float):
     cuts it.  A shape inside its domain is returned as it is, also one whose
     faces lie on the domain's."""
     from .geometry import Intersection, box_between
-    lo, hi = np.array(domain.lo), np.array(domain.hi)
-    axes = [np.linspace(a, b, max(2, int(np.ceil((b - a) / size)) + 1)) for a, b in zip(lo, hi)]
-    for i in range(3):
-        for end in (0, -1):
-            on = [ax if j != i else ax[[end]] for j, ax in enumerate(axes)]
-            face = np.stack(np.meshgrid(*on, indexing="ij"), -1).reshape(-1, 3)
-            if shape.evaluate(face, values).min() < -0.05 * size:
-                return Intersection(shape, box_between(domain.lo, domain.hi))
+    from .physics.discretize import past_domain
+    if past_domain(shape, values, replace(domain, cuts=()), size):
+        return Intersection(shape, box_between(domain.lo, domain.hi))
     return shape
 
 
@@ -629,6 +625,7 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     body-fitted reading, is left out, and ``Validation.not_checked`` says
     why for each response: it is never reported as if it had been checked."""
     from .physics.base import add_states, study_physics
+    from .physics.discretize import past_domain
     from .physics.sparse import pardiso_start
     t0 = time.perf_counter()
     values = study.initial_values() | dict(values or {})
@@ -680,6 +677,7 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     return Validation(
         values=values, design=[], responses=responses, gradients={}, peaks=mm.peaks,
         fields={}, discretization=None, backend="tet10", wrt="params", states=mm.states,
+        warnings=past_domain(study.geometry, values, study.domain, size),
         mesh=mesh, unaveraged=mm.unaveraged, nodal=mm.nodal, not_checked=not_checked,
         mesh_info={"size": size, "surface_resolution": h_m, "elements": mesh.n_elements,
                    "nodes": mesh.n_nodes,

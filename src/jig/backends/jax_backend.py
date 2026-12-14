@@ -428,7 +428,8 @@ class JaxAnalysis(Analysis):
             fields.update(s.element_fields(states))
         self.discretization.record_inputs(states)
         return Evaluation(vals, design, res, grads, pk, fields, self.discretization, "jax", wrt, states,
-                          [w for s in self.solvers for w in s.warnings(states)]
+                          self._shape_warnings(wrt, vals)
+                          + [w for s in self.solvers for w in s.warnings(states)]
                           + self._strength_warnings(states, fields["rho"]))
 
     def run(self, values=None, gradients=True) -> Evaluation:
