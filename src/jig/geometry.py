@@ -25,6 +25,7 @@ import numpy as np
 
 from .errors import ModelError
 from . import ad
+from .ops import in_blocks
 from .expr import Const, EvalContext, Expr, Node, as_expr, evaluate
 
 Vec3 = tuple  # tuple[Expr, Expr, Expr]
@@ -62,9 +63,11 @@ class Shape(Node):
 
     # Convenience for plain evaluation on arrays of points.
     def evaluate(self, points: np.ndarray, values: dict | None = None) -> np.ndarray:
-        pts = np.asarray(points, float)
-        p = tuple(ad.Dual(pts[..., i]) for i in range(3))
-        return self.sdf(EvalContext(values or {}), p).v
+        pts, ctx = np.asarray(points, float), EvalContext(values or {})
+        flat = pts.reshape(-1, 3)
+        if not len(flat):
+            return np.zeros(pts.shape[:-1])
+        return in_blocks(lambda p: self.sdf(ctx, p), [flat[:, i] for i in range(3)]).v.reshape(pts.shape[:-1])
 
 
 def _sub(p, c, ctx):

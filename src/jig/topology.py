@@ -156,9 +156,43 @@ def generated_field(shape: G.Shape) -> tuple[G.Shape, object]:
     return node.children[0], node.blend
 
 
+def _field_at_level(field_values, origin, h, radius, level) -> G.SampledField:
+    return G.SampledField(origin, h, spline.redistance_samples((level - field_values) * 2.0 * radius, h))
+
+
 def _shape_at_level(part, field_values, origin, h, radius, level, blend):
-    phi = spline.redistance_samples((level - field_values) * 2.0 * radius, h)
-    return compose(part, G.SampledField(origin, h, phi), blend)
+    return compose(part, _field_at_level(field_values, origin, h, radius, level), blend)
+
+
+def _material_counter(part: Part, pts: np.ndarray, blend: float):
+    """``count(field)``: how many of ``pts`` lie inside ``compose(part, field,
+    blend)``.  Only ``field`` changes between calls, so the interfaces are
+    evaluated once, and the field only where it decides.
+
+    ``compose`` cuts with sharp booleans, so a point outside the domain or
+    the envelope, or inside a void, is never material.  A solid at least
+    ``blend`` away does not change the sign of the smooth minimum (4.1):
+    with a > 0 and s >= k it lowers a by less than a^2 / 4k, and only while
+    a < k.  So away from every solid the field alone decides."""
+    room = G.box_between(part.domain.lo, part.domain.hi).evaluate(pts) <= 0
+    for v in part.voids():
+        room &= v.evaluate(pts) >= 0
+    if part.envelope is not None:
+        room &= part.envelope.evaluate(pts) <= 0
+    pts = pts[room]
+    solids = part.solids()
+    near = np.zeros(len(pts), bool)
+    for s in solids:
+        near |= s.evaluate(pts) < blend
+    joined, alone = pts[near], pts[~near]
+
+    def count(field: G.Shape) -> int:
+        n = np.count_nonzero(field.evaluate(alone) <= 0)
+        if len(joined):
+            body = G.Union([field, *solids], blend=blend, method="polynomial")
+            n += np.count_nonzero(body.evaluate(joined) <= 0)
+        return int(n)
+    return count
 
 
 def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.ndarray,
@@ -195,10 +229,11 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
     sub = np.stack(np.meshgrid(off, off, off, indexing="ij"), -1).reshape(-1, 3) * h
     pts = (grid.element_centers()[:, None, :] + sub[None]).reshape(-1, 3)
     target = float(np.sum(rho)) * subsample ** 3
+    count = _material_counter(part, pts, k)
     lo, hi = level_bounds                                    # material falls as level rises
     for _ in range(30):
         mid = 0.5 * (lo + hi)
-        n = np.count_nonzero(_shape_at_level(part, vol, origin, h, radius, mid, k).evaluate(pts) <= 0)
+        n = count(_field_at_level(vol, origin, h, radius, mid))
         lo, hi = (mid, hi) if n > target else (lo, mid)
     level = 0.5 * (lo + hi)
     return _shape_at_level(part, vol, origin, h, radius, level, k), level

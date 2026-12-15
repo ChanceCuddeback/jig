@@ -34,8 +34,10 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
   `Response.evaluate`), which users' plug-ins use too: no private shortcut
   for jig's own. What a check cannot compute is reported as not checked,
   never as passed (`Validation.not_checked`).
-* The analysis core needs only NumPy/SciPy (PyVista, also a dependency, is
-  imported only by the viewer). JAX and PicoGK are optional backends;
+* The analysis core needs only NumPy, SciPy and Numba (PyVista, also a
+  dependency, is imported only by the viewer). Compiled loops live in
+  `kernels.py`: plain numerics on arrays, one thread, each tested against a
+  NumPy or SciPy reference in `tests/test_kernels.py`. JAX and PicoGK are optional backends;
   every response must work on the NumPy and JAX backends alike. The
   body-fitted check (`validate`) also needs pytetwild, and CalculiX
   (`ccx`, installed by `jig-install-calculix`) is a reference the tests

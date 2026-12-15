@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import kernels
+
 
 @dataclass
 class MMA:
@@ -68,8 +70,7 @@ class MMA:
         P, Q = (P + PQ) * ux2, (Q + PQ) * xl2
         b = P @ (1 / ux1) + Q @ (1 / xl1) - f
 
-        return _subsolve(self.m, self.n, low, upp, alfa, beta, p0, q0, P, Q,
-                         1.0, np.zeros(self.m), b, np.full(self.m, self.c), np.full(self.m, self.d))
+        return _subsolve(low, upp, alfa, beta, p0, q0, P, Q, b, self.c, self.d)
 
     def _bounds(self, x):
         """Update the asymptotes at ``x``; return ``span, low, upp, alfa, beta``
@@ -149,8 +150,7 @@ class GCMMA(MMA):
             P, Q = (P + PQ) * ux2, (Q + PQ) * xl2
             b = P @ (1 / ux1) + Q @ (1 / xl1) - f
             r0 = f0 - float(p0 @ (1 / ux1) + q0 @ (1 / xl1))
-            xh = _subsolve(self.m, self.n, low, upp, alfa, beta, p0, q0, P, Q, 1.0,
-                           np.zeros(self.m), b, np.full(self.m, self.c), np.full(self.m, self.d))
+            xh = _subsolve(low, upp, alfa, beta, p0, q0, P, Q, b, self.c, self.d)
             if k == self.max_inner:
                 break
             # Is every approximation conservative at the candidate?
@@ -176,74 +176,8 @@ class GCMMA(MMA):
         return xh
 
 
-def _subsolve(m, n, low, upp, alfa, beta, p0, q0, P, Q, a0, a, b, c, d, epsimin=1e-9):
-    """Primal-dual Newton solve of the MMA subproblem; returns x."""
-    een, eem = np.ones(n), np.ones(m)
-    x = 0.5 * (alfa + beta)
-    y, z, lam = eem.copy(), 1.0, eem.copy()
-    xsi = np.maximum(1 / (x - alfa), een)
-    eta = np.maximum(1 / (beta - x), een)
-    mu = np.maximum(eem, 0.5 * c)
-    zet, s = 1.0, eem.copy()
-
-    def residual(x, y, z, lam, xsi, eta, mu, zet, s, epsi):
-        ux1, xl1 = upp - x, x - low
-        plam, qlam = p0 + P.T @ lam, q0 + Q.T @ lam
-        gvec = P @ (1 / ux1) + Q @ (1 / xl1)
-        dpsidx = plam / ux1 ** 2 - qlam / xl1 ** 2
-        return np.concatenate([
-            dpsidx - xsi + eta, c + d * y - mu - lam, [a0 - zet - a @ lam],
-            gvec - a * z - y + s - b, xsi * (x - alfa) - epsi, eta * (beta - x) - epsi,
-            mu * y - epsi, [zet * z - epsi], lam * s - epsi])
-
-    epsi = 1.0
-    while epsi > epsimin:
-        r = residual(x, y, z, lam, xsi, eta, mu, zet, s, epsi)
-        rnorm, rmax = np.linalg.norm(r), np.abs(r).max()
-        it = 0
-        while rmax > 0.9 * epsi and it < 200:
-            it += 1
-            ux1, xl1 = upp - x, x - low
-            ux2, xl2 = ux1 * ux1, xl1 * xl1
-            plam, qlam = p0 + P.T @ lam, q0 + Q.T @ lam
-            gvec = P @ (1 / ux1) + Q @ (1 / xl1)
-            GG = P / ux2[None, :] - Q / xl2[None, :]
-            dpsidx = plam / ux2 - qlam / xl2
-            delx = dpsidx - epsi / (x - alfa) + epsi / (beta - x)
-            dely = c + d * y - lam - epsi / y
-            delz = a0 - a @ lam - epsi / z
-            dellam = gvec - a * z - y - b + epsi / lam
-            diagx = 2 * (plam / (ux2 * ux1) + qlam / (xl2 * xl1)) + xsi / (x - alfa) + eta / (beta - x)
-            diagy = d + mu / y
-            diaglamyi = s / lam + 1 / diagy
-            # m < n: eliminate x, solve the (m+1) system in (lam, z).
-            blam = dellam + dely / diagy - GG @ (delx / diagx)
-            Alam = np.diag(diaglamyi) + (GG / diagx[None, :]) @ GG.T
-            AA = np.block([[Alam, a[:, None]], [a[None, :], np.array([[-zet / z]])]])
-            sol = np.linalg.solve(AA, np.concatenate([blam, [delz]]))
-            dlam, dz = sol[:m], sol[m]
-            dx = -delx / diagx - (GG.T @ dlam) / diagx
-            dy = -dely / diagy + dlam / diagy
-            dxsi = -xsi + epsi / (x - alfa) - xsi * dx / (x - alfa)
-            deta = -eta + epsi / (beta - x) + eta * dx / (beta - x)
-            dmu = -mu + epsi / y - mu * dy / y
-            dzet = -zet + epsi / z - zet * dz / z
-            ds = -s + epsi / lam - s * dlam / lam
-
-            # Largest step that keeps everything strictly feasible.
-            xx = np.concatenate([y, [z], lam, xsi, eta, mu, [zet], s])
-            dxx = np.concatenate([dy, [dz], dlam, dxsi, deta, dmu, [dzet], ds])
-            stm = max(np.max(-1.01 * dxx / xx), np.max(-1.01 * dx / (x - alfa)),
-                      np.max(1.01 * dx / (beta - x)), 1.0)
-            steg = 1.0 / stm
-            old = (x, y, z, lam, xsi, eta, mu, zet, s)
-            for _ in range(50):  # backtrack until the residual decreases
-                x, y, z, lam, xsi, eta, mu, zet, s = (
-                    o + steg * dv for o, dv in zip(old, (dx, dy, dz, dlam, dxsi, deta, dmu, dzet, ds)))
-                r = residual(x, y, z, lam, xsi, eta, mu, zet, s, epsi)
-                if np.linalg.norm(r) <= rnorm:
-                    break
-                steg /= 2
-            rnorm, rmax = np.linalg.norm(r), np.abs(r).max()
-        epsi *= 0.1
-    return x
+def _subsolve(low, upp, alfa, beta, p0, q0, P, Q, b, c, d, epsimin=1e-9):
+    """Primal-dual Newton solve of the MMA subproblem (a0 = 1, a = 0); returns x."""
+    m = len(b)
+    return kernels.mma_subsolve(low, upp, alfa, beta, p0, q0, np.ascontiguousarray(P.T),
+                                np.ascontiguousarray(Q.T), b, np.full(m, float(c)), np.full(m, float(d)), epsimin)

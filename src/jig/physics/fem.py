@@ -25,6 +25,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..errors import ModelError
+from .. import kernels
 from .sparse import make_factor, pardiso_start_mode, resolve_solver
 
 # Local node order (natural coordinates) for the hexahedron.
@@ -294,15 +295,13 @@ class LinearVoxel:
             raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         self.scale = scale
-        Q = self.basis.shape[0]
-        sK = (self.E * (scale @ self.basis.reshape(Q, -1))).ravel()
         if not self.free.size:
             return
         if self._factor is None:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
             self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes,
                                        self.pardiso_start)
-        self._factor.factor(sK, self.springs)
+        self._factor.factor(self.E * self.basis, self.springs, weights=scale)
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
         """K x = rhs with x = 0 at fixed DOFs, using the current factors.
@@ -344,12 +343,8 @@ class LinearVoxel:
     def contract(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
         """a^T (dK / d scale[e, q]) b for every element and basis matrix: (Ne, Q).
         With ``a`` and ``b`` (C, ndof), the sum over the C pairs of rows."""
-        if a.ndim == 2 and a.shape[0] == 1:   # one case: the one-vector path, bitwise
-            a, b = a[0], b[0]
-        ae, be = a[..., self.edof], b[..., self.edof]
-        if ae.ndim == 2:
-            return np.einsum("ei,qij,ej->eq", ae, self.basis, be, optimize=True) * self.E
-        return np.einsum("cei,qij,cej->eq", ae, self.basis, be, optimize=True) * self.E
+        a, b = (np.ascontiguousarray(np.atleast_2d(v), dtype=float) for v in (a, b))
+        return kernels.contract(a, b, self.edof, self.basis) * self.E
 
 
 class LinearElastic(LinearVoxel):

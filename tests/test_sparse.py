@@ -115,13 +115,11 @@ def test_pardiso_and_superlu_agree():
 
 
 _SOLVE_IN_A_FRESH_PROCESS = """
-import hashlib, importlib.util, sys
+import hashlib, sys
 import numpy as np
-# sparse.py alone (NumPy, SciPy), without importing jig and its backends.
-spec = importlib.util.spec_from_file_location("sparse", sys.argv[1])
-sparse = importlib.util.module_from_spec(spec); spec.loader.exec_module(sparse)
-d = np.load(sys.argv[2])
-f = sparse.make_factor(sys.argv[3], d["edof"], d["free"], int(d["ndof"]), tuple(d["nodes"]))
+from jig.physics import sparse
+d = np.load(sys.argv[1])
+f = sparse.make_factor(sys.argv[2], d["edof"], d["free"], int(d["ndof"]), tuple(d["nodes"]))
 f.factor(d["sK"])
 print(hashlib.sha256(f.solve(d["b"]).tobytes()).hexdigest())
 """
@@ -150,7 +148,7 @@ def test_solution_is_bitwise_independent_of_thread_count(solver, columns, tmp_pa
     here = hashlib.sha256(f.solve(b).tobytes()).hexdigest()
     env = {**os.environ, **{k: "1" for k in
            ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}}
-    there = subprocess.run([sys.executable, "-c", _SOLVE_IN_A_FRESH_PROCESS, sparse.__file__,
+    there = subprocess.run([sys.executable, "-c", _SOLVE_IN_A_FRESH_PROCESS,
                             str(tmp_path / "K.npz"), solver],
                            env=env, capture_output=True, text=True, check=True).stdout.strip()
     assert here == there

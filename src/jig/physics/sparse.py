@@ -6,7 +6,8 @@ that depends only on the pattern is done once:
 
 * **Assembly.**  :class:`FreeBlockPattern` maps every element-matrix entry
   to its slot in the CSR arrays of the free block, so assembling K for new
-  element weights is one ``np.bincount``, with no COO conversion or slicing.
+  element weights is one compiled pass (``kernels.py``), with no COO
+  conversion or slicing.
 * **PARDISO** (``pypardiso``, the ``pardiso`` extra; Intel MKL, x86-64
   only): a multithreaded supernodal Cholesky.  Its analysis phase (METIS
   ordering and symbolic factorization) runs once per pattern; each new K
@@ -70,6 +71,8 @@ import weakref
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
+
+from .. import kernels
 
 SOLVERS = ("pardiso", "superlu")
 # PARDISO's results are bitwise independent of the thread count up to this.
@@ -259,39 +262,35 @@ class FreeBlockPattern:
         n = free.size
         new = np.full(ndof, -1, np.int64)
         new[free if order is None else free[order]] = np.arange(n)
-        k = edof.shape[1]
-        ed = new[edof]                                   # (Ne, k) in the solver's numbering
-        r = np.repeat(ed, k, axis=1).ravel()             # entry (e, I, J): row ed[e, I]
-        c = np.tile(ed, (1, k)).ravel()                  #                  column ed[e, J]
-        keep = (r >= 0) & (c >= 0)
-        if upper:
-            keep &= r <= c
-        key = r[keep] * n + c[keep]
-        del r, c
-        uniq, slot = np.unique(key, return_inverse=True)
-        self.n, self.nnz = n, uniq.size
-        self.indices = (uniq % n).astype(np.int32)
-        self.indptr = np.concatenate([[0], np.cumsum(np.bincount(uniq // n, minlength=n))]).astype(np.int32)
-        # Entries that are dropped (fixed DOFs, lower triangle) land in a spare
-        # slot past the end, so assembly is one bincount over all entries.
-        itype = np.int32 if self.nnz < 2**31 - 1 else np.int64
-        self.dest = np.full(keep.size, self.nnz, itype)
-        self.dest[keep] = slot
-        # Each DOF's diagonal slot (the spare one for a fixed DOF): every free
-        # DOF belongs to an element, so its diagonal is in the pattern.
-        diag = np.searchsorted(uniq, new * (n + 1))
-        self.diag_dest = np.where(new >= 0, diag, self.nnz).astype(itype)
+        # ``dest``: each element entry's slot, (Ne, k, k).  Entries that are
+        # dropped (fixed DOFs, lower triangle) have a spare slot past the end,
+        # and so have the diagonal entries of fixed DOFs.
+        indptr, self.indices, self.dest, diag = kernels.csr_pattern(new[edof], n, upper)
+        self.n, self.nnz = n, int(indptr[-1])
+        if self.nnz >= 2**31 - 1:
+            raise MemoryError(f"the stiffness matrix has {self.nnz:.3g} entries, past 32-bit indices")
+        self.indptr = indptr.astype(np.int32)
+        self.diag_dest = np.full(ndof, self.nnz, np.int32)
+        self.diag_dest[new >= 0] = diag[new[new >= 0]]
 
-    def values(self, entries: np.ndarray, diag: np.ndarray | None = None) -> np.ndarray:
-        """CSR data for element-matrix entries ``entries`` (same order as iK),
-        plus ``diag`` (ndof,) on the diagonal if given."""
-        data = np.bincount(self.dest, weights=entries, minlength=self.nnz + 1)
+    def values(self, entries: np.ndarray, diag: np.ndarray | None = None,
+               weights: np.ndarray | None = None) -> np.ndarray:
+        """CSR data for element-matrix entries ``entries``, flattened as
+        (element, row, column), plus ``diag`` (ndof,) on the diagonal if
+        given.  With ``weights`` (Ne, Q), ``entries`` is instead a basis
+        (Q, k, k) of element matrices, summed with them."""
+        if weights is None:
+            data = kernels.assemble(self.dest, np.ascontiguousarray(entries, dtype=float).ravel(), self.nnz)
+        else:
+            data = kernels.assemble_weighted(self.dest, np.ascontiguousarray(weights, dtype=float),
+                                             np.ascontiguousarray(entries, dtype=float), self.nnz)
         if diag is not None:
             data += np.bincount(self.diag_dest, weights=diag, minlength=self.nnz + 1)
         return data[:self.nnz]
 
-    def csr(self, entries: np.ndarray, diag: np.ndarray | None = None) -> sp.csr_matrix:
-        return sp.csr_matrix((self.values(entries, diag), self.indices, self.indptr),
+    def csr(self, entries: np.ndarray, diag: np.ndarray | None = None,
+            weights: np.ndarray | None = None) -> sp.csr_matrix:
+        return sp.csr_matrix((self.values(entries, diag, weights), self.indices, self.indptr),
                              shape=(self.n, self.n))
 
 
@@ -309,10 +308,11 @@ class SuperLUFactor:
         self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order)
         self._lu = None
 
-    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None) -> None:
+    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None,
+               weights: np.ndarray | None = None) -> None:
         p = self.pattern
         # The permuted K is symmetric, so its CSR arrays are also its CSC arrays.
-        K = sp.csc_matrix((p.values(entries, diag), p.indices, p.indptr), shape=(p.n, p.n))
+        K = sp.csc_matrix((p.values(entries, diag, weights), p.indices, p.indptr), shape=(p.n, p.n))
         # K is symmetric positive definite, so no pivoting is needed.  Partial
         # pivoting reacts to the tiny diagonals of void regions (emin) and can
         # blow up fill-in.  NATURAL keeps the nested-dissection order.
@@ -454,10 +454,12 @@ class PardisoFactor:
                 break
             self._s.free_memory(everything=True)
 
-    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None) -> None:
+    def factor(self, entries: np.ndarray, diag: np.ndarray | None = None,
+               weights: np.ndarray | None = None) -> None:
         """Numeric factorization of the free block of K, element entries
-        ``entries`` plus ``diag`` (ndof,) on the diagonal (springs)."""
-        self._A = self.pattern.csr(entries, diag)
+        ``entries`` plus ``diag`` (ndof,) on the diagonal (springs);
+        ``weights`` as in ``FreeBlockPattern.values``."""
+        self._A = self.pattern.csr(entries, diag, weights)
         self._A32 = self._as_single(self._A) if self.single else None
         if self.mode is None:
             self._analyse()

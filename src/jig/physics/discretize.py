@@ -642,7 +642,19 @@ class Discretization:
                              for c, uc in enumerate(u)])
         return self._surface_measure(self._surface_points(shape, values, fill), u, measure)
 
-    _surface_memo = None
+    _surface_memo = _sdf_memo = None
+
+    def remember_sdf(self, shape, values: dict, phi: np.ndarray) -> None:
+        """Keep ``shape``'s SDF at ``sub_points``, which the stress at its
+        surface needs again."""
+        self._sdf_memo = shape, dict(values), phi
+
+    def _sdf_at_samples(self, shape, values: dict) -> np.ndarray:
+        if self._sdf_memo is not None:
+            of, at, phi = self._sdf_memo
+            if of is shape and at == values:
+                return phi
+        return shape.evaluate(self.sub_points, values)
 
     def _surface_points(self, shape, values, fill):
         """The geometry part of ``surface_stress``: which elements can be
@@ -659,7 +671,7 @@ class Discretization:
         anchored[node_ids[np.asarray(fill) >= 0.05].ravel()] = True
         readable = anchored[node_ids].all(axis=1)
         pts = self.sub_points
-        phi = shape.evaluate(pts, values)
+        phi = self._sdf_at_samples(shape, values)
         near = np.abs(phi) < h / self.cells
         idx = np.flatnonzero(near)
         el = xi = None

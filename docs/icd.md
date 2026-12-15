@@ -48,7 +48,7 @@ interface.
 The design keeps three boundaries:
 
 1. **The drivers know nothing about consumers.** They describe what happened
-   in a fixed vocabulary. The core still needs only NumPy and SciPy.
+   in a fixed vocabulary. The core needs only NumPy, SciPy and Numba.
 2. **Events are data, not objects.** Every event is a JSON header plus
    optional typed arrays. A client in any language can read it without
    importing jig.

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+* **Faster `generate`.** On the 2.5 mm generative bracket (380 iterations,
+  four checks at 1 mm) the optimization and its checks took 660 s instead of
+  972 s, one run each on a machine busy with other jobs. The body-fitted check
+  of its result took 328 s instead of 503 s, and fTetWild's meshing is 290 s
+  of that. The MMA subproblem, stiffness assembly and its sparsity pattern,
+  and the stiffness and stress partials are now compiled loops
+  (`kernels.py`), and the search for the shape's level evaluates the
+  interfaces once instead of 30 times. Shapes are evaluated in small blocks of
+  points, and the stiffness of tetrahedra no longer goes through one slow
+  `einsum`. The models are unchanged. Rounding differs in the last bits, so a
+  long run ends in a slightly different design: here 25,708 mm³ against
+  25,777. **Numba is a new dependency**; it compiles on first use (some
+  seconds) and caches the result.
 * **A nozzle from its thrust.** `NozzleContour.for_thrust` sizes the throat,
   exit and chamber from the gas, the pressures and a thrust, and draws the
   bore (theory §3.12). Any of its dimensions can be a `Param`, and the new

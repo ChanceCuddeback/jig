@@ -1,4 +1,5 @@
-"""The built-in analysis backend: NumPy + SciPy, no optional dependencies.
+"""The built-in analysis backend: NumPy, SciPy and compiled loops
+(``kernels.py``), no optional dependencies.
 
 Gradients come from two hand-written pieces chained together:
 
@@ -32,9 +33,9 @@ from typing import Callable
 
 import numpy as np
 
-from .. import ad
+from .. import ad, kernels
 from ..expr import EvalContext
-from ..ops import NUMPY_OPS
+from ..ops import NUMPY_OPS, in_blocks
 from ..physics.base import INPUTS, Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
 from ..physics.elasticity import ElasticitySolver
@@ -118,7 +119,8 @@ class NumpyAnalysis(Analysis):
         Ne, Q, P = d.grid.n_elements, d.xi_sub.shape[0], len(design)
         pts = d.sub_points
         ctx = EvalContext(values, design, NUMPY_OPS)
-        phi = self.study.geometry.sdf(ctx, tuple(ad.Dual(pts[:, i]) for i in range(3)))
+        phi = in_blocks(lambda p: self.study.geometry.sdf(ctx, p), [pts[:, i] for i in range(3)])
+        d.remember_sdf(self.study.geometry, values, phi.v)
         model, (da_dphi_part, dws_dphi_part) = self.sdf_model(phi.v)
         if not P:
             return model, None
@@ -376,9 +378,20 @@ def _max_stress(an, r):
     fem, m, P, q = an.fem, an.model, r.P, r.relax
     k = an.discretization.response_cases(r)
     measure = an.stress_measures[r.label]
-    keep = an.discretization.stress_mask(r.ignore_near_bcs, r.within)[:, None]
+    keep = an.discretization.stress_mask(r.ignore_near_bcs, r.within)
+    # Only the elements it reads: ``generate``'s regional responses read few.
+    on = np.flatnonzero(keep)
+    on = on if on.size else np.arange(len(keep))
+    keep, edof = keep[on, None], fem.edof[on]
     scale = an.stress_scales[r.label]
-    vm, ws, sig = an.measures[r.label][k], m.ws, an.sig[k]         # (c, Ne, S), sig (c, Ne, S, 6)
+    # Below, Ne counts the elements in ``on``.
+    vm, ws = an.measures[r.label][np.ix_(k, on)], m.ws[on]         # (c, Ne, S)
+    sig = an.sig[np.ix_(k, on)]                                    # (c, Ne, S, 6)
+
+    def everywhere(x, axis):
+        out = np.zeros(x.shape[:axis] + (len(m.ws),) + x.shape[axis + 1:])
+        out[(slice(None),) * axis + (on,)] = x
+        return out
     s = keep * ws ** q * vm                                        # (c, Ne, S) samples
     smax = s.max()
     ratio = s / smax
@@ -388,7 +401,7 @@ def _max_stress(an, r):
     dws = (w * keep * q * ws ** (q - 1.0) * vm).sum(axis=0)        # ws is shared by the cases
     left = an.left.get(r.label)                                    # (strength left, its slope)
     if left is not None:                                           # value = measure / left(T)
-        left = left[0][k], left[1][k]
+        left = left[0][np.ix_(k, on)], left[1][np.ix_(k, on)]
         dS_dT = -w * keep * ws ** q * vm * left[1] / left[0]
         w, vm = w / left[0], vm * left[0]
     if measure.m is None:   # sqrt(s^T M s): d/ds = M s / value
@@ -397,16 +410,14 @@ def _max_stress(an, r):
     else:                   # with a linear term (Tsai-Wu): theory (8.4a)
         coef = w * keep * ws ** q                                  # dS/dvm
         dvm = measure.gradient(sig)
-    dSdu = np.stack([np.bincount(fem.edof.ravel(),
-                                 np.einsum("es,esa,sai->ei", coef[c], dvm[c], m.DB,
-                                           optimize=True).ravel(), minlength=fem.ndof)
+    dSdu = np.stack([kernels.stress_to_nodes(coef[c], dvm[c], m.DB, edof, fem.ndof)
                      for c in range(len(k))])                      # (c, ndof)
-    grads = {"ws": dws, "displacement": an.state_rows("displacement", k, dSdu)}
+    grads = {"ws": everywhere(dws, 0), "displacement": an.state_rows("displacement", k, dSdu)}
     if an.elastic.expansion is not None:     # sigma = D B u - D alpha (T - T_0)
         ex = an.elastic.expansion
         dSdrise = -np.einsum("ces,cesa,a,sn->cen", coef, dvm, ex.D_alpha, ex.N[m.kind], optimize=True)
-        grads["temperature"] = an.state_rows("temperature", k, ex.to_nodes(dSdrise))
+        grads["temperature"] = an.state_rows("temperature", k, ex.to_nodes(everywhere(dSdrise, 1)))
     if left is not None:
-        more = an.state_rows("temperature", k, an.discretization.from_samples(m.kind, dS_dT))
+        more = an.state_rows("temperature", k, an.discretization.from_samples(m.kind, everywhere(dS_dT, 1)))
         grads["temperature"] = grads.get("temperature", 0.0) + more
     return S, grads, smax
