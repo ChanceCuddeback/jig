@@ -37,6 +37,9 @@ class Elasticity(Physics):
 
     stress_free_temperature: float = 20.0
 
+    def accepts(self, condition):
+        return False          # supports and loads are on the study itself
+
     def prepare(self, disc):
         return ElasticitySolver(self, disc)
 

@@ -1,10 +1,14 @@
 """Coolant channels: pipe-flow closed forms, energy balance, gradients."""
 
+from dataclasses import dataclass, fields
+from typing import ClassVar
+
 import numpy as np
 import pytest
 
 import jig
 from jig import geometry as G
+from jig.physics import tet_flow
 from jig.physics.correlations import darcy_friction, nusselt
 
 from test_surface import BACKENDS, check_gradients
@@ -111,18 +115,21 @@ def test_a_channel_in_the_symmetry_plane_is_half_there():
     assert half.peaks["max_temperature"] == pytest.approx(full.peaks["max_temperature"], rel=1e-6)
 
 
-def test_a_bent_channel_has_the_length_and_area_of_its_path():
-    """Through an L of two 45-degree legs, which the grid does not follow."""
+def bent():
+    """A channel through an L of two 45-degree legs, which the grid does not follow."""
     path = ((-3, -3, 0), (15, 15, 0), (33, -3, 0))
     cut = G.Union([G.Capsule(path[0], path[1], 3.0), G.Capsule(path[1], path[2], 3.0)])
     body = G.Difference(G.Box((15, 8, 0), (30, 22, 12)), cut)
     region = jig.Region("channel", G.Intersection(G.Box((15, 8, 0), (30, 22, 99)), cut.offset(1.2)))
-    study = jig.Study(body, MAT, jig.Domain((0, -3, -8), (30, 21, 8), 1.0), [], [], jig.Minimize(jig.Mass()),
+    return jig.Study(body, MAT, jig.Domain((0, -3, -8), (30, 21, 8), 1.0), [], [], jig.Minimize(jig.Mass()),
                       monitor=[jig.CoolantOutletTemperature("c")],
                       conditions=[jig.CoolantChannel("c", region, ((1.5, 1.5, 0), path[1], (28.5, 1.5, 0)),
                                                      WATER, 0.05),
                                   jig.HeatSource(jig.Region("top", G.Box((15, 8, 6), (30, 22, 0.1))), 500.0)])
-    an = study.analysis("numpy")
+
+
+def test_a_bent_channel_has_the_length_and_area_of_its_path():
+    an = bent().analysis("numpy")
     ev = an.run(gradients=False)
     ch = an.solvers[0].channels[0]
     inner = slice(2, -2)
@@ -147,16 +154,6 @@ def test_warnings_and_refusals():
         block(0.05, off=(-0.31, 0.0), sym="y").evaluate()
 
 
-def test_the_body_fitted_check_says_it_cannot_check_coolant():
-    from jig.physics.base import study_physics
-    study = block(0.05)
-    assert [p.kind for p in study_physics(study)] == ["ConjugateHeat"]
-    study.supports = [jig.Fixed(jig.Region("near", G.box_between((-1, -9, -9), (0.1, 9, 9))))]
-    study.monitor.append(jig.Displacement(jig.Region("far", G.box_between((39, -9, -9), (41, 9, 9))), (1, 0, 0), name="d"))
-    with pytest.raises(jig.ModelError, match="can solve none"):
-        jig.validate(study, size=4.0)
-
-
 def test_round_trips_json():
     study = block(0.05)
     again = jig.from_dict(study.to_dict())
@@ -169,3 +166,114 @@ def test_a_region_that_reaches_out_of_the_part_is_reported():
     assert not [w for w in study.evaluate(gradients=False).warnings if "outside the channel" in w]
     study.conditions[0].region = jig.Region("too big", G.Cylinder((20, 0, 0), 7.5, 99.0, axis="x"))
     assert [w for w in study.evaluate(gradients=False).warnings if "'too big' also takes in space outside" in w]
+
+
+# -- the body-fitted check ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("mdot", [0.004, 0.05], ids=["laminar", "turbulent"])
+def test_body_fitted_channel(mdot):
+    """The heat put in comes out with the coolant, and the bore's area and
+    perimeter, and with them the pressure drop, are the pipe's."""
+    v = jig.validate(block(mdot), size=3.0)
+    assert v.responses["coolant_outlet[c]"] == pytest.approx(20 + 500 / (mdot * 4180), rel=1e-7)
+    assert v.responses["pressure_drop[c]"] == pytest.approx(pipe(mdot)[1], rel=2e-3)
+    assert not v.not_checked
+    assert any("its flow develops" in w for w in v.warnings)
+
+
+def test_body_fitted_constant_wall_temperature():
+    """``test_constant_wall_temperature_gives_the_exponential`` on the mesh."""
+    mdot = 0.004
+    ntu = pipe(mdot)[0] * np.pi * D * L * 1e-6 / (mdot * WATER.specific_heat)
+    v = jig.validate(block(mdot, conditions=[jig.FixedTemperature(AROUND, 100.0)]), size=3.0)
+    assert v.responses["coolant_outlet[c]"] - 20 == pytest.approx(80 * -np.expm1(-ntu), rel=0.01)
+
+
+def test_body_fitted_channel_and_its_mirror_image():
+    """A channel beside the symmetry plane stands for two.  The check meshes
+    the whole part, and each of the two takes half of the heat."""
+    body = G.Difference(G.Box((20, 0, 0), (L, 14, 12)), G.union(
+        *[G.Cylinder((20, y, 0), 2.0, 99.0, axis="x") for y in (-3.5, 3.5)]))
+    region = jig.Region("right", G.Box((20, 3.5, 0), (99, 6.0, 7.0)))
+    study = jig.Study(body, MAT, jig.Domain((0, -8, -8), (L, 8, 8), 2.0, symmetry="y"), [], [],
+                      jig.Minimize(jig.Mass()), monitor=[jig.CoolantOutletTemperature("a")],
+                      conditions=[jig.CoolantChannel("a", region, ((0, 3.5, 0), (L, 3.5, 0)), WATER, 0.01, 20.0),
+                                  jig.HeatSource(jig.Region("top", G.box_between((-1, -9, 5.9), (41, 9, 6.1))), 800.0)])
+    rise = 800 / (2 * 0.01 * 4180)
+    for found in (study.evaluate(gradients=False), jig.validate(study, size=3.0)):
+        assert found.responses["coolant_outlet[a]"] - 20 == pytest.approx(rise, rel=0.01)
+
+
+def test_body_fitted_bent_channel():
+    study = bent()
+    found = []
+    solve = tet_flow.TetConjugateHeat.solve
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(tet_flow.TetConjugateHeat, "solve", lambda s, states: found.append(s.channels[0]) or solve(s, states))
+        v = jig.validate(study, size=2.0)
+    ch, = found
+    straight = np.abs((np.arange(ch.n) + 0.5) * ch.ds - ch.c.length() / 2) > 5
+    np.testing.assert_allclose(ch.area[2:-2][straight[2:-2]], np.pi * 9, rtol=0.01)
+    assert v.responses["coolant_outlet[c]"] == pytest.approx(20 + 500 / (0.05 * 4180), rel=1e-7)
+
+
+def test_body_fitted_warnings_and_refusals():
+    study = block(0.05)
+    study.conditions[0].region = jig.Region("too big", G.Cylinder((20, 0, 0), 7.5, 99.0, axis="x"))
+    assert [w for w in jig.validate(study, size=3.0).warnings if "'too big' also takes in space outside" in w]
+    study.conditions[0].region = jig.Region("elsewhere", G.Cylinder((20, 0, 0), 1.0, 99.0, axis="x"))
+    with pytest.raises(jig.ModelError, match="holds no surface"):
+        jig.validate(study, size=3.0)
+
+
+# -- your own correlations and conditions ------------------------------------------------------
+
+@dataclass(eq=False)
+class Finned(jig.CoolantChannel):
+    """Twice the smooth pipe's film and friction, as fins might give."""
+
+    kind: ClassVar[str] = "test.Finned"
+
+    def film(self, area, perimeter):
+        return 2.0 * super().film(area, perimeter)
+
+    def pressure_drop(self, area, perimeter, length):
+        return 2.0 * super().pressure_drop(area, perimeter, length)
+
+
+def test_a_channel_with_correlations_of_ones_own():
+    """Overriding ``film`` and ``pressure_drop`` changes the voxel model and
+    the body-fitted check alike, and keeps the gradients exact."""
+    def study(cls, h=2.0):
+        s = block(0.004, h, conditions=[jig.FixedTemperature(AROUND, 100.0)])
+        s.conditions[0] = cls(**{f.name: getattr(s.conditions[0], f.name) for f in fields(jig.CoolantChannel)})
+        return s
+    for run in (lambda s: s.evaluate(gradients=False, backend="numpy"), lambda s: jig.validate(s, size=3.0)):
+        smooth, finned = (run(study(cls)).responses for cls in (jig.CoolantChannel, Finned))
+        # (two meshings of the body-fitted check differ slightly)
+        assert finned["pressure_drop[c]"] == pytest.approx(2 * smooth["pressure_drop[c]"], rel=2e-3)
+        assert finned["coolant_outlet[c]"] - 20 == pytest.approx(2 * (smooth["coolant_outlet[c]"] - 20), rel=0.05)
+    s = study(Finned)
+    s.geometry = G.Difference(G.Box((20, 0, 0), (L, 12, 12)),
+                              G.Cylinder((20, 0.31, -0.23), jig.Param("r", 3.0, bounds=(2.5, 3.5)), 99.0, axis="x"))
+    check_gradients(s.analysis("numpy"), rel=3e-3)
+
+
+def test_a_condition_no_physics_reads_is_refused():
+    """A condition that names jig's heat conduction but is none of its own is
+    refused on both models, never left out."""
+    from jig.physics.base import Condition
+
+    @dataclass(eq=False)
+    class Heater(Condition):
+        physics: ClassVar[str] = "HeatConduction"
+        kind: ClassVar[str] = "test.Heater"
+        region: jig.Region
+        power: float
+
+    study = block(0.05)
+    study.conditions.append(Heater(AROUND, 1e6))
+    for run in (lambda: study.evaluate(gradients=False), lambda: jig.validate(study, size=3.0)):
+        with pytest.raises(jig.ModelError, match="names HeatConduction, which does not read it"):
+            run()
+

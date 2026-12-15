@@ -131,10 +131,16 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--voxel", type=float, default=1.0)
     ap.add_argument("--once", action="store_true", help="analyse the starting design only")
+    ap.add_argument("--validate", type=float, metavar="MM",
+                    help="check the result on tetrahedra of this size (1.4: about 8 min)")
     args = ap.parse_args()
     study = build_study(args.voxel)
     if args.once:
         ev = study.evaluate(gradients=False)
         print(ev.summary(), {k: round(v, 3) for k, v in ev.peaks.items()})
     else:
-        print(jig.optimize(study, rounds=2, maxiter=12).report())
+        result = jig.optimize(study, rounds=2, maxiter=12)
+        print(result.report())
+        if args.validate:
+            print("Body-fitted check:")
+            print(jig.validate(study, result.values, size=args.validate).summary())

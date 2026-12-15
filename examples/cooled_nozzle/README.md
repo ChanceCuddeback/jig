@@ -18,6 +18,7 @@ dimension has an exact gradient through all of them.
 ```bash
 uv run examples/cooled_nozzle/cooled_nozzle.py          # about 20 min at 1 mm
 uv run examples/cooled_nozzle/cooled_nozzle.py --once   # the starting design only, about 2 min
+uv run examples/cooled_nozzle/cooled_nozzle.py --validate 1.4   # and the body-fitted check, 8 min more
 ```
 
 It prints the report and writes nothing. For another nozzle, change `THRUST`,
@@ -79,25 +80,29 @@ The other four dimensions end on a bound too. The thinnest wall is both the
 lightest and the least stressed, because the stress is thermal: a thinner hot
 wall has less temperature across it.
 
-## The stress limit is not confirmed
+## The stress limit, checked
 
-The optimized dimensions, rounded to 0.01 mm, on finer grids:
+The optimized dimensions, rounded to 0.01 mm, on finer grids and on the
+body-fitted check (`--validate`), whose elements follow the surface:
 
-| Voxel | Thrust | Hottest wall | Pressure drop | Failure index |
+| Model | Thrust | Hottest wall | Pressure drop | Failure index |
 |---|---|---|---|---|
-| 1.0 mm | 100.1 N | 141.7 °C | 0.057 MPa | 0.781 |
-| 0.8 mm | 100.0 N | 143.1 °C | 0.056 MPa | **0.901** |
-| 0.625 mm | 100.0 N | 143.7 °C | 0.057 MPa | **0.881** |
+| Voxels, 1.0 mm | 100.1 N | 141.7 °C | 0.057 MPa | 0.781 |
+| Voxels, 0.8 mm | 100.0 N | 143.1 °C | 0.056 MPa | 0.901 |
+| Voxels, 0.625 mm | 100.0 N | 143.7 °C | 0.057 MPa | 0.881 |
+| Tetrahedra, 1.4 mm | 100.2 N | 144.2 °C | 0.055 MPa | **0.764** (unaveraged 0.789) |
+| Tetrahedra, 1.0 mm | 100.2 N | 144.3 °C | 0.055 MPa | **0.763** (unaveraged 0.773) |
 
-Thrust, temperature, mass and pressure drop hold. The failure index does not,
-and it fails the 0.8 limit on both finer grids. Rounding the throat alone moved
-it from 0.792 to 0.781 at 1 mm. The highest readings at 1 and 0.8 mm are on
-the hot wall at the throat, in voxels that hold 5 to 25% material, where the
-stress of a cut voxel scatters.
+The design meets its 0.8 limit. The body-fitted check gives the same index at
+both sizes, and averaged and unaveraged stress agree, so the mesh resolves it.
+The voxel readings above 0.8 come from voxels on the hot wall at the throat
+that hold 5 to 25% material, where the stress of a cut voxel scatters.
 
-The body-fitted check would normally settle this, but it has no model of a
-coolant channel or a nozzle yet. Until it does, read the index as "between 0.8
-and 0.9", not as a pass.
+Use tetrahedra of 1.4 mm or less here. At 2 mm, one across the wall, the
+hottest point read 170 °C.
+
+Both models share the correlations for the gas and the water, so this says
+nothing about those.
 
 ## Other limits
 

@@ -34,7 +34,7 @@ from .base import Condition, Physics
 from .elasticity import require_thermal
 from .fem import scalar_stiffness, shape_functions
 from .linear import LinearVoxelSolver
-from .surface import Given, SurfaceFilm, SurfaceMeasure, region_mask
+from .surface import Given, GivenAt, SurfaceFilm, SurfaceMeasure, mesh_fields, region_mask
 
 MW = 1000.0      # mW per W
 FILM = 1e-3      # mW/(mm^2 K) per W/(m^2 K)
@@ -95,6 +95,9 @@ class Convection(SurfaceFilm):
         mask = region_mask(disc, self.region)
         return Given(FILM * self.coefficient * mask, np.full(mask.shape, float(self.ambient)))
 
+    def on_mesh(self, mesh_model):
+        return GivenAt(lambda x: (np.full(len(x), FILM * self.coefficient), np.full(len(x), float(self.ambient))))
+
     def coldest(self) -> float:
         return float(self.ambient)
 
@@ -113,15 +116,16 @@ class HeatConduction(Physics):
     void_ratio: float = 1e-6
     penal: float | None = None
 
+    def accepts(self, condition):
+        return isinstance(condition, (FixedTemperature, HeatSource, SurfaceFilm))
+
     def prepare(self, disc):
         return HeatSolver(self, disc)
 
     def prepare_body_fitted(self, mesh_model):
         from ..body_fitted import TetHeat
-        if not all(isinstance(c, (FixedTemperature, HeatSource, Convection))
-                   for c in conditions_of(mesh_model.study)):
-            return None
-        return TetHeat(self, mesh_model)
+        films = mesh_fields(surface_films(mesh_model.study), mesh_model)
+        return None if films is None else TetHeat(self, mesh_model, films)
 
 
 def conditions_of(study) -> list:
@@ -130,7 +134,12 @@ def conditions_of(study) -> list:
 
 def on_nodes(c) -> bool:
     """Whether a condition acts on a region's nodes, not on the part's surface."""
-    return not isinstance(c, SurfaceFilm) or getattr(c, "area", None) is not None
+    return not isinstance(c, SurfaceFilm) or (isinstance(c, Convection) and c.area is not None)
+
+
+def surface_films(study) -> list:
+    """The films on the part's own surface, coolant channels among them."""
+    return [c for c in conditions_of(study) if not on_nodes(c)]
 
 
 def coldest(study) -> float:
@@ -166,8 +175,7 @@ class HeatSolver(LinearVoxelSolver):
         # The films on the part's surface: one more basis matrix per sub-cell,
         # N^T N at its centre, weighted by its film coefficient times area.
         self.measure, self.N = None, shape_functions(disc.xi_sub)                  # (Q, 8)
-        films = [c for c in conditions_of(study) if not on_nodes(c)]
-        if films:
+        if surface_films(study):
             self.measure = SurfaceMeasure(disc)
             sub = np.concatenate([sub, np.einsum("qa,qb->qab", self.N, self.N)])
         self.films = [(c, c.surface_field(disc, self.measure)) for c in self.film_conditions(study)]
@@ -210,7 +218,7 @@ class HeatSolver(LinearVoxelSolver):
     # -- the films on the surface ------------------------------------------------
     def film_conditions(self, study) -> list:
         """The films whose fluid has a temperature of its own."""
-        return [c for c in conditions_of(study) if not on_nodes(c)]
+        return surface_films(study)
 
     def _films(self, fill) -> tuple[np.ndarray, np.ndarray]:
         """Each sub-cell's film conductance (mW/K) and the same times its

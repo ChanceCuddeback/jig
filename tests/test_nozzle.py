@@ -8,6 +8,7 @@ import jig
 from jig import geometry as G
 from jig.physics.nozzle import (adiabatic_wall_ratio, area_ratio, bartz, mach_number, pipe_flow,
                                 static_pressure_ratio)
+from jig.physics.surface import Given, GivenAt
 
 from test_surface import BACKENDS, MAT, check_gradients
 
@@ -169,3 +170,60 @@ def test_round_trips_json():
     again = jig.from_dict(study.to_dict())
     assert again.to_dict() == study.to_dict()
     assert again.evaluate(gradients=False).responses == study.evaluate(gradients=False).responses
+
+
+# -- the body-fitted check ------------------------------------------------------------------------
+
+def test_body_fitted_nozzle():
+    """The gas pushes as its pressure integrated over the exact contour, and
+    the wall is as hot as on the grid.  (Where the throat has a sharp
+    corner the peak scatters by about 2% between meshings.)"""
+    study = chamber(1.0)
+    grid = study.evaluate(gradients=False, backend="numpy")
+    v = jig.validate(study, size=3.0)
+    assert not v.not_checked
+    x = np.linspace(0, L, 4001)
+    A = np.pi * np.interp(x, [8, 18, 22, L + 1], [9, 5, 5, 8]) ** 2
+    M = mach_number(A / A.min(), 1.2, x > 20)
+    push = np.trapezoid(2.0 * static_pressure_ratio(M, 1.2) - 0.101325, A)
+    assert v.responses["push"] == pytest.approx(-push, rel=0.01)
+    assert v.responses["compliance"] == pytest.approx(grid.responses["compliance"], rel=0.02)
+    assert v.responses["max_temperature"] == pytest.approx(grid.peaks["max_temperature"], rel=0.06)
+
+
+def test_body_fitted_warnings():
+    study = chamber()
+    nozzle = study.conditions[0].nozzle
+    study.conditions[0].wall_temperature = 2500.0
+    study.conditions[1] = jig.NozzlePressure(nozzle, ambient=0.9)
+    found = jig.validate(study, size=4.0).warnings
+    assert any("the wall came out at" in w for w in found) and any("separate" in w for w in found)
+
+
+def test_a_film_of_ones_own_says_how_it_acts_on_the_mesh():
+    """``on_mesh`` is the interface jig's own films use.  Without it the
+    results are not checked, also where a parent class has it."""
+    from dataclasses import dataclass
+
+    @dataclass(eq=False)
+    class Doubled(jig.Convection):
+        def surface_field(self, disc, measure):
+            h, T = super().surface_field(disc, measure).values(None)
+            return Given(2 * h, T)
+
+    @dataclass(eq=False)
+    class DoubledOnMesh(Doubled):
+        def on_mesh(self, mesh_model):
+            return GivenAt(lambda x: (np.full(len(x), 2e-3 * self.coefficient), np.full(len(x), self.ambient)))
+
+    def found(film):
+        study = chamber()
+        outside = study.conditions[2].region
+        study.supports, study.monitor = [], [jig.Mass(name="m"), jig.MaxTemperature()]
+        study.conditions = [jig.Convection(study.conditions[0].nozzle.region, 500.0, ambient=1000.0),
+                            film(outside, 400.0, ambient=100.0)]
+        return jig.validate(study, size=4.0)
+    with pytest.raises(jig.ModelError, match="can solve none"):
+        found(Doubled)
+    one, two = found(DoubledOnMesh), found(lambda r, h, ambient: jig.Convection(r, 2 * h, ambient=ambient))
+    assert one.responses["max_temperature"] == pytest.approx(two.responses["max_temperature"], rel=0.01)

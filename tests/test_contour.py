@@ -243,3 +243,13 @@ def test_gradients_of_a_bell(backend):
     study = chamber(c=c, sym="y", sector=0.5)
     study.constraints[0].response.factor = c.flow_factor
     check_gradients(study.analysis(backend), rel=1e-2)
+
+
+def test_body_fitted_thrust():
+    """Read off sections of the exact shape, so it does not depend on the
+    elements: within 0.2% for the cone and 0.4% for the bell."""
+    bell = sized(bell=0.8)
+    study = chamber(c=bell, sym="y", sector=0.5)
+    study.constraints[0].response.factor = bell.flow_factor
+    assert jig.validate(study, size=6.0).responses["thrust"] == pytest.approx(500.0, rel=0.005)
+    assert jig.validate(chamber(axis="-x"), size=6.0).responses["thrust"] == pytest.approx(500.0, rel=0.002)

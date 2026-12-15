@@ -26,6 +26,20 @@
   §3.13). At an expansion of 14 it gives 1.0% more thrust in vacuum than the
   15° cone; below about 6 it gives less, and only saves length. Its exit angle
   is 9.4° where the chart in NASA SP-125 gives 9.8°.
+* **Coolant channels and nozzles in the body-fitted check.** `jig.validate` now
+  solves `CoolantChannel`, `NozzleHeat`, `NozzlePressure` and `Thrust` on
+  the tetrahedral mesh, with areas from sections of the exact shape; they
+  were reported as not checked. On the cooled nozzle it reads a failure
+  index of 0.763, where the grid scatters between 0.78 and 0.90. A
+  `SurfaceFilm` or `SurfacePressure` of your own takes part through
+  `on_mesh`. `Validation.warnings` now carries the flow models' warnings.
+* **Coolant correlations of your own.** `CoolantChannel.film`,
+  `.pressure_drop` and `.flow_warnings` are methods a subclass overrides,
+  for the voxel model and the body-fitted check alike.
+* **A condition no physics reads is refused.** A user's condition that
+  named `HeatConduction` or `SurfaceLoads` without being one of their kinds
+  was left out of both models without a word. `Physics.accepts` now says
+  what a physics reads, and `Elasticity` reads no conditions.
 * **`jig-view` colours any field against its own limit.** `--field NAME`
   chooses `von_mises`, `failure_index`, `temperature` or a field of a
   user's own physics, and `--range LOW HIGH` fixes the scale. The scale

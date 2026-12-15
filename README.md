@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 666 tests (one opens a window: skipped by default), about 10-30 min
+uv run pytest                                                    # 687 tests (one opens a window: skipped by default), about 15-45 min
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -238,7 +238,12 @@ function (`jig.physics.autodiff.AutodiffSolver`).
   heats conduction, and one that provides `force_input` (N per degree of
   freedom) loads elasticity; several are added up. For a film or a pressure
   on the part's surface, subclass `jig.SurfaceFilm` or `jig.SurfacePressure`
-  and return its values: jig supplies the area and its derivatives.
+  and return its values: jig supplies the area and its derivatives. Its
+  `on_mesh` returns them at points of the surface, for the body-fitted check.
+  For other coolant correlations, subclass `jig.CoolantChannel` and override
+  `film` and `pressure_drop`. Both models use them.
+* A condition must be one its physics reads. One that names
+  `HeatConduction` but is none of its kinds is refused, not left out.
 * Studies that use your classes save to JSON and load again. For `jig-run`
   and sweep workers, which never import your module, list it under the
   entry point group `jig.plugins` in your package.
@@ -1032,9 +1037,10 @@ constraints = [jig.Thrust(nozzle) >= 500.0]          # N, read off the shape
   `Evaluation.warnings` too.
 * **Regions select, the shape decides.** A channel's `region` must enclose the
   channel and no other empty space, for every design within the bounds.
-* **The body-fitted check** covers `Pressure`, `AeroPressure` and
-  `Convection`. What depends on a coolant channel or a nozzle is
-  reported as `NOT CHECKED`.
+* **The body-fitted check** (`jig.validate`) has the same flow models on its own
+  mesh. It reads areas from sections of the exact shape, not from voxels, so
+  use it to settle the peak stress of a cooled wall. It shares the
+  correlations, so it cannot confirm those.
 
 Errors (value / reference − 1; details in
 [theory §13.1](docs/theory.md#131-verified-in-tests)):
@@ -1044,9 +1050,9 @@ Errors (value / reference − 1; details in
 | Thick tube under pressure: work of the pressure, against Lamé | −2.2% at 1 mm, −1.0% at 0.5 mm |
 | The same tube between a hot and a cold film: bore temperature | within 1 °C of 392 °C |
 | Coolant: heat taken up against heat put in | below 1e-8 |
-| Coolant: pressure drop in a 6 mm bore, against the correlation | −4.2% at 2 mm, within 0.4% at 1 mm |
+| Coolant: pressure drop in a 6 mm bore, against the correlation | −4.2% at 2 mm, within 0.4% at 1 mm; body-fitted, within 0.05% |
 | Nozzle wall pressure, against JPL's measurement | within 1% before the throat, up to +39% just past it, within 6% downstream |
-| `Thrust` of a nozzle sized for 500 N, off the grid, against the closed form | +0.8% at 4 mm, +0.2% at 2 and 1 mm (throat radius 7.6 mm); with an 80% bell +0.4%, 0.0% and −0.3% |
+| `Thrust` of a nozzle sized for 500 N, off the grid, against the closed form | +0.8% at 4 mm, +0.2% at 2 and 1 mm (throat radius 7.6 mm); with an 80% bell +0.4%, 0.0% and −0.3%; body-fitted, +0.1% (cone) and −0.3% (bell) at any element size |
 | The bell's wall angle at the exit, 80% at expansion 14, against the chart in NASA SP-125 | 9.4° for 9.8° |
 | Bartz's film coefficient, against the same nozzle | +21% to +116%, +44% at the peak |
 | Pipe-flow film coefficient, the same | −10% to +78%, +16% at the peak |
@@ -1102,8 +1108,9 @@ electrical conduction, and sizes a busbar with it.
 100 N at 16 km altitude, works out the bore and its bell from it, and sizes
 the wall and the water channels around it, 0.236 to 0.185 kg for the half
 chamber at 1 mm. Its thrust, temperature and pressure drop hold on finer
-grids. Its failure index does not: 0.792 at 1 mm against a limit of 0.8, and
-0.901 at 0.8 mm. Its README has the details.
+grids. Its failure index scatters there, 0.792 at 1 mm against a limit of 0.8
+and 0.901 at 0.8 mm, and the body-fitted check settles it at 0.763. Its
+README has the details.
 
 ## Accuracy and limits (v0.3)
 
@@ -1252,8 +1259,8 @@ grids. Its failure index does not: 0.792 at 1 mm against a limit of 0.8, and
   place a cooling channel.
 * **The peak stress on a heated or pressurised curved surface scatters** from
   grid to grid, because it is read in voxels that hold little material: 0.78
-  to 0.90 in failure index on the cooled nozzle. Check it on more than one
-  grid, or with the body-fitted check where that covers the conditions.
+  to 0.90 in failure index on the cooled nozzle, where the body-fitted check
+  reads 0.764 and 0.763 at two element sizes. Judge such a peak on that check.
 * **There is no plasticity or fatigue.** The hot wall of a real rocket
   chamber yields on every firing; jig reports a failure index above 1 and
   cannot say how many firings it lasts.

@@ -103,6 +103,11 @@ class Physics(Node):
     reads: ClassVar[tuple[str, ...]] = ()
     uses: ClassVar[tuple[str, ...]] = ()
 
+    def accepts(self, condition: Condition) -> bool:
+        """Whether this physics reads ``condition``, one that names it.  One
+        it does not read is refused, never left out without a word."""
+        return True
+
     def prepare(self, disc: "Discretization") -> "PhysicsSolver":
         """A solver for the discretized study ``disc``."""
         raise NotImplementedError(f"{self.kind} does not implement prepare()")
@@ -170,6 +175,13 @@ def study_physics(study) -> list[Physics]:
                 raise ModelError(f"condition {c.kind} needs {cls.kind}, which has no default "
                                  f"settings; add it to Study.physics ({e})") from None
             names.append(cls.kind)
+    for c in study.conditions:
+        cls = node_class(c.physics)
+        owner = next(p for p in active if isinstance(p, cls))
+        if not owner.accepts(c):
+            raise ModelError(f"condition {c.kind} names {cls.kind}, which does not read it.  To add heat "
+                             "or force, give your own physics that provides heat_input or force_input; for a "
+                             "film or a pressure on the part's surface, subclass SurfaceFilm or SurfacePressure")
     for name, reader in INPUTS.items():
         cls = node_class(reader)
         if any(name in p.provides for p in active) and not any(isinstance(p, cls) for p in active):

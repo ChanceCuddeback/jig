@@ -199,14 +199,22 @@ def face_loads(nodes: np.ndarray, faces: np.ndarray, traction) -> np.ndarray:
     return out.ravel()
 
 
-def add_film(mesh: "TetMesh", ke: np.ndarray, faces: np.ndarray, h: float) -> None:
-    """Add a film of coefficient ``h``, mW/(mm^2 K), on the boundary ``faces``
-    to the element matrices ``ke`` (E, 10, 10): h int N_a N_b dA, consistent.
-    (Lumped, it read a cooled bore 5 K of 108 K off.)"""
+def face_points(nodes: np.ndarray, faces: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The degree-4 rule on 6-node faces: the shape functions (Q, 6), the
+    points (F, Q, 3) and the area each stands for (F, Q), mm^2."""
     N, dN = triangle_functions(TRI_L)
-    X = mesh.nodes[faces]
+    X = nodes[faces]
     nA = np.cross(np.einsum("qa,fai->fqi", dN[:, :, 0], X), np.einsum("qa,fai->fqi", dN[:, :, 1], X))
-    m = h * np.einsum("qa,qb,fq,q->fab", N, N, np.linalg.norm(nA, axis=-1), TRI_W)
+    return N, np.einsum("qa,fai->fqi", N, X), np.linalg.norm(nA, axis=-1) * TRI_W
+
+
+def add_film(mesh: "TetMesh", ke: np.ndarray, faces: np.ndarray, h: float | np.ndarray) -> None:
+    """Add a film of coefficient ``h``, mW/(mm^2 K), a number or one per
+    point of ``face_points`` (F, Q), on the boundary ``faces`` to the element
+    matrices ``ke`` (E, 10, 10): int h N_a N_b dA, consistent.  (Lumped, it
+    read a cooled bore 5 K of 108 K off.)"""
+    N, _, dA = face_points(mesh.nodes, faces)
+    m = np.einsum("qa,qb,fq->fab", N, N, h * dA)
     every, owner = boundary_faces(mesh)
     at = {tuple(f): e for f, e in zip(every[:, :3].tolist(), owner)}
     el = np.array([at[tuple(f)] for f in faces[:, :3].tolist()])

@@ -228,6 +228,11 @@ class SurfaceField:
         the values do not depend on the shape."""
         return None
 
+    def at(self, x: np.ndarray) -> tuple:
+        """The same values at points ``x`` (n, 3) of the surface, each (n,):
+        what the body-fitted check integrates (``on_mesh``)."""
+        raise NotImplementedError
+
     def warnings(self, wall: float | None = None) -> list[str]:
         """Where the run just made left the model's range.  ``wall``: a film's
         mean wall temperature, deg C."""
@@ -244,6 +249,13 @@ class Given(SurfaceField):
         return self._values
 
 
+class GivenAt(SurfaceField):
+    """Values at points of the surface from a function of the points."""
+
+    def __init__(self, fn):
+        self.at = fn
+
+
 class SurfaceFilm(Condition):
     """Base of the conditions through which the part's surface exchanges heat
     with a fluid.  ``surface_field`` gives the film coefficient, in
@@ -254,6 +266,12 @@ class SurfaceFilm(Condition):
 
     def surface_field(self, disc, measure: SurfaceMeasure) -> SurfaceField:
         raise NotImplementedError(f"{self.kind} does not implement surface_field()")
+
+    def on_mesh(self, mesh_model) -> SurfaceField | None:
+        """The same film for the body-fitted check: a field that implements
+        ``at``, or None if there is none (its results are then reported as
+        not checked).  ``mesh_model`` is a ``body_fitted.MeshModel``."""
+        return None
 
     def coldest(self) -> float:
         """The lowest temperature (deg C) the fluid can have: what
@@ -270,6 +288,24 @@ class SurfacePressure(Condition):
 
     def surface_field(self, disc, measure: SurfaceMeasure) -> SurfaceField:
         raise NotImplementedError(f"{self.kind} does not implement surface_field()")
+
+    def on_mesh(self, mesh_model) -> SurfaceField | None:
+        """As ``SurfaceFilm.on_mesh``."""
+        return None
+
+
+def mesh_fields(conditions: list, mesh_model) -> list | None:
+    """``[(condition, its on_mesh field)]``, or None if one has none.  A
+    subclass that computes something else on the grid (its own
+    ``surface_field``) does not inherit its parent's ``on_mesh``."""
+    out = []
+    for c in conditions:
+        first = next(k for k in type(c).__mro__ if "on_mesh" in vars(k) or "surface_field" in vars(k))
+        field = c.on_mesh(mesh_model) if "on_mesh" in vars(first) else None
+        if field is None:
+            return None
+        out.append((c, field))
+    return out
 
 
 def region_mask(disc, region, one_side: bool = False) -> np.ndarray:

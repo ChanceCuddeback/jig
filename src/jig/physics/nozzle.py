@@ -9,7 +9,9 @@ On the part's surface it acts through two conditions:
   correlation;
 * ``NozzlePressure``: the static pressure on the wall.
 
-``Thrust`` reads what the nozzle delivers.  So the contour can be designed, and the throat is wherever it is narrowest.
+``Thrust`` reads what the nozzle delivers.  So the contour can be designed, and
+the throat is wherever it is narrowest.  The body-fitted check has the same
+flow on sections of the exact shape (``tet_flow.py``).
 """
 
 from __future__ import annotations
@@ -173,32 +175,22 @@ CORRELATIONS = {"bartz": bartz, "pipe": pipe_flow}
 # On the grid
 # ---------------------------------------------------------------------------
 
-class NozzleFlow:
-    """The nozzle on the sub-cells: one station per layer of them along the axis."""
+class Stations:
+    """A nozzle's flow at stations ``w`` mm apart along its axis, at the
+    positions ``at``, in rising order.  ``set_areas`` sets it."""
 
-    def __init__(self, nozzle: Nozzle, disc, measure):
-        self.nozzle, self.measure, self.disc = nozzle, measure, disc
-        self.mask = region_mask(disc, nozzle.region)
-        a = "xyz".index(nozzle.axis[-1])
-        if disc.symmetry_axis == a:
-            raise ModelError("a symmetry plane cannot lie across a nozzle's axis")
-        self.layer = measure.index[..., a]                        # (Ne, Q)
-        n = measure.shape[a]
-        self.share = nozzle.sector * (1.0 if disc.symmetry_axis is None else 0.5)
-        self.used = np.flatnonzero(np.bincount(self.layer[self.mask], minlength=n))
-        self.at = disc.grid.origin[a] + (self.used + 0.5) * measure.w             # mm along the axis
-        row = np.full(n, -1)
-        row[self.used] = np.arange(len(self.used))
-        self.row = row[self.layer]
-        self.downstream = -1 if nozzle.axis.startswith("-") else 1
+    nozzle: Nozzle
+    at: np.ndarray
+    w: float
 
-    def flow(self, fill: np.ndarray) -> None:
-        """Area, throat and Mach number at every station."""
-        open_ = 1.0 - self.measure.solid(fill)
-        k = self.measure.w ** 2 / self.share
-        A = k * np.bincount(self.row[self.mask], open_[self.mask], minlength=len(self.used))
+    @property
+    def downstream(self) -> int:
+        return -1 if self.nozzle.axis.startswith("-") else 1
+
+    def set_areas(self, A: np.ndarray) -> None:
+        """Throat and Mach number from the open area at every station."""
         t = int(np.argmin(A))
-        if A[t] < self.measure.w ** 2:
+        if A[t] < self.w ** 2:
             raise ModelError(f"the nozzle is closed at {self.at[t]:.4g} mm along its axis; its region "
                              "must hold the open bore only, not the closed end of a chamber")
         self.A, self.t, g = A, t, self.nozzle.gas.gamma
@@ -211,6 +203,31 @@ class NozzleFlow:
             self.dM = M / self.ratio * (1 + (g - 1) / 2 * M ** 2) / (M ** 2 - 1)      # dM/d(ratio)
         self.dM[self.ratio <= 1.0] = 0.0
         self.throat = 2 * np.sqrt(A[t] / np.pi)
+
+
+class NozzleFlow(Stations):
+    """The nozzle on the sub-cells: one station per layer of them along the axis."""
+
+    def __init__(self, nozzle: Nozzle, disc, measure):
+        self.nozzle, self.measure, self.disc, self.w = nozzle, measure, disc, measure.w
+        self.mask = region_mask(disc, nozzle.region)
+        a = "xyz".index(nozzle.axis[-1])
+        if disc.symmetry_axis == a:
+            raise ModelError("a symmetry plane cannot lie across a nozzle's axis")
+        self.layer = measure.index[..., a]                        # (Ne, Q)
+        n = measure.shape[a]
+        self.share = nozzle.sector * (1.0 if disc.symmetry_axis is None else 0.5)
+        self.used = np.flatnonzero(np.bincount(self.layer[self.mask], minlength=n))
+        self.at = disc.grid.origin[a] + (self.used + 0.5) * measure.w             # mm along the axis
+        row = np.full(n, -1)
+        row[self.used] = np.arange(len(self.used))
+        self.row = row[self.layer]
+
+    def flow(self, fill: np.ndarray) -> None:
+        """Area, throat and Mach number at every station, read off ``fill``."""
+        open_ = 1.0 - self.measure.solid(fill)
+        k = self.measure.w ** 2 / self.share
+        self.set_areas(k * np.bincount(self.row[self.mask], open_[self.mask], minlength=len(self.used)))
 
     def spread(self, per_station: np.ndarray) -> np.ndarray:
         """A station's value at its sub-cells in the region, (Ne, Q)."""
@@ -229,8 +246,8 @@ class NozzleFlow:
 
 
 class _HeatField(SurfaceField):
-    def __init__(self, c: "NozzleHeat", disc, measure):
-        self.c, self.flow = c, NozzleFlow(c.nozzle, disc, measure)
+    def __init__(self, c: "NozzleHeat", flow: Stations):
+        self.c, self.flow = c, flow
 
     def film(self, wall: float):
         c, n = self.c, self.c.nozzle
@@ -238,13 +255,21 @@ class _HeatField(SurfaceField):
         return lambda M, ratio, throat: 1e-3 * c.factor * f(
             M, ratio, throat, n.gas, n.chamber_pressure, n.T0, wall, c.throat_curvature)
 
-    def values(self, fill):
+    def stations(self) -> tuple:
+        """The film coefficient and the adiabatic wall temperature (deg C)
+        at the stations, from the flow that is set."""
         fl, n = self.flow, self.c.nozzle
-        fl.flow(fill)
         throat = np.full(len(fl.M), fl.throat)
         self.h, self.dh = with_derivatives(self.film(self.c.wall_temperature + KELVIN), fl.M, fl.ratio, throat)
         r, (self.dT,) = with_derivatives(lambda M: n.T0 * adiabatic_wall_ratio(M, n.gas), fl.M)
-        return fl.spread(self.h), fl.spread(r - KELVIN)
+        return self.h, r - KELVIN
+
+    def values(self, fill):
+        self.flow.flow(fill)
+        return tuple(self.flow.spread(v) for v in self.stations())
+
+    def at(self, x):
+        return tuple(self.flow.at_points(v, x) for v in self.stations())
 
     def vjp(self, fill, grads):
         gh, gT = (self.flow.gather(g) for g in grads)
@@ -304,19 +329,30 @@ class NozzleHeat(SurfaceFilm):
         return self.nozzle.T0 * min(1.0, self.nozzle.gas.prandtl ** (1 / 3)) - KELVIN
 
     def surface_field(self, disc, measure):
-        return _HeatField(self, disc, measure)
+        return _HeatField(self, NozzleFlow(self.nozzle, disc, measure))
+
+    def on_mesh(self, mesh_model):
+        from .tet_flow import MeshNozzle
+        return _HeatField(self, MeshNozzle.of(mesh_model, self.nozzle))
 
 
 class _PressureField(SurfaceField):
-    def __init__(self, c: "NozzlePressure", disc, measure):
-        self.c, self.flow = c, NozzleFlow(c.nozzle, disc, measure)
+    def __init__(self, c: "NozzlePressure", flow: Stations):
+        self.c, self.flow = c, flow
+
+    def stations(self) -> np.ndarray:
+        """The pressure on the wall over the ambient one, at the stations."""
+        n = self.c.nozzle
+        self.p, (self.dp,) = with_derivatives(
+            lambda M: n.chamber_pressure * static_pressure_ratio(M, n.gas.gamma), self.flow.M)
+        return self.p - self.c.ambient
 
     def values(self, fill):
-        fl, n = self.flow, self.c.nozzle
-        fl.flow(fill)
-        self.p, (self.dp,) = with_derivatives(
-            lambda M: n.chamber_pressure * static_pressure_ratio(M, n.gas.gamma), fl.M)
-        return (fl.spread(self.p - self.c.ambient),)
+        self.flow.flow(fill)
+        return (self.flow.spread(self.stations()),)
+
+    def at(self, x):
+        return (self.flow.at_points(self.stations(), x),)
 
     def vjp(self, fill, grads):
         return self.flow.pull(self.flow.gather(grads[0]) * self.dp, np.zeros(len(self.p)), 0.0)
@@ -348,7 +384,11 @@ class NozzlePressure(SurfacePressure):
         return self.nozzle.region
 
     def surface_field(self, disc, measure):
-        return _PressureField(self, disc, measure)
+        return _PressureField(self, NozzleFlow(self.nozzle, disc, measure))
+
+    def on_mesh(self, mesh_model):
+        from .tet_flow import MeshNozzle
+        return _PressureField(self, MeshNozzle.of(mesh_model, self.nozzle))
 
 
 # ---------------------------------------------------------------------------
@@ -385,7 +425,16 @@ class Thrust(Response):
         fl = disc._region_cache[key]
         fl.measure.check(view.fill)
         fl.flow(view.fill)
-        A, t, w = fl.A, fl.t, fl.measure.w
+        F, dA = self._read(fl)
+        return F, {"fill": -fl.w ** 2 / fl.share * fl.spread(dA)}, None
+
+    def check_body_fitted(self, mesh_model):
+        from .tet_flow import MeshNozzle
+        return self._read(MeshNozzle.of(mesh_model, self.nozzle))[0]
+
+    def _read(self, fl: Stations) -> tuple[float, np.ndarray]:
+        """The thrust, and its partial with respect to each station's area."""
+        n, A, t, w = self.nozzle, fl.A, fl.t, fl.w
         order = np.arange(len(A))[::fl.downstream]                 # from the chamber to the exit
         last = order[-1]
         # The exit's radius and slope: a line through the stations within half
@@ -418,4 +467,4 @@ class Thrust(Response):
         dA = np.zeros(len(A))
         dA[near] = (da * weights[0] + db * weights[1]) / (2 * np.pi * r)
         dA[t] += dAt
-        return float(np.real(F)), {"fill": -w ** 2 / fl.share * fl.spread(dA)}, None
+        return float(np.real(F)), dA

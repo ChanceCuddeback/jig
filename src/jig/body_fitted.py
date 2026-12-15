@@ -40,7 +40,8 @@ voxel model that optimized it (docs/design/body-fitted-check.md):
 
 6. **Other physics.**  Each physics of the study is solved in turn by the
    model its ``prepare_body_fitted`` returns, on the same mesh.  Heat
-   conduction has one (``TetHeat``), and its temperature strains the
+   conduction has one (``TetHeat``), also with coolant channels and a
+   nozzle's gas (``physics/tet_flow.py``), and its temperature strains the
    elastic model.  What has no body-fitted model is listed in
    ``Validation.not_checked``.
 
@@ -60,7 +61,7 @@ from .backends.base import Evaluation
 from .errors import LoadPathError, ModelError
 from .physics.fem import VON_MISES
 from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
-                          face_loads, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
+                          face_loads, face_points, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
                           TRI_L, TRI_W)
 from .responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxTemperature,
                         MeanTemperature, ReactionForce, ReactionMoment, StressResponse, Volume)
@@ -334,13 +335,17 @@ class _Regions:
         return self.faces[inside[self.faces[:, :3]].all(1)]
 
 
-    def surface_of(self, region, domain) -> np.ndarray:
-        """Boundary faces that are the part's own surface in ``region``: their
-        centroids are inside it, and not on the domain's boundary, where the
-        part is cut off (as ``surface.SurfaceMeasure`` has it)."""
+    def own_surface(self, domain) -> np.ndarray:
+        """Boundary faces that are the part's own surface: their centroids
+        are not on the domain's boundary, where the part is cut off (as
+        ``surface.SurfaceMeasure`` has it)."""
         c = self.mesh.nodes[self.faces[:, :3]].mean(1)
-        cut = np.minimum(np.abs(c - domain.lo), np.abs(c - domain.hi)).min(1) < 1e-3 * self.size
-        found = self.faces[(region.selector.evaluate(c) <= 0) & ~cut]
+        return self.faces[np.minimum(np.abs(c - domain.lo), np.abs(c - domain.hi)).min(1) >= 1e-3 * self.size]
+
+    def surface_of(self, region, domain) -> np.ndarray:
+        """The faces of ``own_surface`` with their centroids in ``region``."""
+        faces = self.own_surface(domain)
+        found = faces[region.selector.evaluate(self.mesh.nodes[faces[:, :3]].mean(1)) <= 0]
         if not len(found):
             raise ModelError(f"region {region.name!r} holds no surface of the part")
         return found
@@ -418,6 +423,7 @@ class MeshModel:
         self.peaks: dict[str, float] = {}
         self.unaveraged: dict[str, float] = {}
         self.nodal: dict[str, np.ndarray] = {}
+        self.cache: dict = {}             # what several physics and responses share
 
     def per_material(self, values: list) -> np.ndarray:
         """``values[which]``: one entry for the part, then one per inclusion;
@@ -545,28 +551,33 @@ class TetElasticity:
 
 class TetSurfaceLoads:
     """``SurfaceLoads`` on the mesh: the pressures integrated over the faces
-    that are the part's surface."""
+    that are the part's surface.  ``fields``: each ``SurfacePressure`` with
+    its ``on_mesh``."""
 
-    def __init__(self, mm: MeshModel):
-        self.mm = mm
+    def __init__(self, mm: MeshModel, fields: list):
+        self.mm, self.fields = mm, fields
 
     def solve(self, states: dict) -> dict:
-        from .physics.loads import pressures_of
         mm = self.mm
         F = np.zeros((len(mm.cases), 3 * mm.mesh.n_nodes))
-        for c in pressures_of(mm.study):
+        for c, field in self.fields:
             f = mm.regions.surface_of(c.region, mm.study.domain)
-            rows = [mm.cases.index(c.case)] if c.case else slice(None)
-            F[rows] += face_loads(mm.mesh.nodes, f, lambda x, n: -c.at(x)[:, None] * n)
+            case = getattr(c, "case", "")
+            rows = [mm.cases.index(case)] if case else slice(None)
+            F[rows] += face_loads(mm.mesh.nodes, f, lambda x, n: -field.at(x)[0][:, None] * n)
         return {"force_input": F}
+
+    def warnings(self) -> list[str]:
+        return [w for _, field in self.fields for w in field.warnings()]
 
 
 class TetHeat:
     """``HeatConduction`` on the mesh: sources and films over their regions'
-    faces by area, held temperatures at their nodes."""
+    faces by area, held temperatures at their nodes.  ``films``: each
+    ``SurfaceFilm`` on the part's own surface with its ``on_mesh``."""
 
-    def __init__(self, physics, mm: MeshModel):
-        from .physics.heat import FILM, MW, Convection, FixedTemperature, HeatSource, check_sink, coldest, conditions_of
+    def __init__(self, physics, mm: MeshModel, films: list):
+        from .physics.heat import MW, FixedTemperature, HeatSource, check_sink, coldest, conditions_of, on_nodes
         self.mm, study, mesh = mm, mm.study, mm.mesh
         check_sink(study)
         k = study.material.thermal_properties()[0]
@@ -586,15 +597,19 @@ class TetHeat:
                 for r in rows:
                     self.q[r] += MW * c.power * w
                 source |= w != 0
-            elif isinstance(c, Convection):
-                if c.area is None:       # the part's own surface
-                    f, h = mm.regions.surface_of(c.region, study.domain), FILM * c.coefficient
-                    self.surface_films.append((f, h))
-                    self.q += h * c.ambient * face_areas(mesh.nodes, f).sum() * _area_weights(mesh.nodes, f)
-                    continue
+            elif on_nodes(c):
                 w = MW * c.conductance * mm.region_share(c.region, hrz=True)
                 self.film += w
                 self.q += w * c.ambient
+        self.fields = []                  # (field, faces, h dA at their points, faces' shape functions)
+        for c, field in films:
+            f = mm.regions.surface_of(c.region, study.domain)
+            N, x, dA = face_points(mesh.nodes, f)
+            h, T = (v.reshape(dA.shape) for v in field.at(x.reshape(-1, 3)))
+            self.surface_films.append((f, h))
+            self.q += np.bincount(f.ravel(), np.einsum("fq,qa->fa", h * T * dA, N).ravel(), minlength=n)
+            self.fields.append((field, f, h * dA, N))
+        self.surface_films += self.coupled_films()
         sink = ~np.isnan(self.held) | (self.film > 0)
         for f, _ in self.surface_films:
             sink[f.ravel()] = True
@@ -602,6 +617,16 @@ class TetHeat:
         # coldest imposed one, as a piece no support touches is held still.
         loose, self.loose_volume = _loose_pieces(mesh, sink, source, "a heat source", "heat sink")
         self.held[loose] = coldest(study)
+
+    def coupled_films(self) -> list:
+        """Films whose fluid's temperature is unknown too: ``(faces, h)``."""
+        return []
+
+    def warnings(self) -> list[str]:
+        out, T = [], self.mm.states["temperature"].max(0)
+        for field, f, hA, N in self.fields:
+            out += field.warnings(float((hA * (T[f] @ N.T)).sum() / hA.sum()))
+        return out
 
     def solve(self, states: dict) -> dict:
         fixed = np.flatnonzero(~np.isnan(self.held))
@@ -677,7 +702,8 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     return Validation(
         values=values, design=[], responses=responses, gradients={}, peaks=mm.peaks,
         fields={}, discretization=None, backend="tet10", wrt="params", states=mm.states,
-        warnings=past_domain(study.geometry, values, study.domain, size),
+        warnings=past_domain(study.geometry, values, study.domain, size)
+        + [w for s in solvers for w in getattr(s, "warnings", list)()],
         mesh=mesh, unaveraged=mm.unaveraged, nodal=mm.nodal, not_checked=not_checked,
         mesh_info={"size": size, "surface_resolution": h_m, "elements": mesh.n_elements,
                    "nodes": mesh.n_nodes,

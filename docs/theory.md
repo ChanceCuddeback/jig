@@ -3019,8 +3019,40 @@ integrated with the rule of (11.14); the film's matrix is consistent,
 $\int_\Gamma h_fN_aN_b\,\mathrm dS$ (lumping it read the tube of §13.1 5 °C
 high). A part that reaches past the domain is cut at it before meshing, as
 the grid cuts it, and both checks report it (`past_domain`), except on the
-faces named in `Domain.cuts`. Coolant channels and nozzles have no model here: what
-depends on them is not checked.
+faces named in `Domain.cuts`.
+
+**Coolant channels and nozzles** (`physics/tet_flow.py`) keep the one-dimensional
+flow of §3.10 to §3.12, and share its correlations with the voxel model. What
+they read and act on is different:
+
+- *Areas* come from plane sections of the exact shape $\phi$: normal to a
+  channel's path at the middle of each station, and normal to a nozzle's axis at
+  200 planes or more along the domain. The open part of the region in a section is
+  summed over about $100\times100$ cells, each counted by how much of it
+  $\phi$ leaves empty. So the areas, and with them $F$ of (3.17), do not depend on the mesh.
+- *A channel's wall* is the faces whose centroids lie in its region. Each
+  quadrature point is shared between two stations as in §3.10, with shares
+  $S_i$. The station's perimeter is $\int_\Gamma S_i\,\mathrm dS$ over its length.
+- *The coupling* is (3.14) with
+  $D_{ai} = \int_\Gamma N_a\,S_i\,h_i\,\mathrm dS$. Eliminating
+  $\boldsymbol\Theta$ leaves one equation per station,
+
+$$
+\big(\mathbf I - \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf D\big)\,\mathbf b
+= \mathbf b_0 + \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf q ,
+\tag{11.17}
+$$
+
+  with $\mathbf b_0$ the march from the inlet alone. GMRES (Saad & Schultz 1986)
+  solves it to $10^{-11}$, with one wall solve per step, instead of
+  forming $\mathbf G_c$. The heat the coolant takes is the heat the wall loses, to that tolerance.
+- *The gas's* film and pressure are linear between the nozzle's stations.
+
+With `symmetry` the whole part is meshed, so a channel beside the plane gets
+its mirror image as a second channel. A `SurfaceFilm` or `SurfacePressure`
+takes part if it says what it is at a point of the surface (`on_mesh`). One
+without it is not checked, nor is a subclass that replaces only the
+voxel model's `surface_field`.
 
 **What it cannot check.** A physics may have no model on tetrahedra, and a
 response no reading there. Such a response is listed in
@@ -3394,6 +3426,13 @@ temperature) passes the same gradient checks on both backends
   point. The thrust through the control surface and the pressure on the walls agree to
   $2\times10^{-4}$. Analysed as a given wall, its thrust falls by 0.013% when its middle
   moves in or out by $0.04R_t$, and by four times that at $0.08R_t$: it is the optimum.
+- *Flow on the body-fitted mesh* (11.17): the coolant in a 6 mm bore takes up the
+  heat put in to $10^{-7}$, with a pressure drop within 0.05% of the
+  pipe's at 3, 2 and 1.5 mm elements. A nozzle's push along its axis is within 1%
+  of its pressure integrated over the exact contour. The 500 N nozzles read
+  +0.12% (cone) and −0.34% (bell) at any element size. With a sharp corner at
+  the throat the peak temperature scatters between meshings, 742 to 760 °C for
+  one nozzle at 2 and 3 mm.
 - *Gyroid*: the volume of a thin wall is within 2% of
   $3.0915\,t/a$ (Schoen 1970) at $t/a = 0.05$ and within 6% at 0.1.
 - *Strength* (8.6): the index at a uniform temperature is the cold one over
@@ -3529,7 +3568,8 @@ more along the channel than a `Fluid` can say.
    0.897 and 0.956 at $h$ = 1.25, 1, 0.8 and 0.625 mm. The highest readings come
    from elements 6 to 12% full, while the median over the cut elements near
    the throat goes 167, 175, 178, 185 MPa. The present contour reads 0.781,
-   0.901 and 0.881 at 1, 0.8 and 0.625 mm.
+   0.901 and 0.881 at 1, 0.8 and 0.625 mm. The body-fitted check settles it: 0.764 and 0.763
+   with 1.4 and 1 mm tetrahedra, 0.789 and 0.773 unaveraged.
 21. **Surface conditions need a shape.** The density model refuses them, so
    `generate` cannot place a cooling channel or a pressurised wall. `generate`
    with a film of given `area` works as before.
@@ -3652,6 +3692,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Pressure and films on it (§3.9) | `SurfaceLoadSolver`, `HeatSolver._films` | textbook, on the area above | Adapted: one point per sub-cell, beside the surface | Thick tube against Lamé and cylindrical conduction |
 | Pipe friction and heat transfer (§3.10) | `correlations.py` | Petukhov 1970; Gnielinski 1976, 2013 | Standard | Moody chart, Dittus–Boelter, `test_coolant.py` |
 | Coolant march and coupling (3.12)–(3.14) | `Channel`, `ConjugateSolver` | textbook (the exponential solution per station) | jig's own assembly | Energy balance and the constant-wall solution |
+| Flow on the body-fitted mesh (11.17) | `TetConjugateHeat`, `MeshChannel`, `MeshNozzle`, `open_section` | Saad & Schultz 1986 (GMRES) | jig's own assembly and sections | The same two, a pipe's pressure drop, a nozzle's axial force, `test_coolant.py`, `test_nozzle.py` |
 | Isentropic nozzle (3.15) | `NozzleFlow` | NACA Report 1135 (Ames Research Staff 1953) | Standard | Its tables; JPL's wall pressures |
 | Thrust and the matched exit (3.17) | `thrust`, `Thrust`, `NozzleContour.for_thrust` | textbook (Huzel & Huang 1992) | Standard equations; the exit read off the grid by a line fit is jig's own | Wall pressure integral; the sized thrust on three grids, `test_contour.py` |
 | Nozzle contour (3.18) | `NozzleContour` | Huzel & Huang 1992 (the arcs' radii) | Standard shape | Its tangents, volume and areas |
@@ -3711,6 +3752,7 @@ was a strict `xfail` and now passes.
 | $\boldsymbol\alpha_T,\ \Theta_0$; $\mathbf f_\Theta$, $\mathbf g_{ka}$ (7.6a), (7.6b) | `Thermal.expansion`, `Elasticity.stress_free_temperature`; `ThermalExpansion.load`, `.g`, `.load_vjp`, `.stress` | `materials.py`, `physics/elasticity.py` |
 | $S_\Theta$, $\Theta_{\min}$ (7.7) | `MaxTemperature.evaluate`, `coldest` | `responses.py`, `physics/heat.py` |
 | Conduction and thermal strain on tetrahedra (§11.3) | `TetConduction`, `thermal_load`, `at_gauss`; `TetHeat`, `TetElasticity`; `Validation.not_checked` | `physics/tet.py`, `body_fitted.py` |
+| $S_i$, $\mathbf D$, (11.17) on the mesh; sections | `MeshChannel`, `TetConjugateHeat.solve`; `open_section`, `MeshNozzle`; `on_mesh`, `mesh_fields` | `physics/tet_flow.py`, `physics/surface.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
 | $k_{\Gamma,i}$, $\mathbf k_s$ (3.4b) | `Spring.stiffness`; `Discretization.springs`, `LinearElastic.set_bcs(..., springs)`, `FreeBlockPattern.diag_dest` | `responses.py`, `discretize.py`, `fem.py`, `sparse.py` |
@@ -3809,6 +3851,7 @@ was a strict `xfail` and now passes.
 - Rossignac, J. R., Requicha, A. A. G. (1986). Offsetting operations in solid modelling. *Comput. Aided Geom. Des.* 3, 129–148.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
+- Saad, Y., Schultz, M. H. (1986). GMRES: a generalized minimal residual algorithm for solving nonsymmetric linear systems. *SIAM J. Sci. Stat. Comput.* 7, 856–869.
 - Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
 - Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.

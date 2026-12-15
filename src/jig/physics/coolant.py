@@ -28,8 +28,8 @@ from ..errors import ModelError
 from ..expr import Node
 from ..responses import Region, Response
 from .correlations import LAMINAR, TURBULENT, darcy_friction, nusselt, with_derivatives
-from .heat import FILM, MW, HeatConduction, HeatSolver
-from .surface import SurfaceFilm, SurfaceMeasure, region_mask
+from .heat import FILM, MW, HeatConduction, HeatSolver, surface_films
+from .surface import SurfaceFilm, SurfaceMeasure, mesh_fields, region_mask
 
 
 @dataclass(eq=False)
@@ -73,7 +73,10 @@ class CoolantChannel(SurfaceFilm):
     The film coefficient and the friction are those of fully developed flow in
     a smooth round pipe of the channel's hydraulic diameter
     (``correlations.py``).  Not modelled: the entry length, curvature,
-    roughness, boiling, and properties that change with temperature."""
+    roughness, boiling, and properties that change with temperature.  For
+    other correlations subclass it and override ``film``, ``pressure_drop``
+    and ``flow_warnings``: the voxel model and the body-fitted check both
+    use them."""
 
     physics: ClassVar[str] = "ConjugateHeat"
 
@@ -104,6 +107,43 @@ class CoolantChannel(SurfaceFilm):
     def length(self) -> float:
         return float(np.linalg.norm(np.diff(np.array(self.path), axis=0), axis=1).sum())
 
+    def reynolds(self, perimeter):
+        """Reynolds number of the flow, ``4 mdot / (P mu)``."""
+        return 4e3 * self.mass_flow / (perimeter * self.fluid.viscosity)
+
+    def film(self, area, perimeter):
+        """The film coefficient (W/(m^2 K)) at stations of open ``area``
+        (mm^2) and wetted ``perimeter`` (mm), arrays of one shape.  It must
+        take complex numbers too: they give its derivatives (complex step)."""
+        D = 4.0 * area / perimeter                                         # mm
+        f = self.fluid
+        return 1e3 * nusselt(self.reynolds(perimeter), f.prandtl) * f.conductivity / D
+
+    def pressure_drop(self, area, perimeter, length: float):
+        """Friction's pressure drop (MPa) over ``length`` mm at each station;
+        complex numbers as for ``film``."""
+        D = 4.0 * area / perimeter
+        speed = 1e6 * self.mass_flow / (self.fluid.density * area)        # m/s
+        return 1e-6 * darcy_friction(self.reynolds(perimeter)) * (length / D) * 0.5 * self.fluid.density * speed ** 2
+
+    def flow_warnings(self, area, perimeter) -> list[str]:
+        """Where the flow at the stations leaves the correlations' range."""
+        f, out = self.fluid, []
+        re = self.reynolds(perimeter)
+        lo, hi = re.min(), re.max()
+        if hi > LAMINAR and lo < TURBULENT:
+            out.append(f"coolant channel {self.name!r}: Re {lo:.0f} to {hi:.0f} reaches the transition to "
+                       "turbulence (2300 to 4000), where heat transfer and friction are uncertain")
+        if hi > 5e6 or (hi > LAMINAR and not 0.5 < f.prandtl < 2000):
+            out.append(f"coolant channel {self.name!r}: Re {hi:.2g}, Pr {f.prandtl:.2g} is outside "
+                       "Gnielinski's correlation (Re < 5e6, 0.5 < Pr < 2000)")
+        D = 4.0 * (area / perimeter).mean()
+        entry = 0.05 * hi * max(f.prandtl, 1.0) if hi < LAMINAR else 10.0
+        if self.length() < entry * D:
+            out.append(f"coolant channel {self.name!r} is {self.length() / D:.0f} diameters long; its flow "
+                       f"develops over the first {entry:.0f}, where the film coefficient is higher")
+        return out
+
     def stations(self, h: float) -> int:
         """How many stations it is cut into on a grid of voxel ``h``."""
         return max(2, round(self.length() / h))
@@ -125,8 +165,75 @@ class ConjugateHeat(HeatConduction):
     def prepare(self, disc):
         return ConjugateSolver(self, disc)
 
+    def prepare_body_fitted(self, mesh_model):
+        from .tet_flow import TetConjugateHeat
+        films = mesh_fields([c for c in surface_films(mesh_model.study) if not isinstance(c, CoolantChannel)],
+                            mesh_model)
+        return None if films is None else TetConjugateHeat(self, mesh_model, films)
 
-class Channel:
+
+class ChannelFlow:
+    """The flow along one channel: ``n`` stations of length ``ds`` (mm),
+    coolant of heat capacity flow ``W`` (mW/K).  ``set_section`` sets it from
+    the channel's size, which the voxel model and the body-fitted check each
+    read off the shape in their own way."""
+
+    c: CoolantChannel
+    n: int
+    ds: float
+    W: float
+    leak: float            # mm^2 of the region's edge that lies in the open
+
+    def set_section(self, area: np.ndarray, perimeter: np.ndarray, wall: np.ndarray) -> None:
+        """``area`` (mm^2), ``perimeter`` (mm) and ``wall``, the surface that
+        exchanges heat (mm^2), of each station (n,)."""
+        c = self.c
+        self.area, self.perimeter, self.wall = area, perimeter, wall
+        self.h, self.dh = with_derivatives(lambda A, P: FILM * c.film(A, P), area, perimeter)    # mW/(mm^2 K)
+        self.dp, self.ddp = with_derivatives(lambda A, P: c.pressure_drop(A, P, self.ds), area, perimeter)
+        self.hA = wall * self.h                                           # (n,) mW/K
+        N = self.hA / self.W
+        small = N < 1e-4
+        n = np.where(small, 1.0, N)
+        # e_next = E e + alpha y,  b = phi e + beta y,  y = sum of (h A) T_wall
+        self.E = np.exp(-N)
+        self.phi = np.where(small, 1 - N / 2 + N ** 2 / 6, -np.expm1(-n) / n)
+        dphi = np.where(small, -0.5 + N / 3, (self.E - self.phi) / n)
+        self.alpha = self.phi / self.W
+        self.beta = np.where(small, 0.5 - N / 6, (1 - self.phi) / n) / self.W
+        dbeta = np.where(small, -1 / 6 + N / 12, (-dphi - (1 - self.phi) / n) / n) / self.W
+        self.dN = (-self.E / self.W, dphi / self.W, dphi / self.W ** 2, dbeta / self.W)
+
+    def pressures(self) -> np.ndarray:
+        return self.c.inlet_pressure - np.concatenate([[0.0], np.cumsum(self.dp)])
+
+    def march(self, y: np.ndarray, inlet: float) -> tuple[np.ndarray, np.ndarray]:
+        """Bulk temperature at the stations' edges (n + 1,) and the mean one
+        that each station's wall sees (n,)."""
+        e = np.empty(self.n + 1)
+        e[0] = inlet
+        for i in range(self.n):
+            e[i + 1] = self.E[i] * e[i] + self.alpha[i] * y[i]
+        return e, self.phi * e[:-1] + self.beta * y
+
+    def warnings(self, e: np.ndarray) -> list[str]:
+        c, f, out = self.c, self.c.fluid, []
+        if self.leak > 0.02 * self.wall.sum():
+            out.append(f"coolant channel {c.name!r}: its region {c.region.name!r} also takes in space outside the "
+                       f"channel: {self.leak:.3g} mm^2 of the region's edge lies in the open, beside a wall of "
+                       f"{self.wall.sum():.3g} mm^2; its flow and film are wrong until the region ends inside "
+                       "the wall")
+        out += c.flow_warnings(self.area, self.perimeter)
+        if f.valid is not None and (e.min() < f.valid[0] or e.max() > f.valid[1]):
+            out.append(f"coolant channel {c.name!r}: bulk temperature {e.min():.0f} to {e.max():.0f} "
+                       f"degC leaves the {f.valid[0]:g} to {f.valid[1]:g} degC its properties hold in")
+        if c.inlet_pressure > 0 and self.dp.sum() > c.inlet_pressure:
+            out.append(f"coolant channel {c.name!r}: the pressure drop, {self.dp.sum():.3g} MPa, is more "
+                       f"than the inlet pressure, {c.inlet_pressure:g} MPa")
+        return out
+
+
+class Channel(ChannelFlow):
     """One channel on the grid: its stations, and the flow in them.
 
     A sub-cell belongs to the two stations its nearest point on the path lies
@@ -186,50 +293,23 @@ class Channel:
     def flow(self, fill: np.ndarray, area: np.ndarray) -> np.ndarray:
         """Reads the channel off the shape.  Returns each sub-cell's share of
         the film conductance times area, mW/K (Ne, Q)."""
-        f, c = self.c.fluid, self.c
+        c = self.c
         self.A_q = area.ravel()[self.cells]
         open_ = self.w ** 3 * (1.0 - fill.ravel()[self.cells])
         i, o = self.border
         self.leak = self.w ** 2 * float(np.minimum(1.0 - fill.ravel()[i], 1.0 - fill.ravel()[o]).clip(0.0).sum())
         k = 1.0 / (self.ds * self.share)
-        self.area, self.perimeter = k * (self.S @ open_), k * (self.S @ self.A_q)    # mm^2, mm
-        if min(self.area.min(), self.perimeter.min()) < self.w ** 2:
-            at = int(np.argmin(np.minimum(self.area, self.perimeter)))
+        wall = self.S @ self.A_q
+        A, P = k * (self.S @ open_), k * wall                                        # mm^2, mm
+        if min(A.min(), P.min()) < self.w ** 2:
+            at = int(np.argmin(np.minimum(A, P)))
             raise ModelError(f"CoolantChannel {c.name!r} is closed, or has no wall, "
                              f"{(at + 0.5) * self.ds:.3g} mm along its path; check its path and region")
 
-        def film(A, P):                            # mW/(mm^2 K)
-            D = 4.0 * A / P                        # mm
-            Re = 1e3 * c.mass_flow * D / (A * f.viscosity)
-            return FILM * 1e3 * nusselt(Re, f.prandtl) * f.conductivity / D
-
-        def drop(A, P):                            # MPa per station
-            D = 4.0 * A / P
-            Re = 1e3 * c.mass_flow * D / (A * f.viscosity)
-            speed = 1e6 * c.mass_flow / (f.density * A)                  # m/s
-            return 1e-6 * darcy_friction(Re) * (self.ds / D) * 0.5 * f.density * speed ** 2
-
-        self.h, self.dh = with_derivatives(film, self.area, self.perimeter)
-        self.dp, self.ddp = with_derivatives(drop, self.area, self.perimeter)
-        self.re = 4e3 * c.mass_flow / (self.perimeter * f.viscosity)
-        self.hA = self.S @ self.A_q * self.h                              # (n,) mW/K
+        self.set_section(A, P, wall)
         out = np.zeros(fill.size)
         out[self.cells] = self.A_q * (self.S.T @ self.h)
-        N = self.hA / self.W
-        small = N < 1e-4
-        n = np.where(small, 1.0, N)
-        # e_next = E e + alpha y,  b = phi e + beta y,  y = sum of (h A) T_wall
-        self.E = np.exp(-N)
-        self.phi = np.where(small, 1 - N / 2 + N ** 2 / 6, -np.expm1(-n) / n)
-        dphi = np.where(small, -0.5 + N / 3, (self.E - self.phi) / n)
-        self.alpha = self.phi / self.W
-        self.beta = np.where(small, 0.5 - N / 6, (1 - self.phi) / n) / self.W
-        dbeta = np.where(small, -1 / 6 + N / 12, (-dphi - (1 - self.phi) / n) / n) / self.W
-        self.dN = (-self.E / self.W, dphi / self.W, dphi / self.W ** 2, dbeta / self.W)
         return out.reshape(fill.shape)
-
-    def pressures(self) -> np.ndarray:
-        return self.c.inlet_pressure - np.concatenate([[0.0], np.cumsum(self.dp)])
 
     def wall_sum(self, T_q: np.ndarray) -> np.ndarray:
         """``y`` (n,): (h A) T over each station's wall, from T at all sub-cells."""
@@ -242,15 +322,6 @@ class Channel:
         return out
 
     # -- the march along the channel ------------------------------------------------
-    def march(self, y: np.ndarray, inlet: float) -> tuple[np.ndarray, np.ndarray]:
-        """Bulk temperature at the stations' edges (n + 1,) and the mean one
-        that each station's wall sees (n,)."""
-        e = np.empty(self.n + 1)
-        e[0] = inlet
-        for i in range(self.n):
-            e[i + 1] = self.E[i] * e[i] + self.alpha[i] * y[i]
-        return e, self.phi * e[:-1] + self.beta * y
-
     def march_T(self, ebar: np.ndarray, bbar: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """``(ybar, ecot)``: the transpose of ``march`` for y, and the
         cotangent of every edge, which ``march_vjp`` uses."""
@@ -282,33 +353,6 @@ class Channel:
         darea[self.cells] = dA_q + k * (self.S.T @ dper)
         dfill[self.cells] = -self.w ** 3 * k * (self.S.T @ dflow)
         return darea, dfill
-
-    def warnings(self, e: np.ndarray) -> list[str]:
-        c, f, out = self.c, self.c.fluid, []
-        if self.leak > 0.02 * self.A_q.sum():
-            out.append(f"coolant channel {c.name!r}: its region {c.region.name!r} also takes in space outside the "
-                       f"channel: {self.leak:.3g} mm^2 of the region's edge lies in the open, beside a wall of "
-                       f"{self.A_q.sum():.3g} mm^2; its flow and film are wrong until the region ends inside "
-                       "the wall")
-        lo, hi = self.re.min(), self.re.max()
-        if hi > LAMINAR and lo < TURBULENT:
-            out.append(f"coolant channel {c.name!r}: Re {lo:.0f} to {hi:.0f} reaches the transition to "
-                       "turbulence (2300 to 4000), where heat transfer and friction are uncertain")
-        if hi > 5e6 or (hi > LAMINAR and not 0.5 < f.prandtl < 2000):
-            out.append(f"coolant channel {c.name!r}: Re {hi:.2g}, Pr {f.prandtl:.2g} is outside "
-                       "Gnielinski's correlation (Re < 5e6, 0.5 < Pr < 2000)")
-        D = 4.0 * (self.area / self.perimeter).mean()
-        entry = 0.05 * hi * max(f.prandtl, 1.0) if hi < LAMINAR else 10.0
-        if c.length() < entry * D:
-            out.append(f"coolant channel {c.name!r} is {c.length() / D:.0f} diameters long; its flow "
-                       f"develops over the first {entry:.0f}, where the film coefficient is higher")
-        if f.valid is not None and (e.min() < f.valid[0] or e.max() > f.valid[1]):
-            out.append(f"coolant channel {c.name!r}: bulk temperature {e.min():.0f} to {e.max():.0f} "
-                       f"degC leaves the {f.valid[0]:g} to {f.valid[1]:g} degC its properties hold in")
-        if c.inlet_pressure > 0 and self.dp.sum() > c.inlet_pressure:
-            out.append(f"coolant channel {c.name!r}: the pressure drop, {self.dp.sum():.3g} MPa, is more "
-                       f"than the inlet pressure, {c.inlet_pressure:g} MPa")
-        return out
 
 
 def _along(path: np.ndarray, pts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -495,6 +539,10 @@ class CoolantOutletTemperature(Response):
         grad[c, at.stop - 1] = 1.0
         return T[c, at.stop - 1], {"coolant_temperature": grad}, None
 
+    def check_body_fitted(self, mesh_model):
+        at = channel_edges(mesh_model.study, self.channel, mesh_model.size)
+        return mesh_model.states["coolant_temperature"][mesh_model.case_rows(self)[0], at.stop - 1]
+
 
 @dataclass(eq=False)
 class CoolantPressureDrop(Response):
@@ -514,3 +562,8 @@ class CoolantPressureDrop(Response):
         grad = np.zeros_like(p)
         grad[0, at.start], grad[0, at.stop - 1] = 1.0, -1.0
         return p[0, at.start] - p[0, at.stop - 1], {"coolant_pressure": grad}, None
+
+    def check_body_fitted(self, mesh_model):
+        at = channel_edges(mesh_model.study, self.channel, mesh_model.size)
+        p = mesh_model.states["coolant_pressure"][0]
+        return p[at.start] - p[at.stop - 1]

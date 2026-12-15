@@ -35,7 +35,8 @@ A **state** is a nodal field that a physics solves for, named by a string
 |---|---|---|
 | `Physics` | plug-in | Declaration on `Study.physics`: the states it `provides`, those it `reads` (needs) or `uses` (takes if there), its settings |
 | `PhysicsSolver` | plug-in | `solve(model, states)` and `vjp(model, states, grads)` on a discretized study |
-| `Condition` | plug-in | What drives the physics, on `Study.conditions`. Using one switches its physics on |
+| `Condition` | plug-in | What drives the physics, on `Study.conditions`. Using one switches its physics on; one the physics does not read (`Physics.accepts`) is refused |
+| `SurfaceFilm`, `SurfacePressure` | plug-in | A film or pressure on the part's surface: `surface_field` on the grid, `on_mesh` on the body-fitted mesh |
 | `Response.evaluate` | plug-in | A value and its partials with respect to states and fields |
 | ordering, adjoint chain, backends, events, JSON | jig | |
 
@@ -185,8 +186,6 @@ reports this. Regions that follow the design would remove the problem.
   hydrogen above its critical pressure (NASA TM-107270), whose properties vary too
   much for a `Fluid` with constants, and are published as plots. The parts are
   checked one by one instead.
-* Coolant and nozzle in the body-fitted check. Their responses are reported as
-  not checked.
 * Surface conditions in the density model, so `generate` cannot place a channel.
 
 ## 6. Steps 4 and 5, planned

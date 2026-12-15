@@ -24,7 +24,7 @@ from ..expr import Node
 from ..responses import Region
 from .base import Physics, PhysicsSolver
 from .fem import shape_functions
-from .surface import Given, SurfaceMeasure, SurfacePressure, region_mask
+from .surface import Given, GivenAt, SurfaceMeasure, SurfacePressure, mesh_fields, region_mask
 
 AXES = "xyz"
 
@@ -64,6 +64,9 @@ class GivenPressure(SurfacePressure):
     def surface_field(self, disc, measure):
         mask = region_mask(disc, self.region)
         return Given(mask * self.at(disc.sub_points).reshape(mask.shape))
+
+    def on_mesh(self, mesh_model):
+        return GivenAt(lambda x: (self.at(x),))
 
 
 @dataclass(eq=False)
@@ -110,14 +113,16 @@ class SurfaceLoads(Physics):
 
     provides: ClassVar[tuple] = ("force_input",)
 
+    def accepts(self, condition):
+        return isinstance(condition, SurfacePressure)
+
     def prepare(self, disc):
         return SurfaceLoadSolver(disc)
 
     def prepare_body_fitted(self, mesh_model):
         from ..body_fitted import TetSurfaceLoads
-        if not all(isinstance(c, GivenPressure) for c in pressures_of(mesh_model.study)):
-            return None
-        return TetSurfaceLoads(mesh_model)
+        fields = mesh_fields(pressures_of(mesh_model.study), mesh_model)
+        return None if fields is None else TetSurfaceLoads(mesh_model, fields)
 
 
 def pressures_of(study) -> list:
