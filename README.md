@@ -647,8 +647,11 @@ those samples, so it is differentiable. The peak you are shown
 (`Evaluation.peaks`, `verify`, reports) is **recovered on the surface**:
 samples within a sub-cell of the surface are moved onto it along the SDF
 gradient, staying inside their element, and stress is evaluated there from
-that element's displacement field. The aggregate is then rescaled to match
-that peak.
+that element's displacement field. A voxel less than a quarter full hangs on
+nodes that little material holds, so it is read after those nodes are put
+where the well-filled voxels under the surface carry them
+([theory §8.7](docs/theory.md#87-reported-peak-surface-recovery-model-a-only)).
+The aggregate is then rescaled to match that peak.
 
 **A density field** (`Analysis.run_density`, what `jig.generate` optimizes)
 uses classic SIMP: one stiffness per element, `emin + (1 - emin) rho^3`,
@@ -667,14 +670,17 @@ Errors are value / reference - 1.
 |---|---|---|---|---|
 | Four-point bending, 10 mm deep, aligned | 2.5 mm (4 voxels deep) | -1.7% | -2.3% | +37% / -4% |
 | | 1.25 mm (8 deep) | +0.5% | -0.0% | +26% / +4% |
-| Four-point bending, cut | 2.5 mm | -6.8% | -6.1% | +50% / +13% |
+| Four-point bending, cut | 2.5 mm | -6.8% | -6.5% | +50% / +13% |
 | | 1.25 mm | -1.7% | -1.8% | +41% / +11% |
-| Plate with hole, Kt (Heywood, d/W = 0.25) | 2.5 mm (2 voxels per radius) | n/a | +3.7% | -18% |
-| | 1.25 mm | n/a | +5.5% | -4% |
+| Plate with hole, Kt (Heywood, d/W = 0.25) | 2.5 mm (2 voxels per radius) | n/a | -1.2% | -18% |
+| | 1.25 mm | n/a | +2.2% | -4% |
+| Concave fillet, 4 mm radius (231 MPa, the body-fitted check) | 1.5 / 1 mm | n/a | +3.9% / +2.6% | |
+| | 0.75 / 0.6 mm | n/a | -0.3% / -1.0% | |
 
-The tests hold these within 5% at eight voxels through a member and 10% for
-the hole. The plate converges to about 5% above Heywood's formula, which is
-itself approximate for a plate of finite thickness. At four voxels through a
+The tests hold these within 5% at eight voxels through a member, 10% for
+the hole and 5% for the fillet at 1 and 0.75 mm. At 0.625 mm the hole reads
+-0.1% against Heywood's formula, which is itself approximate for a plate of
+finite thickness. At four voxels through a
 member the model is 6-7% stiff and reads stress 6-7% low when surfaces cut
 voxels, which is not conservative. Keep members at least six voxels thick
 where stress matters, or check on a finer grid.
@@ -1086,7 +1092,9 @@ peak stress of a wall under pressure or heat.
 Each example in [`examples/`](examples/) has its own folder and README with
 the full results. The two brackets use the same load case: AlSi10Mg, 3 kN at the arm
 tip, four M6 bolts on the wall, peak von Mises ≤ 133 MPa (yield / 1.5) and tip
-deflection ≤ 0.6 mm, least mass.
+deflection ≤ 0.6 mm, least mass. These runs predate the change in how peak
+stress is read near a surface (theory §8.7); a rerun will come out somewhat
+different, the parametric one lighter.
 
 | | [Generative](examples/bracket_generative/), checked at 1 mm | [Parametric](examples/bracket/), checked at 1 mm |
 |---|---|---|
@@ -1288,9 +1296,15 @@ electrical conduction, and sizes a busbar with it.
 * **jig computes no flow.** You give the film coefficient and the pressure
   coefficient. Conditions on the surface need a shape, so `generate` cannot
   design a pressurised wall.
-* **The peak stress on a heated or pressurised curved surface scatters** from
-  grid to grid, because it is read in voxels that hold little material. Judge
-  such a peak on the body-fitted check.
+* **The peak stress depends on where the grid falls.** At a concave fillet
+  with four or more voxels to its radius it is mostly within 5% of the
+  body-fitted check, and was within 10% at every place tried. A fillet with
+  fewer is not resolved: a 2 mm one read 13% low to 17% high at 1 and 0.75 mm. Under a
+  pressure the peak carries noise of up to half the pressure. Judge such
+  peaks on the body-fitted check
+  ([theory §13.2](docs/theory.md#132-known-limitations), item 23).
+* **Members thinner than 2.5 voxels keep a rougher reading**: tilted to the
+  grid, up to 29% high in tension; in bending, 15% low or worse at two voxels.
 * **There is no creep, fatigue, vibration or plasticity.** Reports say so under
   every verdict (`[NOT CHECKED]`).
 * **Buckling is checked only on the body-fitted mesh**, and no optimizer is
@@ -1310,9 +1324,9 @@ electrical conduction, and sizes a busbar with it.
 jig is for **printed, bolted brackets**: state what the part must do, get a
 shape, and a verdict on it that can be trusted. In order:
 
-1. **A trustworthy verdict.** Peak stress at concave fillets on the voxel
-   grid (it reads up to 20% high there). The body-fitted check has a linear
-   buckling factor; the optimizers do not see it yet.
+1. **A trustworthy verdict.** The optimizers do not see the body-fitted
+   check, which has the better stress and the only buckling factor: aim the
+   next round at what it finds.
 2. **Joints.** Slip, crushing under the head and opening are checked by hand
    formulas ("Bolted joints"). Next: contact at bolted faces, metal sleeves,
    threaded holes and captive nuts, supports that

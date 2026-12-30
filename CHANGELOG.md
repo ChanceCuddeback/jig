@@ -52,6 +52,13 @@ what follows; studies that use it do not load any more.
 
 ### Wrong answers fixed
 
+* **Peak stress on surfaces oblique to the grid.** Voxels less than a
+  quarter full are now read from the well-filled voxels under them (theory
+  §8.7). A 4 mm fillet reads within 4% of the body-fitted check from 1.5 to
+  0.6 mm, where it read up to 21% high; a flat face 17° off the grid reads
+  +3% instead of +21%. Peaks generally drop, so stress-limited designs come
+  out lighter. Members under 2.5 voxels deep read as before. Bending in
+  members about 4 voxels deep can read up to 12% low, which noise used to hide.
 * **The body-fitted check no longer braces a symmetric part.** It pinned
   three nodes to the mirror plane even where the supports already held the
   part. It now pins only the motions they leave free.

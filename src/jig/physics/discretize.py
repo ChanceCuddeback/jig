@@ -26,6 +26,7 @@ import numpy as np
 from ..errors import ModelError
 from .base import INPUTS, study_physics
 from .fem import VON_MISES, StressMeasure, VoxelGrid, hex8_stiffness, shape_functions, stress_at, subcell_stiffness
+from .slivers import Slivers
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..responses import Region
@@ -799,6 +800,10 @@ class Discretization:
         reaching into the head clearance); its neighbours cover the same
         surface.  5% fill already makes a node ~1e4 times stiffer than void.
 
+        That is stiff enough to mean something, not to be accurate: an
+        element under 25% full is read after ``Slivers`` has put its outer
+        nodes where the well-filled elements under the surface carry them.
+
         No gradients: this is what responses *report*; their differentiable
         aggregates are recalibrated to it.
 
@@ -818,7 +823,7 @@ class Discretization:
                              for c, uc in enumerate(u)])
         return self._surface_measure(self._surface_points(shape, values, fill), u, measure)
 
-    _surface_memo = _sdf_memo = None
+    _surface_memo = _sdf_memo = _sliver_memo = None
 
     def remember_sdf(self, shape, values: dict, phi: np.ndarray) -> None:
         """Keep ``shape``'s SDF at ``sub_points``, which the stress at its
@@ -858,17 +863,40 @@ class Discretization:
             n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
             el = idx // Q
             xi = np.clip((p - phi[idx, None] * n - self.centers[el]) / (h / 2.0), -1.0, 1.0)
-        points = readable, (phi <= 0) | near, idx, el, xi
+        counted = (phi <= 0) | near
+        slivers = Slivers(self, fill, phi.reshape(-1, Q), readable & counted.reshape(-1, Q).any(axis=1),
+                          lambda x: shape.evaluate(x, values))
+        at = np.broadcast_to(self.xi_sub, (len(fill), Q, 3)).copy()
+        if idx.size:
+            at.reshape(-1, 3)[idx] = xi
+        slivers.points = at[slivers.els]                        # where their samples are read
+        points = readable, counted, idx, el, xi, slivers
         self._surface_memo = (shape, values, fill, points)
         return points
 
+    def _corrected(self, slivers, u):
+        """``slivers.correct(u)``, kept for the other stress measures of the
+        run: they read the same load cases again."""
+        if self._sliver_memo is None or self._sliver_memo[0] is not slivers:
+            self._sliver_memo = slivers, []
+        kept = self._sliver_memo[1]
+        for of, answer in kept:
+            if np.array_equal(of, u):
+                return answer
+        kept.append((u.copy(), slivers.correct(u)))
+        return kept[-1][1]
+
     def _surface_measure(self, surf, u, measure, thermal=None, hot=None):
-        readable, counted, idx, el, xi = surf
+        readable, counted, idx, el, xi, slivers = surf
         Q = self.xi_sub.shape[0]
+        u, quad = self._corrected(slivers, u)
         ue = u[self.edof]
         sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
         if idx.size:
             sig[idx] = stress_at(ue[el], xi, self.grid.h, self.D0)
+        if slivers.els.size:
+            at = (slivers.els[:, None] * Q + np.arange(Q)).ravel()
+            sig[at] += slivers.strain(quad, slivers.points).reshape(-1, 6) @ self.D0.T
 
         def at_points(nodal):                       # (Ne, 8) at the samples, moved as they are
             at = (nodal @ shape_functions(self.xi_sub).T).ravel()

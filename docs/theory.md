@@ -119,6 +119,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $P$ | P-norm exponent of the stress aggregate ($P = 8$) |
 | $c$ | Stress normalization factor (adaptive) |
 | $\kappa_e \in \{0,1\}$ | Stress mask: whether element $e$ counts in a stress response |
+| $\mathcal B_e,\ \mathbf n_e$; $\mathbf u'$ | Well-filled elements under a sliver's surface and its outward normal; the displacement it is read from (§8.7) |
 | $g_i,\ \bar g_i$ | Constraint response $i$ and its limit |
 | $\hat g_i$ | Internal target the density model aims at (§12) |
 | $\sigma_i,\ v_i,\ \bar s_i$ | Constraint $i$'s sense ($+1$ for $\le$, $-1$ for $\ge$), its violation (§12.2) and its scale (10.0) |
@@ -1759,7 +1760,7 @@ One aggregate over the whole part gives MMA a poor model of local stress. So
 
 The constrained aggregate is differentiable. The number *reported*, and
 targeted by (8.3a), is a recovered peak $\sigma^\star$. For an explicit
-shape it is computed in three steps.
+shape it is computed in four steps.
 
 1. **Projection to the surface.** Take each sample with
    $|\phi(\mathbf x_{ek})| < h/n_c$. Move it to the surface along the SDF
@@ -1779,11 +1780,96 @@ shape it is computed in three steps.
    $v_e \ge 0.05$. An element is *readable* if all 8 of its nodes are
    anchored. A node held only by $E_{\min}$ moves arbitrarily, so the strain
    of an element that reaches such a node is meaningless.
-3. **Peak.**
+3. **Slivers.** A readable element with $v_e < \tfrac14$ that lies on a member
+   at least 2.5 elements deep is read from a corrected displacement, (8.5a)
+   to (8.5d) below.
+4. **Peak.**
    $$
    \sigma^\star = \max_e\ \kappa_e\,[e\ \text{readable}]\ \max_k \sigma^{\text{m}}(\mathbf x'_{ek}) .
    \tag{8.5}
    $$
+
+**Why slivers need it.** The sub-cells of a face oblique to the grid are a
+staircase, and a uniform stress along the face is not in balance with it. The
+rest is small, but it acts on *outer* nodes, which only slivers touch and
+little material holds, and moves them. In uniform tension on a flat face 17°
+off the grid, elements 5 to 10% full read 21% high, 10 to 15% full 11% high, and
+those over 25% full at most 3%. Leaving slivers out is no remedy: with two
+elements to its radius, the peak at a hole's edge is in them, and without
+them it read up to 25% low.
+
+**The correction** (`Slivers`, `physics/slivers.py`) works on the solved
+$\mathbf u$ and changes what is read, not the solution. Let $\mathbf n_e$ be
+the outward unit normal of sliver $e$, from the linear fit of $\phi$ over its
+sub-cells. Its *base* $\mathcal B_e$ is the elements $b$ with $v_b \ge \tfrac14$
+among the 26 around it that lie under its surface, within 60° of
+$-\mathbf n_e$. A trilinear element carries every quadratic displacement but
+the nine pure terms $u_{i,jj}$ (Wilson's incompatible modes). They are
+recovered for each base element from the strain gradient,
+
+$$
+u_{i,ii} = \partial_i\varepsilon_{ii},
+\qquad
+u_{i,jj} = \partial_j\gamma_{ij} - \partial_i\varepsilon_{jj}\quad (j \ne i),
+\tag{8.5a}
+$$
+
+where $\boldsymbol\varepsilon$ is the linear function that best fits, with
+weights $v_{b'}$, the strains at the centres of the elements $b'$ around $b$
+with $v_{b'} \ge \tfrac14$. The element centre is where a trilinear element's
+strain is most accurate (Zienkiewicz, Taylor & Zhu 2013). Along a direction
+those centres do not span, the gradient is zero. An outer node $a$ is then
+put where its nearest base elements, carried on past themselves, put it:
+
+$$
+u'_{a,i} = \sum_{b} w_{ab}\Big[\sum_{c=1}^{8} N_c(\boldsymbol\xi^b_a)\,u_{c,i}
++ \frac{h^2}{8}\sum_{j=1}^3 u^{(b)}_{i,jj}\big((\xi^b_{a,j})^2 - 1\big)\Big],
+\qquad w_{ab} = \frac{v_b}{\sum_{b'} v_{b'}},
+\tag{8.5b}
+$$
+
+with $\boldsymbol\xi^b_a$ the natural coordinates of $a$ in $b$, outside
+$[-1,1]^3$. This is the discrete extension operator of the aggregated finite
+element method (Badia, Verdugo & Martín 2018), with the quadratic terms
+added, and applied after the solve instead of inside it. The sliver is read
+with the terms its own shape functions lack,
+
+$$
+\boldsymbol\varepsilon(\boldsymbol\xi) = \mathbf B(\boldsymbol\xi)\,\mathbf u'_e
++ \Delta\boldsymbol\varepsilon(\boldsymbol\xi),
+\qquad
+\Delta u_{i,j} = \frac h2\,\bar u_{i,jj}\,\xi_j ,
+\tag{8.5c}
+$$
+
+with $\bar u_{i,jj}$ the $v_b$-weighted mean over $\mathcal B_e$. (8.5b) and
+(8.5c) reproduce every quadratic displacement exactly where the centres span
+all three directions, whatever the outer nodes did. They use strain, not
+stress, so they hold for every elasticity, and the thermal stress is
+subtracted afterwards as before.
+
+*Which slivers.* One is corrected only if $\mathcal B_e$ is not empty and
+
+$$
+\phi(\mathbf x_e^\Gamma - s\,h\,\mathbf n_e) < 0
+\quad\text{for } s = 0.5, 1, \dots, 2.5,
+\tag{8.5d}
+$$
+
+with $\mathbf x_e^\Gamma$ the point of the surface nearest its centre. In a
+thinner member the elements under one face are cut by the other and know no
+better: corrected all the same, a sheet two elements thick at 45° read its
+bending stress 22% low instead of 1%. A sheet of slivers alone, and the root
+of a thin rib, whose block is beside its surface and not under it, keep
+their own reading. So do nodes that a support or an inclusion holds, and
+nodes an uncorrected sliver shares. Across a symmetry plane the images count
+as elements, so the half model reads what the whole does.
+
+*Consistency.* $\sigma^\star$ has no gradient, before or after: it enters
+through $c$ in (8.3a), which is not differentiated (§8.3). The threshold
+$\tfrac14$ is not sharp: over 14 random placements of a 4 mm fillet at
+$h = 1$ the error's root mean square was 4.0 to 4.2% for thresholds of 15 to
+35%, against 8.6% uncorrected (measured on a prototype without (8.5d)).
 
 For model B, $\sigma^\star = \max_{e,k} \sigma^{\text{r}}_{ek}$ (the relaxed
 centre stress). This is the root of the model gap discussed in §12–13.
@@ -3336,10 +3422,30 @@ Errors are value / reference − 1. "Cut" means surfaces fall inside voxels.
 |---|---|---|---|
 | Four-point bending (10 mm deep), aligned | $h=2.5$ (4 voxels deep) | −1.7% | −2.3% |
 | | $h=1.25$ (8 deep) | +0.5% | −0.0% |
-| Four-point bending, cut | $h=2.5$ | −6.8% | −6.1% |
+| Four-point bending, cut | $h=2.5$ | −6.8% | −6.5% |
 | | $h=1.25$ | −1.7% | −1.8% |
-| Plate with hole, Kt (Heywood, $d/W = 0.25$) | $h=2.5$ | n/a | +3.7% |
-| | $h=1.25$ | n/a | +5.5% |
+| Plate with hole, Kt (Heywood, $d/W = 0.25$) | $h=2.5$ | n/a | −1.2% |
+| | $h=1.25$ | n/a | +2.2% |
+
+**Surfaces oblique to the grid** (`tests/test_surface_peak.py` holds the rows
+marked T to 5%). "Uncorrected" reads slivers from their own nodes, as before
+(8.5a)–(8.5d). The fillets are the inner corner of a loaded L, against the
+body-fitted check (§11.3), which reads 229, 229 and 231 MPa for the 4 mm one
+at $h_t$ = 2, 1.5 and 1.2 mm.
+
+| Case | Grid | Peak | Uncorrected |
+|---|---|---|---|
+| Fillet, 4 mm (231 MPa) | $h=1.5$ | +3.9% | +3.9% |
+| | $h=1$ (T) | +2.6% | +10.8% |
+| | $h=0.75$ (T) | −0.3% | +20.8% |
+| | $h=0.6$ | −1.0% | +13.9% |
+| The same turned by 30° | $h=1.5$, 1, 0.75, 0.6 | +5, −5, +9, +3% | +5, −5, +20, +8% |
+| Fillet, 4 mm, 12 random places | $h=1$ | −4.8 to +4.7% | −1.6 to +16.4% |
+| Bar at 17°, 30°, tension | $h=1$ (T) | +2.9%, +4.2% | +21.2%, +15.0% |
+| Bar at 17°, 30°, bending | $h=1$ (T: 30°) | +3.8%, +2.3% | +19.9%, +16.9% |
+| Hole in the plate, 24 random places | $h=2.5$ | −5.5 to +7.3% | −1.2 to +20.1% |
+| the same, 12 places | $h=1.25$ | +0.5 to +4.6% | +3.3 to +19.2% |
+| Tube under pressure, 12 places (Lamé) | $h=1$ | −5.6 to −2.7% | +6.2 to +20.8% |
 
 The same four-point beam in an orthotropic material with every constant
 distinct ($E = 4000, 2500, 1500$; $G_{12}, G_{13}, G_{23} = 1200, 250, 600$
@@ -3352,12 +3458,12 @@ column is the failure index against $\sigma_{xx}/X_x$.
 |---|---|---|---|---|
 | Raster x, aligned | $h=2.5$ | +0.5% | +1.4% | −1.7% |
 | | $h=1.25$ | +1.1% | +1.5% | −0.1% |
-| Raster x, cut | $h=2.5$ | −4.5% | −4.0% | −4.0% |
-| | $h=1.25$ | −1.1% | −0.9% | −1.3% |
+| Raster x, cut | $h=2.5$ | −4.5% | −4.1% | −4.0% |
+| | $h=1.25$ | −1.1% | −0.9% | −1.2% |
 | Build x, aligned | $h=2.5$ | −1.6% | −4.2% | −0.9% |
 | | $h=1.25$ | +0.6% | −1.1% | +0.8% |
-| Build x, cut | $h=2.5$ | −6.7% | −5.9% | −6.4% |
-| | $h=1.25$ | −1.7% | −1.9% | −1.6% |
+| Build x, cut | $h=2.5$ | −6.7% | −6.0% | −6.5% |
+| | $h=1.25$ | −1.7% | −2.0% | −1.7% |
 
 Tension–compression asymmetry: the same beams with compressive strengths
 $X^{\text{c}} = 55, 35, 30$ MPa against tensile $X = 40, 25, 15$ MPa. Between
@@ -3368,9 +3474,9 @@ $\sigma/X_x^{\text{c}}$ and $\sigma/X_x$ ($h = 1.25$):
 | Case | Compression side | Tension side |
 |---|---|---|
 | Raster x, aligned | −2.8% | +2.3% |
-| Raster x, cut | −1.6% | −0.7% |
+| Raster x, cut | −1.5% | −0.7% |
 | Build x, aligned | −2.4% | +2.2% |
-| Build x, cut | −2.0% | −1.0% |
+| Build x, cut | −2.1% | −1.0% |
 
 Other tests cover:
 
@@ -3777,10 +3883,8 @@ central differences.
    films act at sub-cell centres, sharp edges lose a tenth of a sub-cell
    of area each, and the peak stress under a pressure $p$ carries noise of
    up to $p/2$. That matters where the stress is of the order of the pressure,
-   not in a wall where it is many times larger. Thermal stress at a heated
-   curved surface scatters for another reason: (8.5) reads elements down to
-   5% full, and its highest readings come from elements 6 to 12% full. The
-   body-fitted check settles such a peak.
+   not in a wall where it is many times larger. The body-fitted check settles
+   such a peak.
 20. **Surface conditions need a shape.** The density model refuses them, so
    `generate` cannot design a pressurised wall. `generate`
    with a film of given `area` works as before.
@@ -3801,6 +3905,16 @@ central differences.
    The filter's cone is $45°$ along the layer's axes and $35°$ along its
    diagonals, so it holds some material back that would print. Its angle test
    knows nothing of bridges either.
+23. **The reported peak needs elements to work with** (§8.7). A concave fillet
+   with fewer than about four elements to its radius is not resolved: a 2 mm
+   one read −13 to +8% at $h = 1$ and +1 to +17% at 0.75 over random places,
+   the highest in elements 29 to 36% full, which (8.5a)–(8.5d) leave alone. A
+   member less than 2.5 elements deep is not corrected: tilted 25° to the
+   grid it reads up to 29% high in tension, and aligned with it, two elements
+   deep, 15% (sheet) and 27% (wire) low in bending. Sheets and wires four
+   elements deep read bending between 12% low and 4% high. Low is not
+   conservative, and before (8.5a)–(8.5d) noise hid part of it: a 4-element
+   wire at 45° read −1.1%, and now −12.2%.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -3891,7 +4005,8 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Failure indices: von Mises, Hill, Tsai–Wu (8.1) | `materials.py` | Hill 1948; Tsai & Wu 1971 | Standard | `test_materials.py` |
 | Solid-material stress, qp relaxation $q = \tfrac12$ (8.2) | backends | Duysinx & Sigmund 1998; Bruggi 2008 | Standard | `test_backends.py` |
 | P-norm with adaptive normalization (8.3) | `_max_stress` | Le et al. 2010 | Standard. $c$ is not differentiated, as in the paper | `test_backends.py` |
-| Surface-recovered peak and anchoring rule (8.5) | `surface_stress` | none | jig's own. The standard alternatives are averaged nodal stress and SPR | `test_validation.py` |
+| Surface-recovered peak and anchoring rule (8.5) | `surface_stress` | none | jig's own. The standard alternatives are averaged nodal stress and SPR; an SPR fit in the slivers lost the peak at a coarse hole (−25%) | `test_validation.py` |
+| Slivers read from their neighbours (8.5a)–(8.5d) | `Slivers` | Badia, Verdugo & Martín 2018 (the extension); Wilson et al. 1973 (the nine terms) | Adapted: the extension is applied to the solution instead of constraining the solve, over the nearest elements under the surface instead of one aggregate root, with the quadratic terms added. Which slivers (8.5d) is jig's own | `test_surface_peak.py`: a quadratic displacement read exactly with the outer nodes scrambled |
 | Density filter (9.2) | `density_filter` | Bruns & Tortorelli 2001; Bourdin 2001 | Standard. Adapted at a symmetry plane: truncated, not mirrored (§13.2 item 6) | Against top88's filter (Andreassen et al. 2011), four radii, two voxel sizes |
 | Projection (9.3) | `project` | Wang, Lazarov & Sigmund 2011 | Standard | Limits and derivative |
 | Continuation (§9.5): $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase`, `OCOptimizer.phase` | none (in the manner of Wang, Lazarov & Sigmund 2011) | jig's own schedule, kept and labelled. Each paper uses its own schedule, so there is no standard one to adopt | none |
@@ -3987,6 +4102,7 @@ was a strict `xfail` and now passes.
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
 | $\sigma^\star$ | `Evaluation.peaks`, `surface_stress` | `Discretization` |
+| $\mathcal B_e,\ \mathbf n_e$; $u_{i,jj}$, $\mathbf u'$ (8.5a)–(8.5d) | `Slivers`: `_base`, `inward` ($-\mathbf n_e$); `correct` (its `quad` is $\tfrac h2 u_{i,jj}$), `strain`; `FULL`, `UNDER`, `DEPTH` | `physics/slivers.py` |
 | $\boldsymbol\rho,\ \tilde{\boldsymbol\rho},\ \bar{\boldsymbol\rho}$ | `z`, `xt` / `filtered(z)`, `rho` | `topology.py` `DesignMap` |
 | $\mathcal S,\ \mathcal V,\ \mathcal F$ | `solid`, `void`, `free` | `DesignMap` |
 | $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$; $t_{\text{boss}},\ t_{\text{seat}}$ (§9.1) | `Fastener.clearance`, `.head_diameter`, `.bearing_diameter`, `.tool`, `.access_diameter`; `BoltHole.boss`, `.seat`, `.outer_radius` | `fasteners.py`, `interfaces.py` |
@@ -4036,9 +4152,10 @@ was a strict `xfail` and now passes.
 ## 15. References
 
 - Allaire, G., Jouve, F., Michailidis, G. (2016). Thickness control in structural optimization via a level set method. *Struct. Multidisc. Optim.* 53, 1349–1382.
-- Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
-- Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Amza, C. G., Zapciu, A., Baciu, F., Vasile, M. I., Nicoara, A. I. (2021). Accelerated aging effect on mechanical properties of common 3D-printing polymers. *Polymers* 13(23), 4132.
+- Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
+- Badia, S., Verdugo, F., Martín, A. F. (2018). The aggregated unfitted finite element method for elliptic problems. *Comput. Methods Appl. Mech. Eng.* 336, 533–553.
+- Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
 - Bodner, S. R. (1958). On the conservativeness of various distributed force systems. *J. Aeronaut. Sci.* 25, 132–133.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
@@ -4089,6 +4206,7 @@ was a strict `xfail` and now passes.
 - van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
+- Wilson, E. L., Taylor, R. L., Doherty, W. P., Ghaboussi, J. (1973). Incompatible displacement models. In *Numerical and Computer Methods in Structural Mechanics*, Academic Press, New York, 43–57.
 - Yuille, A. L., Rangarajan, A. (2003). The concave-convex procedure. *Neural Comput.* 15, 915–936.
 - Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

@@ -64,6 +64,11 @@ the bottom of the plate, the plate thinned to its 6 mm bound, and the arm to
 exported part weighs 119.1 g (its mesh at 0.5 mm), 0.2% more than the
 analysis reads.
 
+**These figures predate a change in how peak stress is read** near a surface
+(theory §8.7, after commit `9f40958`). Rebuilt from its published mass, this
+design now reads 113 MPa at 1.5 mm instead of 132, and the body-fitted check 118 to
+124 MPa: the optimizer can take more material off than it did here.
+
 **The peak, on finer grids.** It sits on the underside of the strut near its
 head (x ≈ 103-109 mm, z ≈ 63-67 mm, beside the mirror plane), where the
 strut bends:
