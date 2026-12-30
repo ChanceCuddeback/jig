@@ -19,19 +19,19 @@ import numpy as np
 
 from . import ad, spline
 from . import geometry as G
+from .correct import Design
 from .errors import ModelError
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .expr import EvalContext, from_dict
-from .limits import normalized, normalized_gradient, over_target, reference, retarget
+from .limits import normalized, normalized_gradient, over_target, reference
 from .ops import NUMPY_OPS
-from .optimize import verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .physics.discretize import Discretization
 from .printing import check_print
 from .responses import Maximize
 from .thickness import MIN_VOXELS, THIN_TOL, MinThickness
 from .threads import serial_blas
-from .topology import GenerationResult, _value, compose, generated_field, judge_check, split_stress
+from .topology import GenerationResult, _value, compose, correct, generated_field, split_stress
 
 
 @dataclass(eq=False)
@@ -269,7 +269,7 @@ def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: flo
 
 def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, spacing, check_voxel,
             check_rounds, round_iters, check_tol, stress_regions, min_thickness,
-            reinit_every, move, tol) -> GenerationResult:
+            reinit_every, move, tol, validate=False, validate_rounds=2) -> GenerationResult:
     t0 = time.time()
     part = result.part
     dm = result.design_map
@@ -405,46 +405,29 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         final, _ = evaluate(z, gradients=False, damping=1.0)
         return final, ss.geometry(ss.coefficients(z))
 
-    z, converged, message = iterate(z, iters)
-    final, shape = finish(z)
-    checks, best = [], None
+    def made(z, n_iters, rnd=0):
+        z, converged, message = iterate(z, n_iters)
+        final, shape = finish(z)
+        return Design(z, 1.0, final, shape, converged, message, round=rnd)
+
+    def again(design, rnd):
+        state["round"] = rnd
+        opt.phase(Phase("round", 1.0, rnd))
+        return made(design.z, round_iters, rnd)
+
+    design = made(z, iters)
+    checks, chosen = [], None
     if check_voxel:
-        for rnd in range(check_rounds + 1):
-            ev = verify(part.to_study(shape), {}, check_voxel, backend)
-            model = {c_.response.label: _value(final, c_.response.label) for c_ in part.constraints}
-            verdict = judge_check(part.constraints, ev, check_tol)
-            shape_vals, feasible = verdict["check"], verdict["feasible"]
-            checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
-                           "model": model, **verdict})
-            if emit.active:
-                cgrid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", sym)
-                emit.emit("check", {"round": rnd, "stage": "shape", "iterations": len(history),
-                                    "voxel": check_voxel, "grid": cgrid,
-                                    "targets": targets_by_label(), "model": model,
-                                    "shape": shape_vals, "feasible": feasible,
-                                    "unsupported_loads": verdict["unsupported_loads"], **warned(ev)},
-                          fields_of(ev))
-            score = sign * shape_vals[obj]
-            if feasible and (best is None or score < best[0]):
-                best = (score, rnd, final, shape, converged, message)
-            moved = retarget(part.constraints, model, shape_vals, targets, check_tol,
-                             state["scales"])
-            if not moved or rnd == check_rounds:
-                break
-            state["round"] = rnd + 1
-            emit.emit("round.started", {"round": rnd + 1, "stage": "shape",
-                                        "targets": targets_by_label(),
-                                        "retargeted": [part.constraints[i].response.label
-                                                       for i in moved]})
-            opt.phase(Phase("round", 1.0, state["round"]))
-            z, converged, message = iterate(z, round_iters)
-            final, shape = finish(z)
-    if best is not None and best[1] != len(checks) - 1:   # an earlier round was better
-        _, rnd, final, shape, converged, message = best
-        message += f"; returning the design from check round {rnd}"
+        design = correct(part, design, backend, emit, again=again, targets=targets,
+                         scales=state["scales"], history=history, rows=checks,
+                         check_voxel=check_voxel, check_rounds=check_rounds, check_tol=check_tol,
+                         validate=validate, validate_rounds=validate_rounds, stage="shape",
+                         rho=result.rho)
+        chosen = design.round
+    shape = design.shape
 
     seconds = time.time() - t0
-    stage = {"voxel": voxel, "spacing": hs, "n_design": int(z.size), "origin": list(origin),
+    stage = {"voxel": voxel, "spacing": hs, "n_design": int(design.z.size), "origin": list(origin),
              "coefficients": list(cshape), "iterations": len(history) - first, "first": first,
              "reinits": state["reinits"], "seconds": seconds, "min_thickness": min_thickness}
     if thin:
@@ -452,10 +435,11 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         ss.phi(c)
         t = thin.thinnest(c)
         stage |= {"thinnest": t, "thick_enough": t is None or t >= (1.0 - THIN_TOL) * min_thickness}
-    return replace(result, shape=shape, final=final, history=history, converged=converged,
-                   message=f"{result.message}; {message}", seconds=result.seconds + seconds,
-                   backend=final.backend, checks=checks,
-                   chosen_round=best[1] if best is not None else (len(checks) - 1 if checks else None),
+    return replace(result, shape=shape, final=design.final, history=history, converged=design.converged,
+                   message=f"{result.message}; {design.message}", seconds=result.seconds + seconds,
+                   backend=design.final.backend, checks=checks,
+                   chosen_round=chosen, validation=design.validation,
+                   validation_failure=design.failure,
                    check_tol=check_tol, internal=hidden,
                    density_shape=result.density_shape or result.shape, stage=stage,
                    print_check=check_print(part, shape, dm))

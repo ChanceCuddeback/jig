@@ -29,6 +29,7 @@ the density that is analysed is the one a printer can make.
 
 from __future__ import annotations
 
+import gc
 import time
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
@@ -40,14 +41,16 @@ from .errors import ModelError
 from . import geometry as G
 from . import spline
 from .backends import AnalysisBackend, Evaluation
+from .correct import Design, Loop
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
-                     over_note, reference, retarget, unread_buckling_note)
+                     over_note, reference, unread_buckling_note)
 from .optimize import verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
+from .physics.sparse import default_sparse_solver
 from .printing import OverhangFilter, PrintCheck, check_print
 from .responses import Constraint, Mass, Maximize, Minimize, StressResponse, Volume
 from .threads import serial_blas
@@ -362,18 +365,22 @@ class GenerationResult:
         A shape with a load that reaches no support cannot be analysed:
         that is kept as ``validation_failure`` and the shape fails
         (``None`` is returned).  Other model errors raise."""
-        from .body_fitted import validate
-        from .errors import LoadPathError
-        if size is None:      # the default, sized to the material the design holds
-            h = self.design_map.grid.h
-            volume = float(np.sum(self.rho)) * h ** 3 * (2 if self.part.domain.symmetry else 1)
-            size = validation_size(True, self.part, volume)
-        try:
-            self.validation, self.validation_failure = \
-                validate(self.part.to_study(self.shape), {}, size), None
-        except LoadPathError as e:
-            self.validation, self.validation_failure = None, str(e)
+        self.validation, self.validation_failure = body_fitted_check(
+            self.part, self.shape, True if size is None else size, self.rho, self.design_map.grid.h)
         return self.validation
+
+    def emit_validation(self, emit: Emitter, size) -> None:
+        """The body-fitted check as an event, run first if no round ran it."""
+        if self.validation is None and self.validation_failure is None:
+            self.validate(None if size is True else size)
+        if self.validation is None:            # a load reaches no support: the shape fails
+            emit.emit("note", {"level": "warning",
+                               "text": f"body-fitted check refused the shape: {self.validation_failure}"})
+        elif emit.active:
+            vertices, triangles, surface_fields = self.validation.surface_fields()
+            emit.emit("validation", {"iterations": len(self.history), **self.validation_data()},
+                      {"vertices": vertices, "triangles": triangles.astype(np.uint32),
+                       **surface_fields})
 
     def report(self) -> str:
         p = self.part
@@ -436,7 +443,11 @@ class GenerationResult:
             rows.append(f"  round {row['round']} after {row['iterations']} iterations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
                         + ", ".join(f"{k} model {row['model'][k]:.4g} / shape {row['check'][k]:.4g}"
+                                    + (f" / body-fitted {row['body_fitted'][k]:.4g}"
+                                       if k in (row.get("body_fitted") or {}) else "")
                                     for k in row["model"])
+                        + ("; refused by the body-fitted check"
+                           if "body_fitted" in row and row["body_fitted"] is None else "")
                         + (f"; NO LOAD PATH ({row['unsupported_loads']} loaded nodes)"
                            if row.get("unsupported_loads") else ""))
         if self.validation is not None:
@@ -487,6 +498,9 @@ class GenerationResult:
 #: tetrahedron bracket: 33 s to mesh, 38 s to solve) and memory grows with
 #: it, so the default stays a few minutes on a desktop.
 DEFAULT_TETRAHEDRA = 100_000
+#: The same without PARDISO.  SuperLU keeps its whole factor in memory in
+#: double precision: 2 GB for 33,000 tetrahedra, 5.4 GB for 64,000.
+SUPERLU_TETRAHEDRA = 40_000
 #: fTetWild's tetrahedra per mm^3 at edge length a, times a^3: a regular
 #: tetrahedron holds a^3 / (6 sqrt 2), i.e. 8.5 per a^3; fTetWild's meshes
 #: of generated shapes come out about 1.2 times denser.
@@ -502,13 +516,15 @@ def validation_size(validate, part: Part, volume: float | None = None) -> float 
     across (``Process.min_feature`` is 2.5 voxels in the examples), and half
     a voxel puts about five quadratic tetrahedra through them.  Given the
     shape's ``volume`` (mm^3), it is coarsened so the mesh stays near
-    ``DEFAULT_TETRAHEDRA`` elements."""
+    ``DEFAULT_TETRAHEDRA`` elements, or ``SUPERLU_TETRAHEDRA`` where PARDISO
+    is not there to solve it."""
     if validate is None or validate is False:
         return None
     if validate is True:
         size = 0.5 * part.domain.voxel
         if volume:
-            size = max(size, (TETRAHEDRA_PER_EDGE_CUBE * volume / DEFAULT_TETRAHEDRA) ** (1 / 3))
+            most = DEFAULT_TETRAHEDRA if default_sparse_solver() == "pardiso" else SUPERLU_TETRAHEDRA
+            size = max(size, (TETRAHEDRA_PER_EDGE_CUBE * volume / most) ** (1 / 3))
         return size
     if isinstance(validate, (int, float)) and validate > 0:
         return float(validate)
@@ -545,6 +561,64 @@ def judge_check(constraints, ev: Evaluation, check_tol: float) -> dict:
         over_limit(c, shape_vals[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
             **warned(ev)}
+
+
+def body_fitted_check(part, shape, size, rho, h) -> tuple:
+    """``(Validation, None)`` of ``shape`` at ``size`` mm (``True``: the
+    default for the material that the densities ``rho`` hold on an ``h`` mm
+    grid), or ``(None, why)`` if a load of it reaches no support."""
+    from .body_fitted import validate
+    from .errors import LoadPathError
+    volume = float(np.sum(rho)) * h ** 3 * (2 if part.domain.symmetry else 1)
+    gc.collect()        # the voxel check's factor, before this check needs the memory
+    try:
+        return validate(part.to_study(shape), {}, validation_size(size, part, volume)), None
+    except LoadPathError as e:
+        return None, str(e)
+    finally:
+        gc.collect()    # and this one's: they sit in reference cycles
+
+
+def correct(part, design: Design, backend, emit: Emitter, *, again, targets, scales, history, rows,
+            check_voxel, check_rounds, check_tol, validate, validate_rounds, stage=None,
+            rho=None) -> Design:
+    """Run ``correct.Loop`` for the density stage, or for the shape stage
+    (``stage="shape"``): the design to return, with ``rows`` filled in.
+    ``rho``: the densities the body-fitted mesh is sized by, if not the design's."""
+    tag = {"stage": stage} if stage else {}
+    sign = -1.0 if isinstance(part.objective, Maximize) else 1.0
+
+    def by_label(values):
+        return {c.response.label: values[i] for i, c in enumerate(part.constraints)}
+
+    def check(design):
+        ev = verify(part.to_study(design.shape), {}, check_voxel, backend)
+        model = {c.response.label: _value(design.final, c.response.label) for c in part.constraints}
+        row = {"round": len(rows), "iterations": len(history), "targets": list(targets),
+               "model": model, **judge_check(part.constraints, ev, check_tol)}
+        rows.append(row)
+        if emit.active:
+            grid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", part.domain.symmetry)
+            emit.emit("check", {"round": row["round"], **tag, "iterations": len(history), "voxel": check_voxel,
+                                "grid": grid, **({} if stage else {"level": design.level}),
+                                "targets": by_label(targets), "model": model, "shape": row["check"],
+                                "feasible": row["feasible"],
+                                "unsupported_loads": row["unsupported_loads"], **warned(ev)},
+                      fields_of(ev))
+
+    def announce(rnd, moved, body_fitted):
+        emit.emit("round.started", {"round": rnd, **tag, "targets": by_label(targets),
+                                    "retargeted": [part.constraints[i].response.label for i in moved],
+                                    **({"body_fitted": body_fitted} if body_fitted else {})})
+
+    loop = Loop(part.constraints, lambda values: sign * values[part.objective.response.label], targets,
+                scales, check_tol, again, check, None if not validate else
+                lambda d: body_fitted_check(part, d.shape, validate, d.rho if rho is None else rho,
+                                            part.domain.voxel), announce, rows)
+    best = loop.run(design, check_rounds, validate_rounds)
+    if best.round != len(rows) - 1:
+        best.message += f"; returning the design from check round {best.round}"
+    return best
 
 
 def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
@@ -622,7 +696,7 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
              optimizer: "str | Optimizer" = "mma", shape_stage: bool = False,
              shape_iters: int = 60, shape_voxel: float | None = None,
              shape_spacing: float | None = None,
-             validate: "bool | float" = True) -> GenerationResult:
+             validate: "bool | float" = True, validate_rounds: int = 2) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
 
     ``beta`` (projection sharpness) starts at 1 and doubles every
@@ -680,14 +754,20 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     **The body-fitted check** (``validate``, on by default: ``True`` for
     half the analysis voxel, coarsened if needed to keep the mesh near
     ``DEFAULT_TETRAHEDRA``; an element size in mm; or ``False`` to skip it)
-    analyses the returned shape once more, after the check rounds and the
-    shape stage, on 10-node tetrahedra that follow its surface
-    (``jig.validate``).  It does not change the design or which round is
-    returned; it is the final verdict: ``result.validation``, and the report
+    analyses the shape that the check rounds leave once more, on 10-node
+    tetrahedra that follow its surface (``jig.validate``).  If it fails and
+    there is a ``check_voxel``, the targets are re-aimed at what it read, the
+    optimization goes on for another round, and the new shape is checked both
+    ways, up to ``validate_rounds`` times (0: only judge).  It stops at the
+    first shape that passes; if none does, the one closest to passing is
+    returned.  Each such round costs ``refine_iters`` iterations and both checks.
+    It is the final verdict: ``result.validation``, and the report
     judges the constraints on it, with the voxel check beside them, and the
     buckling factor of every load case against ``Part.min_buckling_factor``.
     A shape with a load that reaches no support fails it
-    (``result.validation_failure``) instead of raising.
+    (``result.validation_failure``) instead of raising.  Its mesher does not
+    repeat itself, so a run that this check corrects is not bitwise
+    repeatable; with ``validate_rounds=0`` every design is.
 
     Every voxel check also tests the load path: a shape whose loads reach
     no support through material fails that round whatever its numbers.
@@ -696,6 +776,9 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
         raise ModelError(f"generate needs maxiter >= 1 and beta_every >= 1, got {maxiter} and {beta_every}")
     if check_voxel is not None and not check_voxel > 0:
         raise ModelError(f"check_voxel must be a positive size in mm, not {check_voxel}")
+    if check_rounds < 0 or validate_rounds < 0:
+        raise ModelError(f"check_rounds and validate_rounds must be 0 or more, got {check_rounds} and "
+                         f"{validate_rounds}")
     validate_size = validation_size(validate, part)        # refuses a bad value up front
     if validate is True:
         validate_size = True                                # sized at the end, to the design
@@ -709,7 +792,7 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     settings = dict(maxiter=maxiter, beta_max=beta_max, beta_every=beta_every, tol=tol,
                     init=init, check_voxel=check_voxel, check_rounds=check_rounds,
                     refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions,
-                    validate=validate_size)
+                    validate=validate_size, validate_rounds=validate_rounds)
     if shape_stage:
         settings["stage"] = dict(iters=shape_iters, voxel=shape_voxel, spacing=shape_spacing)
     try:
@@ -722,7 +805,7 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
 def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max, beta_every,
               tol, init,
               check_voxel, check_rounds, refine_iters, check_tol, stress_regions,
-              validate=None, stage=None) -> GenerationResult:
+              validate=None, validate_rounds=2, stage=None) -> GenerationResult:
     t0 = time.time()
     study = part.to_study()
     probe = Discretization(study)
@@ -760,6 +843,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                      # (1.6) the default size is chosen at the end, from the design
                      "validate": None if validate is True else validate,
                      **({"validate_auto": True} if validate is True else {}),
+                     "validate_rounds": validate_rounds,
                      "optimizer": {"name": opt.name, **opt.options()},
                      **({"shape_stage": stage} if stage else {})},
         "definition": part.to_dict(),
@@ -856,72 +940,45 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                                         support=dm.support)
         return rho, final, shape, level
 
-    z, converged, message = iterate(z, maxiter, beta_every)
-    rho, final, shape, level = finish(z)
+    def made(z, beta_every_, n_iters, rnd=0):
+        z, converged, message = iterate(z, n_iters, beta_every_)
+        rho, final, shape, level = finish(z)
+        return Design(z, state["beta"], final, shape, converged, message, rho, level, rnd)
 
-    checks, best = [], None
+    def again(design, rnd):
+        state["round"], state["beta"] = rnd, design.beta
+        opt.phase(Phase("round", state["beta"], rnd))
+        return made(design.z, beta_every, refine_iters, rnd)
+
+    design = made(z, beta_every, maxiter)
+    checks, chosen = [], None
     if check_voxel and not stage:   # with a shape stage, its shape is what gets checked
-        for rnd in range(check_rounds + 1):
-            ev = verify(part.to_study(shape), {}, check_voxel, backend)
-            model = {c.response.label: _value(final, c.response.label) for c in part.constraints}
-            verdict = judge_check(part.constraints, ev, check_tol)
-            shape_vals, feasible = verdict["check"], verdict["feasible"]
-            checks.append({"round": rnd, "iterations": len(history), "targets": list(targets),
-                           "model": model, **verdict})
-            if emit.active:
-                cgrid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check",
-                                  part.domain.symmetry)
-                emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
-                                    "grid": cgrid, "level": level, "targets": targets_by_label(),
-                                    "model": model, "shape": shape_vals, "feasible": feasible,
-                                    "unsupported_loads": verdict["unsupported_loads"], **warned(ev)},
-                          fields_of(ev))
-            score = sign * shape_vals[obj]
-            if feasible and (best is None or score < best[0]):
-                best = (score, rnd, rho, final, shape, level, converged, message)
+        design = correct(part, design, backend, emit, again=again, targets=targets,
+                         scales=state["scales"], history=history, rows=checks,
+                         check_voxel=check_voxel, check_rounds=check_rounds, check_tol=check_tol,
+                         validate=validate, validate_rounds=validate_rounds)
+        chosen = design.round
 
-            # Re-aim the density model's targets from the model/shape gap.
-            moved = retarget(part.constraints, model, shape_vals, targets, check_tol,
-                             state["scales"])
-            if not moved or rnd == check_rounds:
-                break
-            state["round"] = rnd + 1
-            emit.emit("round.started", {"round": rnd + 1, "targets": targets_by_label(),
-                                        "retargeted": [part.constraints[i].response.label
-                                                       for i in moved]})
-            opt.phase(Phase("round", state["beta"], state["round"]))
-            z, converged, message = iterate(z, refine_iters, beta_every)
-            rho, final, shape, level = finish(z)
-
-    if best is not None and best[1] != len(checks) - 1:  # an earlier round was better
-        _, rnd, rho, final, shape, level, converged, message = best
-        message += f"; returning the design from check round {rnd}"
-    result = GenerationResult(part, shape, rho, state["initial"], final, dm, history, converged,
-                              message, time.time() - t0, final.backend, level)
-    result.checks = checks
-    result.chosen_round = best[1] if best is not None else (len(checks) - 1 if checks else None)
+    result = GenerationResult(part, design.shape, design.rho, state["initial"], design.final, dm, history,
+                              design.converged, design.message, time.time() - t0, design.final.backend,
+                              design.level)
+    result.checks, result.chosen_round = checks, chosen
     result.check_tol = check_tol
     result.internal = hidden
+    result.validation, result.validation_failure = design.validation, design.failure
     if not stage:                      # the stage measures its own shape
-        result.print_check = check_print(part, shape, dm)
+        result.print_check = check_print(part, design.shape, dm)
     if stage:
         from .refine import _refine
         result = _refine(result, backend, emit, iters=stage["iters"], voxel=stage["voxel"],
                          spacing=stage["spacing"], check_voxel=check_voxel,
                          check_rounds=check_rounds, round_iters=20, check_tol=check_tol,
                          stress_regions=stress_regions, min_thickness=None,   # the part's own
-                         reinit_every=None, move=0.05, tol=0.01)
+                         reinit_every=None, move=0.05, tol=0.01, validate=validate,
+                         validate_rounds=validate_rounds)
         grid = "shape"
     if validate:
-        result.validate(None if validate is True else validate)
-        if result.validation is None:      # a load reaches no support: the shape fails
-            emit.emit("note", {"level": "warning",
-                               "text": f"body-fitted check refused the shape: {result.validation_failure}"})
-        elif emit.active:
-            vertices, triangles, surface_fields = result.validation.surface_fields()
-            emit.emit("validation", {"iterations": len(result.history), **result.validation_data()},
-                      {"vertices": vertices, "triangles": triangles.astype(np.uint32),
-                       **surface_fields})
+        result.emit_validation(emit, validate)
     if emit.active:
         summary = {k: v for k, v in result.to_dict().items() if k not in ("part", "history")}
         emit.finish("converged" if result.converged else "stopped", result.message,

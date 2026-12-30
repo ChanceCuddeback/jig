@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 865 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 877 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -395,7 +395,7 @@ for ev in jig.RunReader(rec.path).events():      # or .follow() while it runs
 | `round.started` | each round | `generate`: the targets the density model aims at |
 | `evaluation` | each analysis | Responses; density `rho` and each physics' field per element (`von_mises`, `failure_index`, `temperature`) |
 | `check` | each shape check | The shape's responses and stress field on the check grid |
-| `validation` | once, at the end of `generate` (unless `validate=False`) | The body-fitted check's responses, and its mesh's surface with nodal stress |
+| `validation` | once, at the end of `generate` (unless `validate=False`) | The body-fitted check of the returned shape: responses, and its mesh's surface with nodal stress |
 | `run.finished` | last, always | Status (`converged`, `stopped`, `failed`, `cancelled`), result, final fields |
 
 A listener that raises `jig.CancelRun` stops the run cleanly.
@@ -421,7 +421,7 @@ uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxite
 |---|---|
 | `--voxel MM` | Analysis grid. A script's builder gets it as `voxel=`; a JSON target's domain is replaced (the file is not changed). Default: the target's own. |
 | `--check-voxel MM` | Re-analyse the result on this grid: `generate`'s shape check, or `verify` for a study. |
-| `--validate MM` | A part only: the element size of the body-fitted check (`generate(validate=...)`), which analyses the returned shape on 10-node tetrahedra and judges it on that. On by default at half the analysis voxel. |
+| `--validate MM` | A part only: the element size of the body-fitted check (`generate(validate=...)`), which analyses the shape on 10-node tetrahedra, corrects one that fails, and judges the design on that. On by default at half the analysis voxel. |
 | `--no-validate` | A part only: skip the body-fitted check. |
 | `--backend` | `auto` (default), or a backend of your own. |
 | `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
@@ -732,17 +732,24 @@ must not hang on where its nodes fall. A support on a line through a solid
 (no surface under it) holds whichever nodes lie nearest, so prefer
 supports on faces, as interfaces are. Theory §13.1 has the details.
 
-It runs only on the NumPy path and is not differentiated, so it never
-steers an optimization. A 120 mm beam at 2 mm (70,000 unknowns) takes
+It is not differentiated: it corrects a design through the density model's
+targets, as the voxel check does. A 120 mm beam at 2 mm (70,000 unknowns) takes
 about 20 s.
 
-`generate` runs it by default, once, on the shape it returns, after the
-check rounds and the shape stage. The element size is half the analysis
+`generate` runs it by default, on the shape that the voxel check's rounds
+leave. If the shape fails, the density model's targets are re-aimed at what this
+check read, the optimization goes on for `refine_iters` iterations, and the new
+shape is checked again, up to `validate_rounds` times (2; 0 only judges).
+Stress limits are aimed 10% inside, because the mesh, and the stress peak with
+it, differ from run to run (by 5%, one standard deviation, on a generated PLA
+bracket). It needs `check_voxel`, and a run that it corrects does not repeat
+bit for bit ([theory §12.3](docs/theory.md#123-correction-by-the-body-fitted-check)). The element size is half the analysis
 voxel, about five elements through the thinnest member the voxel size
 allows, coarsened where that would take more than about 100,000
-tetrahedra (`DEFAULT_TETRAHEDRA`; meshing and solving cost about 1.4 ms
+tetrahedra, or 40,000 without PARDISO, whose factor fits in less memory
+(`DEFAULT_TETRAHEDRA`, `SUPERLU_TETRAHEDRA`; meshing and solving cost about 1.4 ms
 each). Give `validate=` a size in mm to choose it, or `validate=False` to
-skip the check. It changes neither the design nor which round is returned. It is
+skip the check. It is
 the final verdict: the report judges the constraints on it, with the voxel
 check beside each, and `result.validation` holds it. `result.validate(size)`
 does the same for a finished result. `sweep` judges points on it;
@@ -1324,9 +1331,10 @@ electrical conduction, and sizes a busbar with it.
 jig is for **printed, bolted brackets**: state what the part must do, get a
 shape, and a verdict on it that can be trusted. In order:
 
-1. **A trustworthy verdict.** The optimizers do not see the body-fitted
-   check, which has the better stress and the only buckling factor: aim the
-   next round at what it finds.
+1. **A trustworthy verdict.** The body-fitted check corrects the design, but
+   its peak stress scatters by 5% with the mesh, most of all in the notches
+   where generated material meets a boss: read stress in a way no single
+   notch decides. No round answers for buckling yet.
 2. **Joints.** Slip, crushing under the head and opening are checked by hand
    formulas ("Bolted joints"). Next: contact at bolted faces, metal sleeves,
    threaded holes and captive nuts, supports that

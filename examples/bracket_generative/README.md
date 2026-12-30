@@ -143,8 +143,8 @@ Caveats:
   governs. More `check_rounds` narrow the gap, each at the cost of 60 more
   iterations and a 1 mm check (the optimization here, 380 iterations and
   four checks, took 7.2 minutes).
-* **The design is sensitive to rounding.** A run is bitwise repeatable,
-  but hundreds of iterations amplify last-bit differences: on the earlier
+* **The design is sensitive to rounding.** A run is bitwise repeatable, unless
+  the body-fitted check corrected it, but hundreds of iterations amplify last-bit differences: on the earlier
   3.3 mm setup, the same code with the solver rounding differently returned
   shapes that check at 125 to 130 MPa. Expect a few percent on other hardware or library
   versions, and more where a correction round lands near a limit.
@@ -213,12 +213,9 @@ insert but on the top face of the top chord, mid-span (x ≈ 41 to 46 mm,
 1.2 mm below the top of the design space at z = 80 mm), a smooth surface
 where the voxel check reads 13 to 26% lower. That is likely the domain
 boundary, where a face loses half its fill ramp (theory §13.2).
-`generate` reports the design as `[VIOLATED]`. The correction rounds
-retarget from the voxel check only, so they cannot see this; until they
-can retarget from the body-fitted check, tighten the limit by the ratio
-(about 0.667 × 0.663 / 0.891 = 0.50, from the highest reading) and run
-again, and treat the 30 g as
-unproven.
+`generate` reported the design as `[VIOLATED]`. Since then it goes on from
+what the body-fitted check reads (theory §12.3); this variant has not been rerun
+with that, so treat the 30 g as unproven.
 
 The bolted version comes out at 69.5 g against the clamped 69.8 g: the
 same within the scatter of the correction rounds (in v0.3 it was 4.8%

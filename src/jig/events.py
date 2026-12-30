@@ -39,7 +39,7 @@ from typing import TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.12"
+SCHEMA_VERSION = "1.13"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
@@ -331,6 +331,10 @@ class ConsoleListener:
         obj = self.start.get("objective", {}).get("label")
         cons = self.start.get("constraints", [])
         if ev.type == "round.started":
+            if d.get("body_fitted"):
+                self._print("body-fitted check of that shape: " + ", ".join(
+                    f"{c['label']} {_g(d['body_fitted'].get(c['label']), '.4g')} (limit {c['limit']:g})"
+                    for c in cons if c["label"] in d["retargeted"]))
             if d.get("retargeted"):
                 tg = d["targets"]
                 what = ("the shape stage" if d.get("stage") == "shape" else

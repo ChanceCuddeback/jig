@@ -305,17 +305,20 @@ def test_a_heat_study_streams_temperature_and_no_stress():
     assert 19.95 <= T.min() and T.max() == pytest.approx(v.data["responses"]["max_temperature"])
 
 
-def test_validate_takes_true_or_a_size():
+def test_validate_takes_true_or_a_size(monkeypatch):
     """On by default, at half the analysis voxel (2.5 mm here)."""
     import inspect
     from jig.topology import validation_size
     part = stress_part()
     assert inspect.signature(jig.generate).parameters["validate"].default is True
     assert validation_size(True, part) == 1.25 and validation_size(1.5, part) == 1.5
-    # A design too big for half a voxel is coarsened to about DEFAULT_TETRAHEDRA elements.
+    # A design too big for half a voxel is coarsened to about as many elements
+    # as the solver on this machine can factor.
     assert validation_size(True, part, volume=2000.0) == 1.25
-    assert validation_size(True, part, volume=1e6) == pytest.approx(
-        (jig.topology.TETRAHEDRA_PER_EDGE_CUBE * 1e6 / jig.topology.DEFAULT_TETRAHEDRA) ** (1 / 3))
+    for solver, most in (("pardiso", jig.topology.DEFAULT_TETRAHEDRA), ("superlu", jig.topology.SUPERLU_TETRAHEDRA)):
+        monkeypatch.setattr(jig.topology, "default_sparse_solver", lambda: solver)
+        assert validation_size(True, part, volume=1e6) == pytest.approx(
+            (jig.topology.TETRAHEDRA_PER_EDGE_CUBE * 1e6 / most) ** (1 / 3))
     assert validation_size(False, part) is None and validation_size(None, part) is None
     for bad in (0, -1.0, "1"):
         with pytest.raises(jig.ModelError):

@@ -144,7 +144,7 @@ def _near_binding(sense: str, model: float, target: float, scale: float) -> bool
 
 
 def retarget(constraints, model: dict, checked: dict, targets: list, check_tol: float,
-             scales: list | None = None) -> list:
+             scales: list | None = None, loosen: bool = True, inside: list | None = None) -> list:
     """Re-aim the optimization-grid ``targets`` (one per constraint, changed
     in place) from a check on a finer grid: the target becomes the model
     value that should put the check on the limit.
@@ -160,8 +160,10 @@ def retarget(constraints, model: dict, checked: dict, targets: list, check_tol: 
     loosening steps overshoot).  Returns the indices of the targets that
     moved.  ``model`` and ``checked``: label -> value on the optimization and
     check grids.  ``scales``: each constraint's ``reference``, which measures
-    slack where the limit is zero.  ``generate``, ``refine`` and ``optimize``
-    share this rule."""
+    slack where the limit is zero.  ``loosen=False`` leaves the slack ones
+    alone.  ``inside``: for each constraint, how far inside its limit a
+    violated one is aimed, a fraction of it.  ``generate``, ``refine`` and
+    ``optimize`` share this rule."""
     moved = []
     for i, c in enumerate(constraints):
         m, v = model[c.response.label], checked[c.response.label]
@@ -170,14 +172,17 @@ def retarget(constraints, model: dict, checked: dict, targets: list, check_tol: 
         slack = 0.10 if c.limit else 0.10 * scale
         if over > check_tol:
             full = True
-        elif over < -slack and _near_binding(c.sense, m, targets[i], scale):
+        elif loosen and over < -slack and _near_binding(c.sense, m, targets[i], scale):
             full = False
         else:
             continue
+        aim = c.limit
+        if full and inside is not None:
+            aim -= (1.0 if c.sense == "<=" else -1.0) * inside[i] * abs(aim)
         if min(c.limit, v, m) > 0 or max(c.limit, v, m) < 0:
-            ratio = c.limit / v
+            ratio = aim / v
             targets[i] = m * (ratio if full else np.sqrt(ratio))
         else:
-            targets[i] = m + (1.0 if full else 0.5) * (c.limit - v)
+            targets[i] = m + (1.0 if full else 0.5) * (aim - v)
         moved.append(i)
     return moved

@@ -142,6 +142,7 @@ one round (it makes no checks), then the shape stage's rounds follow.
 | `rounds` | integer, *opt.* | `optimize`: number of rounds in a pass |
 | `targets` | object, *opt.* | `generate`, and `optimize` with `check_voxel` (1.3): label → the limit the analysis grid aims at in this round (the density model in `generate`; [theory §12](theory.md)). If a response has several limits, the target of the last of them in `constraints` |
 | `retargeted` | [string], *opt.* | With `targets`: labels whose target changed for this round; `[]` when none did |
+| `body_fitted` | object, *opt.* | (1.13) In `generate`, when the body-fitted check of the shape before is what re-aimed the targets: label → what that check read, for each constraint. Such a round is followed by a `check`, and by no `validation` of its own |
 | `stage` | string, *opt.* | `"shape"` for a round of the shape stage (1.4); absent otherwise |
 
 ### 4.5 `evaluation`
@@ -200,11 +201,13 @@ Arrays: `rho` and the physics' fields on the check grid (§5.3).
 ### 4.7 `validation`
 
 (1.5) The body-fitted check: `generate(validate=...)` analyses the returned
-shape once more, after its checks and its shape stage, on 10-node
+shape once more, after its voxel check and its shape stage, on 10-node
 tetrahedra that follow the shape's surface ([theory §11.3](theory.md)).
 When a run has one, it is what the design is judged on, ahead of the
 `check` events. At most one per run, after the last `check` and before
-`run.finished`.
+`run.finished`. (1.13) The run may have corrected earlier shapes by the same
+check; what it read on those is in `round.started` (§4.4) and in the result's
+`checks`. This event is always the returned shape's.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -466,6 +469,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.10 | The shape stage's minimum member thickness: `refine`'s setting `min_thickness` (§4.2), and `min_thickness`, `thinnest` and `thick_enough` in the result's `stage` (§4.9). `definition`'s `Process` has `min_thickness`. |
 | 1.11 | What a verdict leaves out: `not_modelled` in the result (§4.9). `warnings` also reports supports and forces the grid could not place on their region (§4.5). |
 | 1.12 | Buckling: `validation`'s optional field `buckling`, and its `feasible` (§4.7); `not_modelled` without `"buckling"` where it was checked (§4.9). `definition`'s `Study` and `Part` have `min_buckling_factor`. `not_modelled` names `"creep"`. Printing: `print_check` in the result (§4.9). `definition`'s `Process` has `build` and `max_overhang`. |
+| 1.13 | Correction by the body-fitted check: `generate`'s setting `validate_rounds` (§4.2), `body_fitted` on `round.started` (§4.4), and in an entry of the result's `checks` (label → value, or `null` if that check refused the shape because a load reaches no support). `chosen_round` of a run in which no round passed is the round closest to passing, not the last. |
 
 ## 11. Building on this interface (informative)
 

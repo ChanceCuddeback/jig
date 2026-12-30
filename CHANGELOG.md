@@ -35,6 +35,19 @@
   density stage only: the shape stage can add overhang back. Without
   `max_overhang`, designs are unchanged.
 * Reports name creep among what is not checked. Event schema 1.12.
+* **The body-fitted check corrects the design.** `generate` used it only as
+  the last verdict. A shape that fails it now re-aims the density model (or
+  the shape stage) at what it read, up to `validate_rounds` times (2; 0 for
+  the old behaviour), and stops at the first shape that passes. Stress limits
+  are aimed 10% inside, because the check's mesh differs from run to run. Two
+  nylon brackets that passed the voxel check and failed this one now pass
+  both, 11 and 21% heavier. A run that it corrects is not bitwise
+  repeatable. Event schema 1.13.
+* Without PARDISO the default body-fitted mesh is held to about 40,000
+  tetrahedra: 64,000 took SuperLU 5.4 GB. Each check frees its factor at once.
+* `generate` and `refine` give slack back only when every limit is met: a
+  stress swung 0.87, 1.44, 0.46, 1.15 over four rounds while another limit
+  failed. If no round passes they return the one closest to passing, not the last.
 
 ### Removed
 
@@ -52,6 +65,8 @@ what follows; studies that use it do not load any more.
 
 ### Wrong answers fixed
 
+* **`refine` drops the body-fitted verdict of the design it starts from.** It
+  carried that over to the new shape, which nothing had checked.
 * **Peak stress on surfaces oblique to the grid.** Voxels less than a
   quarter full are now read from the well-filled voxels under them (theory
   §8.7). A 4 mm fillet reads within 4% of the body-fitted check from 1.5 to

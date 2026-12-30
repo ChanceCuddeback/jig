@@ -3019,13 +3019,14 @@ radius (9.2).
 `validate(study, values, size)` analyses the shape the STL is written from
 on a mesh that follows its surface, independently of models A and B. The
 element and every step are taken from published methods; nothing in it is
-differentiated, so it never steers an optimization. `generate` runs it by
-default (`validate=True`: size $h/2$, half the analysis voxel, which puts
+differentiated: it steers an optimization only through the targets of
+(12.2). `generate` runs it by default (`validate=True`: size $h/2$, half the analysis voxel, which puts
 about five elements through the thinnest member `Process.min_feature`
 allows; coarsened to $(10\,V/N_{\max})^{1/3}$ when the shape's volume $V$
-would take more than $N_{\max} = 10^5$ tetrahedra, to bound the cost)
-once on the returned shape, after the check rounds of §12, as the
-final verdict: it changes neither the design nor which round is returned.
+would take more than $N_{\max} = 10^5$ tetrahedra, to bound the cost, or
+$4\cdot10^4$ with SuperLU, to bound its memory)
+on the shape that the voxel check's rounds leave, corrects a shape that
+fails (§12.3), and judges the returned one by it.
 A shape with a loaded piece that touches no support (see "Loose pieces"
 below) fails it, recorded as `validation_failure`, rather than raising.
 
@@ -3388,11 +3389,58 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    MMA history and run `refine_iters` (60) more iterations at the current
    $\beta$.
 
-The returned design is the best feasible round by objective. If no round was
-feasible, it is the last one. `optimize` applies the same update to its
-parametric designs (§10.2); both call `retarget`.
+`generate` and the shape stage take the slack branch only in a round whose
+shape is feasible: loosening one limit while another is violated undid the
+correction, and a stress went 0.87, 1.44, 0.46, 1.15 times its strength over
+four rounds.
 
-### 12.3 Interpretation and assumptions
+The best feasible round by objective goes on to §12.3. If no round was
+feasible, it is the one whose largest $v_i$ is least (over $\bar s_i$ for a zero
+limit). `optimize` applies the same update to its parametric designs (§10.2),
+with the slack branch in every round, and returns its last design if none is
+feasible; all three call `retarget`.
+
+### 12.3 Correction by the body-fitted check
+
+The check grid's model A has an error too, and a design that just passes it can
+fail the body-fitted check of §11.3. So `generate` analyses the design of §12.2
+there, and up to `validate_rounds` (2) times:
+
+1. If it passes (every $v_i \le t_{\text{check}}$, every load supported, no
+   load case buckling below its least factor), stop and return it.
+2. Restore the targets the design was made with, and apply the violated branch
+   of (12.2) and (12.3) with $g_i^A$ read on the tetrahedra. For a stress
+   response $\bar g_i$ is replaced by $\bar g_i - \sigma_i\eta\,|\bar g_i|$, with
+   $\eta = 0.10$. If no target moves, stop: only buckling or a lost load path
+   fails, and no target answers for those.
+3. Run `refine_iters` more iterations from that design, check the new shape on
+   the voxel grid, and return to 1.
+
+If none passes, the design whose largest violation on the tetrahedra is least is
+returned.
+
+**Why the margin $\eta$.** fTetWild draws random numbers that it gives no way
+to seed, so its mesh, and the stress peak on it, differ from run to run. One
+generated PLA bracket ($h_t$ 1.9 to 2.6 mm, 14 meshings, mostly at 2.5 mm) read
+a failure index of 0.72 to 0.86: mean 0.77, standard deviation 0.04. The peak was
+always in the notch where the generated material meets a bolt boss. The
+deflection moved by less than 0.5%. Aimed at the limit itself, a design would pass
+about half the time, and taking the first that passes would pick the lucky mesh.
+A tenth is about two standard deviations of that sample. It is not a bound: a
+passing design can still fail when it is meshed again.
+
+For the same reason a run that is corrected here is not bitwise repeatable. With
+`validate_rounds=0` the design is; only its last verdict scatters.
+
+| Bracket of `examples/bracket_generative`, $h = 5$, $h_c = h_t = 2.5$ mm, printed along $+x$ | Failure index before (limit 0.667) | After | Mass |
+|---|---|---|---|
+| Nylon, dry, 300 N, 1160 N preload | 0.744 | 0.647 | 45.0 → 49.8 g |
+| Nylon, soaked, 100 N, 650 N preload | 0.816 | 0.465 | 27.9 → 33.7 g |
+
+The masses before are those of earlier runs without this correction. Each
+took one correction.
+
+### 12.4 Interpretation and assumptions
 
 (12.2) is a fixed-point iteration on the targets. It converges if $\mu_i$
 varies slowly as the design changes between rounds ((12.3), if the
@@ -4016,7 +4064,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | MMA (§10.1) | `mma.py` `MMA` | Svanberg 1987, 2007 (`mmasub`) | Standard: `mmasub`'s asymptote rule, clamps and coefficients; `generate` sets the move limit (0.2, 0.05 with a stress limit) | Asymptotes and bounds against `mmasub`'s rules; five steps against the same subproblem solved through its dual, to 1e-7; Svanberg's five-segment cantilever, $(6.016, 5.309, 4.494, 3.502, 2.153)$, weight 1.340 |
 | GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, where Svanberg 2007 states the exact test $\tilde f_i \ge f_i$; the tolerance keeps rounding from holding the inner loop | The same cantilever |
 | Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted, kept and documented: a variable at 0 can grow again ($\max(z, 10^{-3})$, where top88's stays at 0); bisection on the linearized constraint (10.4), which is top88's when the constraint is linear (density filter, no projection) and is needed once projection makes it nonlinear | One step against top88's update with the density filter |
-| Check and correct (12.2) | `retarget` | none | jig's own | `test_generative.py`, `test_events.py` |
+| Check and correct (12.2), §12.3 | `retarget`, `correct.Loop` | none | jig's own | `test_generative.py`, `test_events.py`, `test_correct.py` |
 | Reinitialization of a generated shape (11.1b) | `spline.redistance_samples` | Osher & Fedkiw 2003 (signed distance by reinitialization); Sethian 1999 (crossings along grid lines); Maurer, Qi & Raghavan 2003 (exact EDT, SciPy) | Standard: first-order distance next to the surface, capped at the interpolated crossing; exact distance transform elsewhere | Scaled sphere to $h/2$ (to $0.01h$ next to the surface); a thin ridge keeps its width; a grey gap reads far outside |
 | Load path of a shape check (§12.2) | `Discretization.unsupported_loads` | none | jig's own: connected components of the elements $\ge 5\%$ full | A cut beam, whole and half model; the two-piece cantilever |
 | Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
@@ -4114,6 +4162,7 @@ was a strict `xfail` and now passes.
 | $\mathcal S_\downarrow$, $U$ (9.9), (9.10) | `OverhangFilter.seats`, `.unsupported`; `problem_values` in `_generate` | `printing.py`, `topology.py` |
 | The exact filter on $\tilde{\boldsymbol\rho}$ (§9.6) | `OverhangFilter.printable`, `print_sweep_exact`; `DesignMap.surface` | `printing.py`, `kernels.py`, `topology.py` |
 | $\hat g_i$; (12.2), (12.3) | `targets`; `retarget` | `generate`, `refine`, `optimize`; `limits.py` |
+| the rounds of §12.2 and §12.3; $\eta$ | `Loop`; `INSIDE` | `correct.py` |
 | (10.0): $f_i$ and its gradient, $\bar s_i$; $v_i$ | `normalized`, `normalized_gradient`, `reference`; `over_limit` | `limits.py` |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
 | $\tau,\ \phi_{\text{gen}}$; (11.1b) | `level`, `_shape_at_level`; `redistance_samples` | `density_to_shape`; `spline.py` |
