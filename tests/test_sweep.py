@@ -3,6 +3,7 @@
 import csv
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,59 @@ def test_jig_run_sweeps_a_script(tmp_path, capsys):
 def test_jig_run_sweep_rejects_a_malformed_spec(tmp_path, capsys):
     assert main([str(EXAMPLES / "bracket" / "bracket.py"), "--sweep", "voxel"]) == 1
     assert "NAME=V1,V2" in capsys.readouterr().err
+
+
+# -- a worker that dies, code that changes, an STL asked for later ----------------
+
+def _die_on_the_901_budget(task):
+    """``run_point``, except that one point's process is killed, as the
+    system does to one that runs out of memory."""
+    from jig.sweep import run_point
+    if '"limit": 901.0' in task["target"]:
+        os._exit(137)
+    return run_point(task)
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_killed_worker_loses_only_its_own_point(tmp_path, monkeypatch, workers):
+    monkeypatch.setattr(sys.modules["jig.sweep"], "run_point", _die_on_the_901_budget)
+    res = jig.sweep(cantilever, {"budget": [900.0, 901.0, 902.0, 903.0]}, tmp_path,
+                    options={"maxiter": 2}, workers=workers, threads=1, stl=False)
+    assert [r["status"] for r in res.rows] == ["stopped", "error", "stopped", "stopped"]
+    assert "out of memory" in res.rows[1]["message"] and "workers" in res.rows[1]["message"]
+
+
+def test_changed_code_is_not_answered_from_the_cache(tmp_path, monkeypatch):
+    mod = sys.modules["jig.sweep"]
+    a, before = cantilever(), mod.point_key(cantilever(), {}, "numpy")
+    assert mod.point_key(a, {}, "numpy") == before
+    monkeypatch.setattr(mod, "code_digest", lambda: "another version")
+    assert mod.point_key(a, {}, "numpy") != before
+
+
+def test_the_code_digest_follows_the_physics_not_the_viewer(tmp_path):
+    src = tmp_path / "jig"
+    (src / "physics").mkdir(parents=True)
+    for f in ("physics/fem.py", "view.py"):
+        (src / f).write_text("a = 1\n")
+    digest = sys.modules["jig.sweep"]._digest_of
+    first = digest(src)
+    (src / "view.py").write_text("a = 2\n")
+    assert digest(src) == first
+    (src / "physics" / "fem.py").write_text("a = 2\n")
+    assert digest(src) != first
+
+
+@pytest.mark.parametrize("study", [False, True])
+def test_an_stl_asked_for_later_is_written_from_the_cached_design(tmp_path, study):
+    from test_limits import cantilever_between
+    build = (lambda hi=0.10: cantilever_between(0.05, hi)) if study else cantilever
+    over = {"hi": [0.10]} if study else {"budget": [900.0]}
+    run = dict(options={"maxiter": 2}, workers=1)
+    first = jig.sweep(build, over, tmp_path, stl=False, **run)
+    assert not list(Path(first.rows[0]["dir"]).glob("*.stl"))
+    again = jig.sweep(build, over, tmp_path, stl=True, **run)
+    assert again.rows[0]["cached"]
+    (stl,) = Path(again.rows[0]["dir"]).glob("*.stl")
+    fresh = jig.sweep(build, over, tmp_path / "fresh", stl=True, **run)
+    assert stl.read_bytes() == next(Path(fresh.rows[0]["dir"]).glob("*.stl")).read_bytes()

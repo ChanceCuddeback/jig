@@ -16,8 +16,8 @@ with ``generate`` or ``optimize`` in its own process::
 
 Each point is a pure declaration, so it travels to its worker as JSON and
 its results are cached by content: a point whose Part or Study, options,
-backend and check grid are unchanged is read back from ``out``, not run
-again.  Extend a sweep and only the new points run.
+backend and check grid are unchanged, and with them jig's own code, is read
+back from ``out``, not run again.  Extend a sweep and only the new points run.
 
 ``out`` holds ``sweep.json`` and ``summary.csv`` (one row per point), each
 point's results in ``points/<key>/`` (what ``jig-run`` writes for one
@@ -29,15 +29,18 @@ design: on its shape check (``check_voxel``) when there is one.
 from __future__ import annotations
 
 import csv
+import functools
 import hashlib
 import inspect
 import itertools
 import json
 import os
+import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from multiprocessing import get_context
@@ -122,10 +125,32 @@ def _split(build: Callable, point: dict) -> tuple[dict, dict]:
     return args, options
 
 
+#: Modules that only draw results: changing them leaves cached points valid.
+_DISPLAY_ONLY = {"view.py", "viz.py"}
+
+
+def _digest_of(package: Path) -> str:
+    h = hashlib.sha256()
+    for f in sorted(package.rglob("*.py")):
+        if f.name not in _DISPLAY_ONLY:
+            h.update(f.relative_to(package).as_posix().encode() + b"\0" + f.read_bytes() + b"\0")
+    return h.hexdigest()[:16]
+
+
+@functools.cache
+def code_digest() -> str:
+    """A hash of jig's source, so that a fix to the physics or an optimizer
+    is never answered with a result from before it.  The version number
+    would not do: it stays the same between releases."""
+    return _digest_of(Path(__file__).parent)
+
+
 def point_key(obj: Part | Study, options: dict, backend: str) -> str:
-    """Content key of one run: the declaration, the driver options and the
-    backend.  Two points with the same key give the same result."""
-    blob = json.dumps({"target": obj.content_hash(), "options": options, "backend": backend},
+    """Content key of one run: the declaration, the driver options, the
+    backend and jig's code (``code_digest``).  Two points with the same key
+    give the same result."""
+    blob = json.dumps({"target": obj.content_hash(), "options": options, "backend": backend,
+                       "code": code_digest()},
                       sort_keys=True, default=repr)
     return hashlib.sha256(blob.encode()).hexdigest()[:16]
 
@@ -140,11 +165,11 @@ def _value(ev, label):
 
 def judge(obj: Part | Study, result, check=None, check_voxel: float | None = None) -> dict:
     """What a point is judged on: its responses, where they were measured,
-    each constraint's violation (> 0 is over; a fraction of its limit, or in
-    the response's unit if the limit is 0) and whether the point is feasible.
-    A Part is judged on its body-fitted check (``validate``) when it has one,
-    else on the returned shape's check; a Study with ``check`` on that
-    ``verify``."""
+    each constrained response's violation (> 0 is over; a fraction of its
+    limit, or in the response's unit if the limit is 0; the worst one if it
+    has several limits) and whether the point is feasible.  A Part is judged
+    on its body-fitted check (``validate``) when it has one, else on the
+    returned shape's check; a Study with ``check`` on that ``verify``."""
     if isinstance(obj, Part):
         tol = result.check_tol
         unread = []
@@ -166,7 +191,10 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
         values = {k: _value(ev, k) for k in ev.responses}
         judged_on = (f"verify at {check_voxel:g} mm" if check is not None
                      else f"analysis grid ({obj.domain.voxel:g} mm)")
-    violations = {c.response.label: over_limit(c, values[c.response.label]) for c in obj.constraints}
+    violations: dict[str, float] = {}
+    for c in obj.constraints:
+        lab = c.response.label
+        violations[lab] = max(over_limit(c, values[lab]), violations.get(lab, -float("inf")))
     # A shape check that drops a load fails whatever its numbers say (the
     # body-fitted check refuses such a shape outright).
     load_path = not (isinstance(obj, Part) and result.validation is None and (
@@ -211,6 +239,58 @@ def run_point(task: dict) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     (out / "point.json").write_text(json.dumps(row, indent=2, default=str))
     return row
+
+
+def _add_stl(obj: Part | Study, out: Path) -> bool:
+    """Write the STL that ``execute`` would have, from the design a cached
+    point left in ``out``; False if the design is not there."""
+    from . import realize
+    from .expr import load
+
+    stl, design = out / f"{obj.name}.stl", out / ("shape.json" if isinstance(obj, Part) else "values.json")
+    if stl.exists():
+        return True
+    if not design.exists():
+        return False
+    shape, values = ((load(design), {}) if isinstance(obj, Part)
+                     else (obj.geometry, json.loads(design.read_text())))
+    realize(shape, values, obj.domain, resolution=1.0).save_stl(stl)
+    return True
+
+
+class _Workers:
+    """``n`` worker processes, each a pool of its own.  In one shared pool a
+    process that dies (killed for want of memory, say) fails every point
+    still waiting; here it fails the point it was running, and the next one
+    gets a new process."""
+
+    def __init__(self, n: int):
+        self._threads = ThreadPoolExecutor(n)     # each waits on one process
+        self._local = threading.local()
+        self._pools: list[ProcessPoolExecutor] = []
+
+    def submit(self, task: dict):
+        return self._threads.submit(self._run, task)
+
+    def _run(self, task: dict) -> dict:
+        pool = getattr(self._local, "pool", None)
+        if pool is None:
+            pool = self._local.pool = ProcessPoolExecutor(1, mp_context=get_context("spawn"))
+            self._pools.append(pool)
+        try:
+            return pool.submit(run_point, task).result()
+        except BrokenProcessPool:
+            self._local.pool = None
+            message = ("the worker process died.  If the machine ran out of memory, use fewer "
+                       "workers (--workers) or a coarser grid: every worker holds its own factorization")
+        except Exception as e:     # the task or its row could not cross to the process
+            message = f"worker failed: {type(e).__name__}: {e}"
+        return {"status": "error", "seconds": 0.0, "run": None, "message": message}
+
+    def close(self) -> None:
+        self._threads.shutdown(wait=True, cancel_futures=True)
+        for pool in self._pools:
+            pool.shutdown(wait=True)
 
 
 # ---------------------------------------------------------------------------
@@ -343,8 +423,9 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
     ``if __name__ == "__main__":``.
 
     Points already in ``out`` with the same key (``point_key``) are read
-    back, not run, unless ``rerun``.  Points that failed are always run
-    again.  ``on_point`` is called here with each row as its point finishes
+    back, not run, unless ``rerun``; with ``stl``, one cached without its STL
+    gets it from the stored design.  Points that failed are always run again,
+    also one whose process was killed, which costs no other point its result.  ``on_point`` is called here with each row as its point finishes
     (cached ones first)."""
     t0 = time.time()
     out = Path(out)
@@ -380,7 +461,7 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
         cached = pdir / "point.json"
         if not rerun and cached.exists():
             prev = json.loads(cached.read_text())
-            if prev.get("status") != "error":
+            if prev.get("status") != "error" and (not stl or _add_stl(obj, pdir)):
                 row.update(prev, cached=True)
                 continue
         tasks.setdefault(key, {"target": obj.to_json(), "options": opts, "backend": backend,
@@ -400,21 +481,13 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
     n_workers, n_threads = budget(len(tasks), workers, threads)
     if tasks:
         with _thread_env(n_threads):
-            pool = ProcessPoolExecutor(n_workers, mp_context=get_context("spawn"))
+            pool = _Workers(n_workers)
             try:
-                futures = {pool.submit(run_point, task): key for key, task in tasks.items()}
-                pending = set(futures)
-                while pending:
-                    done, pending = wait(pending, return_when=FIRST_COMPLETED)
-                    for f in done:
-                        try:
-                            res = f.result()
-                        except Exception as e:   # the worker died (out of memory, killed)
-                            res = {"status": "error", "seconds": 0.0, "run": None,
-                                   "message": f"worker failed: {type(e).__name__}: {e}"}
-                        finish(futures[f], res)
+                futures = {pool.submit(task): key for key, task in tasks.items()}
+                for f in as_completed(futures):
+                    finish(futures[f], f.result())
             finally:
-                pool.shutdown(wait=True, cancel_futures=True)
+                pool.close()
 
     result = SweepResult(out, keys, rows, time.time() - t0)
     result.save()

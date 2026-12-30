@@ -140,7 +140,7 @@ one round (it makes no checks), then the shape stage's rounds follow.
 |---|---|---|
 | `round` | integer | Round index |
 | `rounds` | integer, *opt.* | `optimize`: number of rounds in a pass |
-| `targets` | object, *opt.* | `generate`, and `optimize` with `check_voxel` (1.3): label → the limit the analysis grid aims at in this round (the density model in `generate`; [theory §12](theory.md)) |
+| `targets` | object, *opt.* | `generate`, and `optimize` with `check_voxel` (1.3): label → the limit the analysis grid aims at in this round (the density model in `generate`; [theory §12](theory.md)). If a response has several limits, the target of the last of them in `constraints` |
 | `retargeted` | [string], *opt.* | With `targets`: labels whose target changed for this round; `[]` when none did |
 | `stage` | string, *opt.* | `"shape"` for a round of the shape stage (1.4); absent otherwise |
 
@@ -187,7 +187,7 @@ parametric design at its current values.
 | `grid` | string | Check grid id |
 | `level` | number, *opt.* | `generate`: filtered-density level the shape was cut at |
 | `values` | object, *opt.* | `optimize` (1.3): parameter name → value of the design checked |
-| `targets` | object | label → target the analysis grid aimed at in this round |
+| `targets` | object | label → target the analysis grid aimed at in this round, as in `round.started` (§4.4) |
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
 | `feasible` | boolean | Every constraint met on the check grid within `check_tol` (a fraction of the limit's magnitude, or for a limit of 0 an amount in the response's unit) and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |

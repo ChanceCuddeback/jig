@@ -9,6 +9,7 @@ import pytest
 
 import jig
 from jig import geometry as G
+from jig.expr import from_dict
 from jig.limits import (VANISHING, normalized, normalized_gradient, over_limit, over_note,
                         over_target, reference, retarget)
 from jig.sweep import judge
@@ -280,3 +281,76 @@ def test_viewer_draws_checks_and_evaluations_on_one_scale(sense, limit, first, v
     assert v.series["d"][1] == pytest.approx(drawn) and v.series["mass"] == [1.0, 1.0]
     xs, ys = v.check_points["d"]
     assert xs == [1, 1] and ys[0] == v.series["d"][1] and math.isnan(ys[1])
+
+
+# -- two limits on one response ---------------------------------------------------
+
+def cantilever_between(lo, hi):
+    """A cantilever with its sag held between two limits, on one response."""
+    t = jig.Param("t", 8.0, (4.0, 14.0))
+    root = jig.Region("root", G.box_between((-1, -1, -1), (0.1, 11, 16)))
+    tip = jig.Region("tip", G.box_between((39, -1, -1), (41, 11, 1)))
+    sag = jig.Displacement(tip, (0, 0, -1), name="sag")
+    return jig.Study(geometry=G.box_between((0, 0, 0), (40, 10, t)), material=jig.materials.AL6061_T6,
+                     domain=jig.Domain((0, 0, 0), (40, 10, 15), 2.5), supports=[jig.Fixed(root)],
+                     loads=[jig.Force(tip, (0, 0, -200.0))], objective=jig.Minimize(jig.Mass()),
+                     constraints=[sag <= hi, sag >= lo])
+
+
+def test_two_limits_on_one_response_survive_json():
+    """verify, sweeps and checks rebuild the study from JSON, where the one
+    response becomes two equal ones."""
+    s = cantilever_between(0.05, 0.10)
+    again = from_dict(s.to_dict())
+    assert [r.label for r in again.responses()] == [r.label for r in s.responses()]
+    assert jig.verify(s, {}, voxel=2.5).responses["sag"] == pytest.approx(
+        s.evaluate().responses["sag"], rel=1e-9)
+
+
+def test_different_responses_with_one_label_are_still_refused():
+    s = cantilever_between(0.05, 0.10)
+    s.constraints[1].response = jig.Displacement(s.loads[0].region, (0, 1, 0), name="sag")
+    with pytest.raises(jig.ModelError, match="both labelled 'sag'"):
+        s.responses()
+
+
+def test_optimize_checks_a_two_sided_limit():
+    r = jig.optimize(cantilever_between(0.05, 0.10), verbose=False, check_voxel=2.5, check_rounds=0)
+    assert r.feasible() and r.checked["sag"] == pytest.approx(0.10, rel=0.02)
+
+
+@pytest.mark.parametrize("value, feasible, worst", [
+    (0.143, False, 0.43), (0.08, True, -0.2), (0.03, False, 0.4)])
+def test_a_sweep_judges_both_limits_of_a_response(value, feasible, worst):
+    """The violation kept per response is the worse of its two."""
+    s = cantilever_between(0.05, 0.10)
+    ev = SimpleNamespace(responses={"mass": 1.0, "sag": value}, peaks={})
+    for constraints in (s.constraints, s.constraints[::-1]):
+        s.constraints = constraints
+        row = judge(s, SimpleNamespace(final=ev))
+        assert row["feasible"] is feasible
+        assert row["violations"]["sag"] == pytest.approx(worst)
+
+
+def test_generate_splits_two_stress_limits_on_one_response():
+    from test_sweep import cantilever
+    part = cantilever()
+    vm = jig.MaxVonMises(ignore_near_bcs=2.5)
+    part.constraints += [vm <= 200.0, vm >= 0.01]
+    r = jig.generate(part, maxiter=2, stress_regions=2, verbose=False)
+    assert np.isfinite(list(r.history[-1].values())).all()
+
+
+def test_viewer_draws_each_limit_of_a_response():
+    v = RunView(off_screen=True)
+
+    def feed(event, **data):
+        v.feed(SimpleNamespace(type=event, data=data, arrays={}))
+    feed("run.started", kind="generate", objective={"label": "mass", "sense": "min", "unit": "kg"},
+         constraints=[{"label": "d", "sense": "<=", "limit": 0.10, "unit": "mm"},
+                      {"label": "d", "sense": ">=", "limit": 0.05, "unit": "mm"}])
+    feed("evaluation", index=0, responses={"mass": 2.0, "d": 0.08})
+    feed("check", round=0, iterations=1, shape={"mass": 2.0, "d": 0.06})
+    assert v.series == {"d <= 0.1": [pytest.approx(0.8)], "d >= 0.05": [pytest.approx(1.6)], "mass": [1.0]}
+    assert v.check_points == {"d <= 0.1": ([0], [pytest.approx(0.6)]),
+                              "d >= 0.05": ([0], [pytest.approx(1.2)])}

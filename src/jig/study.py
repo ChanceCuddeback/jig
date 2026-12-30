@@ -116,6 +116,9 @@ class Study(Node):
         return {p.name: p.value for p in self.geometry.params()}
 
     def responses(self) -> list[Response]:
+        """Every response of the study once, by label.  One response may carry
+        several limits (``sag <= 0.1``, ``sag >= 0.05``).  After a JSON round
+        trip they hold equal copies of it, which count as one."""
         out = ([self.objective.response] + [c.response for c in self.constraints]
                + list(self.monitor))
         seen, uniq, labels = set(), [], {}
@@ -124,6 +127,8 @@ class Study(Node):
                 continue
             seen.add(id(r))
             if r.label in labels:
+                if r.to_dict() == labels[r.label].to_dict():
+                    continue
                 raise ModelError(f"two different responses are both labelled {r.label!r}; results "
                                  "are keyed by label, so give them distinct names (name=...)")
             labels[r.label] = r
@@ -132,8 +137,9 @@ class Study(Node):
 
     # -- evaluation --------------------------------------------------------------
     def analysis(self, backend="auto", **options) -> "Analysis":
-        """Discretize for an analysis backend (name or instance; for ``"auto"``
-        see ``default_analysis_backend``)."""
+        """Discretize for an analysis backend (name or instance; ``"auto"``
+        is ``numpy`` with PARDISO, else ``jax-cg``, else ``numpy``: see
+        ``default_analysis_backend``)."""
         from .backends import get_analysis_backend
         return get_analysis_backend(backend, **options).prepare(self)
 

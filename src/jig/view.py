@@ -160,9 +160,9 @@ class RunView:
         self.finished = None
         self.error: str | None = None
         self.x: list = []
-        self.series: dict = {}         # label -> list of values as drawn (``_drawn``)
-        self.check_points: dict = {}   # label -> ([iterations], [shape values as drawn])
-        self.validation_points: dict = {}  # label -> ([iterations], [values as drawn])
+        self.series: dict = {}         # curve (``_curves``) -> list of values as drawn (``_drawn``)
+        self.check_points: dict = {}   # curve -> ([iterations], [shape values as drawn])
+        self.validation_points: dict = {}  # curve -> ([iterations], [values as drawn])
         self._dirty = set()
         self._lines: dict = {}
         self._scatters: dict = {}
@@ -183,27 +183,27 @@ class RunView:
             if "rho" in ev.arrays:     # a Recorder with fields_every > 1 thins them
                 self.fields = ev
             self.x.append(d["index"])
-            for label in self._plotted():
+            for name, (label, limit) in self._curves().items():
                 v = d["responses"].get(label)
                 if label not in self._first:
-                    self._first[label] = (reference(0.0, v or 0.0) if label in self._limits()
-                                          else abs(v or 1.0))
-                self.series.setdefault(label, []).append(self._drawn(label, v))
+                    self._first[label] = abs(v or 1.0) if limit is None else reference(0.0, v or 0.0)
+                self.series.setdefault(name, []).append(self._drawn(label, limit, v))
             self._dirty |= {"model", "chart"}
         elif ev.type == "check":
             self.check = self.checks[d["round"]] = ev
-            for c in self.start["constraints"]:
-                v = d["shape"].get(c["label"])
-                xs, ys = self.check_points.setdefault(c["label"], ([], []))
+            for name, (label, limit) in self._curves().items():
+                if limit is None:
+                    continue
+                xs, ys = self.check_points.setdefault(name, ([], []))
                 xs.append(d["iterations"] - 1)
-                ys.append(self._drawn(c["label"], v))
+                ys.append(self._drawn(label, limit, d["shape"].get(label)))
             self._dirty |= {"check", "chart"}
         elif ev.type == "validation":
             self.validation = ev
-            for c in self.start["constraints"]:
-                v = d["responses"].get(c["label"])
-                self.validation_points[c["label"]] = ([d["iterations"] - 1],
-                                                      [self._drawn(c["label"], v)])
+            for name, (label, limit) in self._curves().items():
+                if limit is not None:
+                    self.validation_points[name] = (
+                        [d["iterations"] - 1], [self._drawn(label, limit, d["responses"].get(label))])
             self._dirty |= {"check", "chart"}
         elif ev.type == "run.finished":
             self.finished = ev
@@ -230,21 +230,26 @@ class RunView:
             else:
                 self.feed(ev)
 
-    def _limits(self) -> dict:
-        return {c["label"]: c["limit"] for c in self.start["constraints"]}
+    def _curves(self) -> dict:
+        """The chart's curves, name -> (response label, limit): one per
+        constraint, named after its response, or like ``"sag <= 0.1"`` where
+        a response has several limits; and the objective (no limit)."""
+        cons = self.start["constraints"]
+        labels = [c["label"] for c in cons]
+        out = {c["label"] if labels.count(c["label"]) == 1 else
+               f"{c['label']} {c['sense']} {c['limit']:g}": (c["label"], c["limit"]) for c in cons}
+        obj = self.start["objective"]["label"]
+        if obj not in labels:
+            out[obj] = (obj, None)
+        return out
 
-    def _plotted(self) -> list[str]:
-        """Labels in the chart: the constraints, and the objective."""
-        return list(dict.fromkeys([*self._limits(), self.start["objective"]["label"]]))
-
-    def _drawn(self, label: str, value) -> float:
+    def _drawn(self, label: str, limit, value) -> float:
         """A response as the chart draws it: over its limit, so that every
         limit is the line at 1 (a negative one too: both signs cancel); for
         a limit of 0, which cannot divide, 1 + value / first value.  The
         objective is drawn over its first value."""
         if value is None:
             return np.nan
-        limit = self._limits().get(label)
         if limit:
             return value / limit
         return value / self._first.get(label, 1.0) + (0.0 if limit is None else 1.0)
@@ -441,7 +446,7 @@ class RunView:
     def _update_chart(self):
         x = np.asarray(self.x, float)
         for i, (label, ys) in enumerate(self.series.items()):
-            limit = self._limits().get(label)
+            limit = self._curves()[label][1]
             name = f"{label} / initial" if limit is None else f"{label} / limit" if limit else \
                 f"1 + {label} / initial"
             y = np.asarray(ys, float)
