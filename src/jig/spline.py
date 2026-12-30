@@ -14,7 +14,7 @@ describe (``coefficient_grid``).
 Two evaluators share the weights below:
 
 * ``evaluate`` at arbitrary points, written against an array namespace so
-  NumPy and JAX use the same code (``ops.interp_bspline``);
+  NumPy and JAX use the same code;
 * ``LatticeBasis`` at points that form a regular lattice (the analysis'
   sub-cell samples), where the basis is a product of three sparse 1D
   matrices: ``B c`` and ``B^T g`` cost almost nothing.
@@ -29,6 +29,7 @@ from scipy import ndimage, sparse
 
 PAD = 2     # coefficient nodes beyond the described region, on each side
 _OFFSETS = (-1, 0, 1, 2)
+SLOPE_FLOOR = 1e-3      # keeps ``distance`` finite where |grad phi| = 0; a distance has slope 1
 
 
 def weights(u, xp=np):
@@ -80,6 +81,40 @@ def gradient(c, origin, h, points: np.ndarray) -> np.ndarray:
     """Spatial gradient of ``phi`` at ``points`` (N, 3), (N, 3)."""
     p = tuple(points[:, a] for a in range(3))
     return np.stack([evaluate(c, origin, h, p, deriv=a) for a in range(3)], axis=1)
+
+
+def slope_size(g, xp=np):
+    """``|grad phi|`` from its three components, never below SLOPE_FLOOR."""
+    return xp.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2] + SLOPE_FLOOR ** 2)
+
+
+def distance(c, origin, h, p, xp=np):
+    """The distance to the zero level set of ``phi``, right to first order at
+    the surface: ``phi / |grad phi|`` at points ``p``.
+
+    ``phi``'s own slope means nothing: any multiple of it has the same
+    surface.  What reads a shape reads a distance, though (the fill's ramp,
+    theory (5.2), and the interfaces' blends), and an optimizer that moves
+    the coefficients finds that out: a flat ``phi`` spreads partial material
+    past the surface, which carries load in the model only."""
+    idx, w, dw = [], [], []
+    for a in range(3):
+        i, u = _locate((p[a] - origin[a]) / h, c.shape[a], xp)
+        idx.append(i)
+        w.append(weights(u, xp))
+        dw.append([wk / h for wk in dweights(u, xp)])
+    phi, gx, gy, gz = 0.0, 0.0, 0.0, 0.0
+    for i in range(4):
+        for j in range(4):
+            # Along z first: its value and derivative, for this (i, j).
+            q, dq = 0.0, 0.0
+            for k in range(4):
+                ck = c[idx[0][i], idx[1][j], idx[2][k]]
+                q, dq = q + w[2][k] * ck, dq + dw[2][k] * ck
+            wij = w[0][i] * w[1][j]
+            phi, gz = phi + wij * q, gz + wij * dq
+            gx, gy = gx + dw[0][i] * w[1][j] * q, gy + w[0][i] * dw[1][j] * q
+    return phi / slope_size((gx, gy, gz), xp)
 
 
 def _axis_matrix(t: np.ndarray, n: int, deriv: bool = False) -> sparse.csr_matrix:

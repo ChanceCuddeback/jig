@@ -2,6 +2,7 @@
 Analysis.run_sdf and its gradients, and jig.refine (design note
 docs/design/shape-stage.md, theory manual §11.2)."""
 
+import dataclasses
 import json
 import pickle
 import sys
@@ -110,6 +111,34 @@ def test_bspline_field_is_a_shape_that_round_trips():
     assert again.content_hash() == body.content_hash()
 
 
+def test_a_flat_level_set_still_reads_as_a_distance():
+    """The slope of a level set does not move its surface, so it must not
+    change the shape either: 0.05 is what the stage drifts to on thin members."""
+    h = 1.0
+    origin, cs = spline.coefficient_grid((0, 0, 0), (20, 16, 14), h)
+    ball = G.Sphere((10, 8, 7), 5.0)
+    c = spline.fit(ball.evaluate(spline.node_points(origin, h, cs)))
+    p = RNG.uniform((2, 2, 2), (18, 14, 12), size=(50_000, 3))
+    exact = ball.evaluate(p)
+    near = np.abs(exact) < h
+    for slope in (1.0, 0.05, 4.0):
+        got = G.BSplineField(origin, h, slope * c).evaluate(p)
+        assert np.abs(got - exact)[near].max() < 0.05 * h, slope
+        assert np.array_equal(got <= 0, spline.evaluate(c, origin, h, tuple(p.T)) <= 0)
+
+
+def test_the_analysis_does_not_see_the_slope_of_a_level_set():
+    """Partial material spread by a flat level set once carried load that the
+    solid, which is what is exported, cannot (design note §17, item 10)."""
+    part = _part()
+    origin, cs = spline.coefficient_grid(part.domain.lo, part.domain.hi, 2.5)
+    c = spline.fit_region(BEAM.evaluate, origin, 2.5, cs, sigma=1.25)
+    a, b = (jig.verify(part.to_study(jig.topology.compose(part, G.BSplineField(origin, 2.5, k * c), 0.0)),
+                       {}, voxel=2.0).responses for k in (1.0, 0.1))
+    for k in a:
+        assert b[k] == pytest.approx(a[k], rel=0.01), k
+
+
 @needs_jax
 def test_bspline_field_on_jax_matches_numpy():
     import jax.numpy as jnp
@@ -178,7 +207,7 @@ def test_coefficient_gradients_match_finite_differences(backend, symmetry):
     ss, z = _spline_shape(backend, symmetry)
     ev, grads = ss.evaluate(z)
     v = RNG.normal(size=z.size)
-    eps = 1e-3
+    eps = 1e-4
     up, _ = ss.evaluate(z + eps * v, gradients=False)
     down, _ = ss.evaluate(z - eps * v, gradients=False)
     for k in ev.responses:
@@ -245,3 +274,16 @@ def test_refine_rejects_nonsense(density_result):
         jig.refine(density_result, iters=0, verbose=False)
     with pytest.raises(jig.ModelError):
         jig.refine(density_result, spacing=-1.0, verbose=False)
+
+
+def test_the_stage_survives_cutting_the_part_through():
+    """A step that severs a member reads a stress 10^4 times its limit, and
+    MMA's subproblem then divided by zero (theory §10.1)."""
+    part = dataclasses.replace(_part(), objective=jig.Minimize(jig.Mass()), monitor=[],
+                               constraints=[jig.MaxVonMises(ignore_near_bcs=2.0) <= 150.0])
+    result = jig.generate(part, maxiter=10, verbose=False, validate=False)
+    out = jig.refine(result, iters=8, voxel=2.5, move=0.1, verbose=False)
+    rows = out.history[out.stage["first"]:]
+    worst = max(r["max_von_mises"] for r in rows)
+    assert worst > 100 * 150.0                               # it did cut it through
+    assert rows[-1]["max_von_mises"] < 0.1 * worst           # and came back

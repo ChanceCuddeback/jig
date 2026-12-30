@@ -2,7 +2,7 @@
 
 Status: **accepted** (2026-12-06), with the proposed answer to every
 decision in §16. Built (2026-12-07); §17 records what the build found,
-including a change to Decision 4 that awaits confirmation, and that the
+including a change to Decision 4 (settled in item 11), and that the
 generative bracket fails at the default 1.5 mm stage grid (item 9).
 Numbers marked *measured* come from runs on 2026-12-06. Numbers marked
 *estimate* are projections from them.
@@ -451,6 +451,28 @@ stage and check both at 1 mm unless stated.
     either; it fights the optimizer every time. The candidate fix is the
     normalization of §7, $H(-\phi/(w|\nabla\phi|))$, in the stage and in the
     check, so that both read the zero level set at any slope.
+11. **Normalized (2026-12-30).** The spline's value is divided by its slope
+    (theory (11.11a)) in the stage, the check and the exported shape, with
+    its exact gradient. Same cantilever, density design 8.9 g at 130 MPa,
+    limit 150 MPa. "Body-fitted" is `jig.validate` at 1.25 mm, except where
+    a finer voxel is named:
+
+    | Run | Check, 1 mm | Sharp copy, 1 mm | Body-fitted |
+    |---|---|---|---|
+    | Before, stage 1 mm, 200 steps | 2.17 g, 151.6 MPa | 1.90 g, 1684 MPa | refused: in two pieces |
+    | The same part, read by the new check | 1.96 g, 1683 MPa | 1.91 g, 1432 MPa | refused |
+    | Stage 1 mm, 140 steps | 2.70 g, 152.5 MPa | 2.66 g, 168 MPa | 344 MPa |
+    | ... reinitialized every 5 steps | 3.22 g, 151 MPa | 3.20 g, 156 MPa | 180-228 MPa |
+    | Defaults: stage 1.5 mm, 3 check rounds | 7.36 g, 130 MPa | 7.28 g, 131 MPa | 130-136 MPa |
+
+    So the check reads the solid, and what remains is resolution: judged on
+    the grid it was optimized on, the stage finds members that grid
+    under-reads (151 MPa at 1 mm, 426 MPa at 0.5 mm, for a run with
+    `move=0.02`). Normalized, reinitialization no longer makes the stress
+    jump by removing material the model relied on, but it did not
+    help at the defaults: every 5 steps, no round passed (6.11 g, 306 MPa); every
+    20, 7.43 g against 7.36 g. It stays off, which settles
+    Decision 4. The bracket of item 9 has not been rerun.
 
 ## References
 

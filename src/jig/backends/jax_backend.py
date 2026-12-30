@@ -118,10 +118,9 @@ class JaxOps(Ops):
         coords = [(p[i] - origin[i]) / h for i in range(3)]
         return jax.scipy.ndimage.map_coordinates(jnp.asarray(values), coords, order=1, mode="nearest")
 
-    def interp_bspline(self, coefficients, origin, h, p):
-        # jax.scipy's map_coordinates stops at order 1: the shared gather.
-        from ..spline import evaluate
-        return evaluate(jnp.asarray(coefficients), origin, h, p, xp=jnp)
+    def bspline_distance(self, coefficients, origin, h, p):
+        from ..spline import distance
+        return distance(jnp.asarray(coefficients), origin, h, p, xp=jnp)
 
     def smin(self, a, b, k):
         k = jnp.asarray(k)

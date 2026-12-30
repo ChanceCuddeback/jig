@@ -49,7 +49,8 @@ class SplineShape:
     """The map from spline coefficients to the analysis' model of a part.
 
     ``phi(c)`` is the composed SDF at the discretization's sub-cell samples
-    and its derivative ``kappa`` with respect to the spline's value there.
+    and its derivative ``kappa`` with respect to the generated field's there,
+    which is the spline's distance to its own surface (``spline.distance``).
     ``chain(g, kappa)`` takes per-sample gradients ``dR/dphi`` (R, N) to
     gradients on the design coefficients, (R, n): (3) of the design note,
     then folded onto the modelled half under symmetry.
@@ -72,10 +73,8 @@ class SplineShape:
     def slope(self, c, kappa) -> np.ndarray:
         """|grad phi_gen| at the samples within a quarter spacing of the
         generated surface where it is the part's surface (kappa > 0.5)."""
-        gen = self.basis(c)
-        near = (np.abs(gen) < 0.25 * self.h) & (kappa > 0.5)
-        g2 = sum(B(c)[near] ** 2 for B in self.dbasis)
-        return np.sqrt(g2)
+        slope = spline.slope_size([B(c) for B in self.dbasis])
+        return slope[(np.abs(self.basis(c)) < 0.25 * self.h * slope) & (kappa > 0.5)]
 
     # -- design vector <-> coefficients ------------------------------------------
     def coefficients(self, z: np.ndarray) -> np.ndarray:
@@ -101,6 +100,11 @@ class SplineShape:
 
     def phi(self, c) -> tuple[np.ndarray, np.ndarray]:
         gen = self.basis(c)
+        slope = [B(c) for B in self.dbasis]
+        size = spline.slope_size(slope)
+        gen = gen / size
+        # What ``chain`` needs to differentiate gen / size.
+        self._distance = size, [gen * s / size ** 2 for s in slope]
         shape = compose(self.part, _Given(gen), self.blend)
         p = tuple(ad.Dual(self.points[:, i]) for i in range(3))
         out = shape.sdf(EvalContext(self.values, [], NUMPY_OPS), p)
@@ -108,8 +112,12 @@ class SplineShape:
         return np.asarray(out.v, float), np.asarray(kappa, float)
 
     def chain(self, g: np.ndarray, kappa: np.ndarray) -> np.ndarray:
+        """Gradients at the design last given to ``phi``."""
+        size, turn = self._distance
         g = np.atleast_2d(np.asarray(g, float)) * kappa
-        dc = self.basis.T(g)                                   # (R, *shape)
+        dc = self.basis.T(g / size)                            # (R, *shape)
+        for B, t in zip(self.dbasis, turn):
+            dc = dc - B.T(g * t)
         if self.symmetry is not None:
             dc = spline.fold(dc, self.symmetry)
         return dc.reshape(len(g), -1)

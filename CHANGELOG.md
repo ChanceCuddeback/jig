@@ -34,6 +34,17 @@ jig's code, so they could hold results from before these fixes.
   deflection of 0.136 mm, against 0.568 mm converged (356 iterations with
   its adjoints), with no warning. Converged results are bitwise unchanged.
   `JaxAnalysis.cg_iterations` tells how many the last run took.
+* **The shape stage and its check read the surface that is exported.** They
+  took the spline's value for a distance, and where it had gone flat, on thin
+  members, partial material outside the surface carried load. A test
+  cantilever passed its 150 MPa limit at 151.6 MPa (within the 2%
+  tolerance) with its solid in two pieces; the check now reads 1683 MPa on
+  it. Shapes saved by an earlier shape stage are read correctly too: check
+  them again. The stage stays experimental and off by default: judge it on a
+  finer grid than its own, or with `validate`.
+* **MMA survives a part cut through.** A constraint 10^4 times over its
+  limit ended the run with `ZeroDivisionError`. Constraints up to 100 times
+  over are treated exactly as before.
 * **One response can have two limits** (`sag <= 0.1`, `sag >= 0.05`).
   `verify`, sweeps and `optimize(check_voxel=...)` refused them as "two
   different responses", because they rebuild the study from JSON. A sweep

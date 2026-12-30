@@ -92,9 +92,10 @@ class Ops:
         outside the grid."""
         raise NotImplementedError
 
-    def interp_bspline(self, coefficients, origin, h, p):
-        """Cubic B-spline with parameter-independent ``coefficients`` (node m
-        at ``origin + h * m``) at points ``p``; see ``spline.py``."""
+    def bspline_distance(self, coefficients, origin, h, p):
+        """Distance to the zero level set of the cubic B-spline with
+        parameter-independent ``coefficients`` (node m at ``origin + h * m``)
+        at points ``p``; see ``spline.distance``."""
         raise NotImplementedError
 
     # -- derived operations: shared by every backend ---------------------------
@@ -372,12 +373,10 @@ class NumpyOps(Ops):
         return _interpolate(lambda c: map_coordinates(np.asarray(values), c, order=1, mode="nearest"),
                             origin, h, p)
 
-    def interp_bspline(self, coefficients, origin, h, p):
-        # SciPy's cubic interpolation without prefilter is spline.evaluate
-        # (the same clamping outside the grid), in C.
-        from scipy.ndimage import map_coordinates
-        return _interpolate(lambda c: map_coordinates(np.asarray(coefficients), c, order=3,
-                                                      prefilter=False, mode="nearest"), origin, h, p)
+    def bspline_distance(self, coefficients, origin, h, p):
+        from .spline import distance
+        c = np.asarray(coefficients) / h              # in grid units, like the points
+        return _interpolate(lambda t: distance(c, (0.0, 0.0, 0.0), 1.0, t) * h, origin, h, p)
 
 
 NUMPY_OPS = NumpyOps()

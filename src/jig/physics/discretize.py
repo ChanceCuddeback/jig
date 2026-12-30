@@ -329,7 +329,8 @@ class Discretization:
         (5.2), §13.4).  It assumes ``|grad phi| = 1`` near the surface; where
         it is less (polynomial blends in generated shapes; theory §13.2 item 13) the ramp
         is wider than ``w``: material reads partly empty and void near it
-        partly full, which can bridge a thin gap.  A separate open fix."""
+        partly full, which can bridge a thin gap.  Shapes that are not
+        distances should divide by their slope, as ``BSplineField`` does."""
         w = self.projection_width
         u = np.clip(shift - phi / w, -1.0, 1.0)
         H = np.where(u < 0, 0.5 * (1 + u) ** 2, 1 - 0.5 * (1 - u) ** 2)

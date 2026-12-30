@@ -571,7 +571,9 @@ class BSplineField(Shape):
     """A cubic B-spline level set (coefficient ``m`` at ``origin + h * m``;
     ``spline.py``).  The shape stage of ``generate`` designs one.  Unlike a
     ``SampledField`` it is C2, so its surface has continuous normals and
-    curvature.  The coefficients are constants: no design parameters.
+    curvature.  Its SDF is the distance to that surface, right to first
+    order there, whatever the slope of the spline (``spline.distance``).
+    The coefficients are constants: no design parameters.
     Outside the grid the nearest coefficients are used."""
 
     origin: tuple
@@ -584,4 +586,4 @@ class BSplineField(Shape):
         self.coefficients = np.asarray(self.coefficients, float)
 
     def sdf(self, ctx, p):
-        return ctx.ops.interp_bspline(self.coefficients, self.origin, self.h, p)
+        return ctx.ops.bspline_distance(self.coefficients, self.origin, self.h, p)

@@ -1224,13 +1224,11 @@ point by a sharp indicator, 1 inside and 0 outside. That indicator is not
 differentiable in $\boldsymbol\theta$, and parametric optimization (§2.1)
 needs gradients; $H(-\phi/w)$ is the smoothed replacement
 (`Discretization.inside`). It assumes $|\nabla\phi| = 1$ near the surface.
-Where $|\nabla\phi| < 1$ (inside a blend, §13.2 item 13; the shape stage's
-spline between reinitializations, §11.2) the ramp widens and the fill
-credits material that is not in $\{\phi \le 0\}$. Generated shapes are
-reinitialized to a distance before they are analysed (11.1b), which
-removes the worst case: a grey gap that read as material.
-Normalizing by $|\nabla\phi|$ is the candidate fix for the rest; it is a
-separate, open item, not part of this choice.
+Where $|\nabla\phi| < 1$ the ramp widens and the fill credits material that
+is not in $\{\phi \le 0\}$. Generated shapes are therefore made distances
+before they are analysed: a density result is reinitialized (11.1b), and
+the shape stage's spline is divided by its slope (11.11a). What is left is
+the inside of a polynomial blend (§13.2 item 13), which reads light.
 
 ### 5.3 Model fields
 
@@ -2389,6 +2387,9 @@ q_{ij} &= (x_j^{(t)} - L_j)^2\big(0.001\,(\partial_j f_i)^+ + 1.001\,(\partial_j
 $$
 
 with $r_i$ chosen so that $\tilde f_i(\mathbf x^{(t)}) = f_i(\mathbf x^{(t)})$.
+A constraint with $f_i > 100$, a part cut through for instance, enters as
+$100$ with its gradient scaled alike: the same constraint, in the range
+Svanberg recommends. At $10^4$ the subproblem's Newton steps broke down.
 
 **Asymptotes.** Let $\Delta = x^{\max} - x^{\min}$.
 
@@ -2844,7 +2845,32 @@ The sub-cell centres form a lattice, so $\mathbf B_s$ is the Kronecker
 product of three sparse 1D matrices with four entries per row
 (`spline.LatticeBasis`), and $\mathbf B_s$ and $\mathbf B_s^{\mathsf T}$ cost
 little next to a solve. Under symmetry the gradient is folded onto the upper
-half. (11.10)–(11.11) are exact: central differences at a generic design
+half.
+
+**The spline's distance.** (11.11) holds for a $\phi_{\text{gen}}$ that is
+itself the spline $\phi_s = \mathbf B_s\boldsymbol\varphi$. The spline's slope
+means nothing, since any multiple of it has the same surface, but the fill
+(5.2) and the blends of $\mathcal C$ read a distance. What enters
+$\mathcal C$ is therefore the first-order distance to its zero level set,
+
+$$
+\phi_{\text{gen}} = \frac{\phi_s}{s},\qquad
+s = \sqrt{|\nabla\phi_s|^2 + \varepsilon_s^2},\qquad \varepsilon_s = 10^{-3},
+\tag{11.11a}
+$$
+
+whose surface is the spline's exactly. With $\mathbf B_a$ the basis
+differentiated along axis $a$ (as sparse as $\mathbf B_s$) and
+$\mathbf q = \partial R/\partial\boldsymbol\phi\circ\boldsymbol\phi'$,
+
+$$
+\nabla_{\boldsymbol\varphi}R = \mathbf B_s^{\mathsf T}\frac{\mathbf q}{s}
+- \sum_{a}\mathbf B_a^{\mathsf T}\,\frac{\mathbf q\,\phi_s\,\partial_a\phi_s}{s^3} .
+\tag{11.11b}
+$$
+
+The stage, its check and the exported shape (`BSplineField`) all read
+(11.11a). (11.10)–(11.11b) are exact: central differences at a generic design
 agree to $10^{-5}$ (mass, compliance, displacement) and $10^{-3}$ (stress
 aggregates), on NumPy and JAX, with and without symmetry (§13.1).
 
@@ -2873,10 +2899,13 @@ iterate that meets its targets $\hat g_i$ within `check_tol` on its own
 model, or the last one. Then the check and correct of §12 runs on the
 spline shape, continuing the stage for 20 steps per round.
 
-**Keeping $\phi$ a distance.** Proposition 5.1 assumes $|\nabla\phi| = 1$
-at the surface. Coefficient updates let the slope drift, and where it falls
-toward 0, $\phi$ hovers near 0 over a region that model A then reads as
-partly filled: the level-set form of grey density. `spline.redistance`
+**Keeping $\phi_s$ a distance.** Coefficient updates let the spline's slope
+drift. Before (11.11a), where it fell toward 0, $\phi$ hovered near 0 over a
+region that model A then read as partly filled: the level-set form of grey
+density. On a test cantilever at a 150 MPa limit the stage and its check
+both read 151.6 MPa on a part whose solid was in two pieces; with (11.11a)
+the check reads 1683 MPa on that part. What follows predates (11.11a) and is
+why reinitialization, the other remedy, is off. `spline.redistance`
 resets the spline to the signed distance of its own zero set (Newton
 projection onto it within $2.5h_s$, distance transforms beyond) and moves an
 exact sphere's or cylinder's surface by less than $0.05h_s$. Applied during
@@ -2887,6 +2916,15 @@ cannot be used either: at that thickness the 5th percentile of the slope is
 below 0.7 even right after a reinitialization. The stage therefore does not
 reinitialize by default (`reinit_every=None`); the drift is reported per
 step in the history (`slope`, 5th and 95th percentiles).
+
+**Members the grid cannot see.** (11.11a) makes the model read the shape, not
+resolve it. With the stage and its check on the same 1 mm grid, MMA thinned
+members of the same cantilever until that grid under-read them: a design at
+151 MPa on 1 mm read 277, 350 and 426 MPa at 0.8, 0.625 and 0.5 mm, and
+over 2000 MPa on the body-fitted mesh (§11.3). Checked on a finer grid than
+the stage's (the default, 1 mm after 1.5 mm), the returned design read 130
+MPa on both. A stage's result needs a check on a finer grid or the
+body-fitted one.
 
 ### 11.3 The body-fitted check: 10-node tetrahedra
 
@@ -3667,13 +3705,10 @@ more along the channel than a `Fluid` can say.
   generative bracket the stage at 1.5 mm read 71–135 MPa where the shape at
   1 mm read 117–231 MPa ($\mu_\sigma$ = 1.48 to 2.38 across four rounds).
   The peaks sit at re-entrant corners against the load pad and bolt bosses
-  (design note §17). The stage also has a gap of its own: without
-  reinitialization $|\nabla\phi|$ falls well below 1 on thin members, the
-  ramp of $H(-\phi/w)$ widens to $w/|\nabla\phi|$, and the model (and the
-  check, which reads the same $\phi$) credits partial material that is not
-  in $\{\phi \le 0\}$. On a test cantilever: 152 MPa reported, 628 MPa on
-  the sharp zero level set. Normalizing the fill by $|\nabla\phi|$ is the
-  candidate fix.
+  (design note §17; measured before (11.11a), which closed the stage's
+  other gap, material credited outside $\{\phi \le 0\}$). On its own grid
+  the stage can also thin members until that grid under-reads them (§11.2):
+  a minimum member size (P2) is the candidate fix.
 - **P2. Length-scale control.** Today the length scale comes only from the
   filter. Replace it with a robust formulation (eroded, intermediate and
   dilated projections, $\eta \in \{0.5 \pm \Delta\eta\}$; Wang, Lazarov &
@@ -3857,9 +3892,10 @@ was a strict `xfail` and now passes.
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin`; `method="polynomial"` | `ad.py`, `ops.py`, `geometry.py` |
 | $r_b$, (4.2)–(4.4) | `blend` with `method="rolling-ball"`; `Ops.rolling_ball`, `_ball_centre`, `BALL_STEPS`, `FILLET_MIN_COS` | `geometry.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `edge_roots`, `QEF_TRUNCATION`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
-| (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients`; `ops.interp_bspline` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
+| (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
 | $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
 | (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
+| $\phi_s,\ s,\ \varepsilon_s$ (11.11a), (11.11b) | `spline.distance`, `slope_size`, `SLOPE_FLOOR`; `ops.bspline_distance`; `SplineShape.phi`, `.chain` | `spline.py`, `ops.py`, `backends/jax_backend.py`, `refine.py` |
 | $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
 | The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
 | §11.3 mesh: $h_t$, $\delta_w$, $\vartheta_f$; snapping; validity | `validate(size=)`, `tet_mesh(envelope=)`, `FEATURE_ANGLE`; `_snap_to_features`; `_valid`, `_move_keeping_valid` | `body_fitted.py` |
