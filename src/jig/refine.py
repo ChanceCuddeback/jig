@@ -28,6 +28,7 @@ from .optimize import verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .physics.discretize import Discretization
 from .responses import Maximize
+from .thickness import MIN_VOXELS, THIN_TOL, MinThickness
 from .threads import serial_blas
 from .topology import GenerationResult, _value, compose, generated_field, judge_check, split_stress
 
@@ -43,6 +44,17 @@ class _Given(G.Shape):
     def sdf(self, ctx, p):
         v = np.asarray(self.values, float)
         return ad.Dual(v, np.ones((1,) + v.shape))
+
+
+@dataclass(eq=False)
+class _Seeded(G.Shape):
+    """As ``_Given``, with the values' derivatives given too."""
+
+    values: object
+    seeds: object
+
+    def sdf(self, ctx, p):
+        return ad.Dual(np.asarray(self.values, float), np.asarray(self.seeds, float))
 
 
 class SplineShape:
@@ -69,6 +81,8 @@ class SplineShape:
                        for a in range(3)]
         self.values = analysis.study.initial_values()
         self.hold_weights = True
+        n = int(np.prod(self.shape))
+        self.n_design = n if symmetry is None else n // 2
 
     def slope(self, c, kappa) -> np.ndarray:
         """|grad phi_gen| at the samples within a quarter spacing of the
@@ -103,13 +117,48 @@ class SplineShape:
         slope = [B(c) for B in self.dbasis]
         size = spline.slope_size(slope)
         gen = gen / size
+        self.generated = gen, slope, size
         # What ``chain`` needs to differentiate gen / size.
         self._distance = size, [gen * s / size ** 2 for s in slope]
         shape = compose(self.part, _Given(gen), self.blend)
         p = tuple(ad.Dual(self.points[:, i]) for i in range(3))
         out = shape.sdf(EvalContext(self.values, [], NUMPY_OPS), p)
         kappa = ad.stack_grad(out, 1)[0] if out.g is not None else np.zeros_like(out.v)
-        return np.asarray(out.v, float), np.asarray(kappa, float)
+        self.kappa = np.asarray(kappa, float)
+        return np.asarray(out.v, float), self.kappa
+
+    def look(self, c, points, direction):
+        """The part's SDF at any ``points`` (N, 3), its derivative with
+        respect to the generated field there, and along ``direction``."""
+        B, *dB = spline.scattered(self.shape, self.origin, self.h, points)
+        c = np.asarray(c, float).ravel()
+        gen, slope = B @ c, [D @ c for D in dB]
+        size = spline.slope_size(slope)
+        gen = gen / size
+        along = sum(s * direction[:, a] for a, s in enumerate(slope)) / size
+        seeds = np.stack([np.ones_like(gen), along])
+        shape = compose(self.part, _Seeded(gen, seeds), self.blend)
+        p = tuple(ad.Dual(points[:, a], np.stack([np.zeros_like(gen), direction[:, a]]))
+                  for a in range(3))
+        out = shape.sdf(EvalContext(self.values, [], NUMPY_OPS), p)
+        g = ad.stack_grad(out, 2)
+        return np.asarray(out.v, float), g[0], g[1]
+
+    def chain_at(self, c, points, g) -> np.ndarray:
+        """``chain`` for gradients ``g`` with respect to the generated field
+        at any ``points``."""
+        B, *dB = spline.scattered(self.shape, self.origin, self.h, points)
+        c = np.asarray(c, float).ravel()
+        slope = [D @ c for D in dB]
+        size = spline.slope_size(slope)
+        gen = (B @ c) / size
+        out = B.T @ (g / size)
+        for D, s in zip(dB, slope):
+            out = out - D.T @ (g * gen * s / size ** 2)
+        out = out.reshape(self.shape)
+        if self.symmetry is not None:
+            out = spline.fold(out, self.symmetry)
+        return out.ravel()
 
     def chain(self, g: np.ndarray, kappa: np.ndarray) -> np.ndarray:
         """Gradients at the design last given to ``phi``."""
@@ -127,7 +176,6 @@ class SplineShape:
         response on ``z`` (label -> (n,)) if ``gradients``."""
         c = self.coefficients(z)
         phi, kappa = self.phi(c)
-        self.kappa = kappa
         ev = self.analysis.run_sdf(phi, self.geometry(c), gradients, self.hold_weights)
         grads = {}
         if gradients:
@@ -154,7 +202,7 @@ def stage_voxel(part, check_voxel: float | None) -> float:
 def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: float | None = None,
            spacing: float | None = None, check_voxel: float | None = None, check_rounds: int = 3,
            round_iters: int = 20, check_tol: float = 0.02, stress_regions: int = 8,
-           reinit_every: int | None = None, move: float = 0.05, tol: float = 0.01, verbose: bool = True,
+           min_thickness: float | None = None, reinit_every: int | None = None, move: float = 0.05, tol: float = 0.01, verbose: bool = True,
            on_event=None, run_id: str | None = None) -> GenerationResult:
     """The shape stage: optimize a smooth surface for a ``generate`` result.
 
@@ -176,6 +224,10 @@ def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: flo
     * Stress gradients leave out the samples' weights (``hold_weights``,
       theory §11.2): exact, they say that cutting the most stressed surface
       lowers the stress.
+    * Generated members are held to ``min_thickness`` mm (``thickness.py``):
+      by default the part's ``Process.min_thickness``, and at least two
+      voxels of the stage's grid, which under-reads the stress of thinner
+      ones.  0 turns it off.
     * With ``reinit_every``, every that many steps the spline is reset to
       the signed distance of its own surface (``spline.redistance``).  Off
       by default: on thin members it snaps low-slope regions and the stress
@@ -191,7 +243,7 @@ def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: flo
     emit = Emitter(listeners_from(on_event, verbose), run_id)
     settings = dict(iters=iters, voxel=voxel, spacing=spacing, check_voxel=check_voxel,
                     check_rounds=check_rounds, round_iters=round_iters, check_tol=check_tol,
-                    stress_regions=stress_regions, reinit_every=reinit_every, move=move, tol=tol)
+                    stress_regions=stress_regions, min_thickness=min_thickness, reinit_every=reinit_every, move=move, tol=tol)
     try:
         part = result.part
         emit.start("refine", {
@@ -215,16 +267,18 @@ def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: flo
 
 
 def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, spacing, check_voxel,
-            check_rounds, round_iters, check_tol, stress_regions, reinit_every, move,
-            tol) -> GenerationResult:
+            check_rounds, round_iters, check_tol, stress_regions, min_thickness,
+            reinit_every, move, tol) -> GenerationResult:
     t0 = time.time()
     part = result.part
     dm = result.design_map
     hs = float(spacing or dm.grid.h)
     voxel = float(voxel or stage_voxel(part, check_voxel))
-    if not (hs > 0 and voxel > 0 and iters >= 1 and move > 0 and (reinit_every is None or reinit_every >= 1)):
-        raise ModelError(f"refine needs positive spacing, voxel, iters, move and reinit_every; "
-                         f"got {hs}, {voxel}, {iters}, {move}, {reinit_every}")
+    if not (hs > 0 and voxel > 0 and iters >= 1 and move > 0 and (reinit_every is None or reinit_every >= 1)
+            and (min_thickness is None or 0 <= min_thickness < np.inf)):
+        raise ModelError(f"refine needs positive spacing, voxel, iters, move and reinit_every, and a "
+                         f"min_thickness of 0 or more; got {hs}, {voxel}, {iters}, {move}, "
+                         f"{reinit_every}, {min_thickness}")
 
     study = from_dict(part.to_study().to_dict())
     study.domain.voxel = voxel
@@ -243,6 +297,10 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     origin, cshape = spline.coefficient_grid(part.domain.lo, part.domain.hi, hs, axis)
     field, blend = generated_field(result.shape)
     ss = SplineShape(part, an, origin, hs, cshape, blend, axis)
+
+    if min_thickness is None:
+        min_thickness = max(part.process.min_thickness, MIN_VOXELS * voxel)
+    thin = MinThickness(ss, min_thickness) if min_thickness > 0 else None
 
     # Start: the blurred distance of the result's surface, its level shifted
     # to hold the material the result's shape holds on this grid.
@@ -264,7 +322,9 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     opt.setup(Problem(n=z.size, lo=-bound, hi=bound, objective=obj,
                       objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
                       constraints=tuple(ConstraintInfo(r.label, type(r).__name__, sense, i)
-                                        for i, r, sense in internal)))
+                                        for i, r, sense in internal)
+                      + ((ConstraintInfo("thickness", "MinThickness", ">=", len(part.constraints)),)
+                         if thin else ())))
     targets = [c_.limit for c_ in part.constraints]
     history = list(result.history)
     first = len(history)
@@ -284,10 +344,10 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         ev.require_finite(steering, grads)
         return ev, grads
 
-    def meets_targets(ev):
+    def meets_targets(ev, thickness):
         """Every constraint met on the stage's own model, within check_tol of
         its target this round."""
-        return all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
+        return thickness <= 0.0 and all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
                    for i, c_ in enumerate(part.constraints))
 
     def iterate(z, n_iters):
@@ -302,11 +362,12 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                 state["since_reinit"] = 0
                 state["reinits"].append(len(history))
             ev, grads = evaluate(z)
+            t, dt = thin.evaluate(ss.coefficients(z)) if thin else (-1.0, None)
             if state["f_ref"] is None:
                 state["f_ref"] = abs(ev.responses[obj]) or 1.0
                 state["scales"] = [reference(c_.limit, ev.responses[c_.response.label])
                                    for c_ in part.constraints]
-            if meets_targets(ev) and (best is None or sign * ev.responses[obj] < best[0]):
+            if meets_targets(ev, t) and (best is None or sign * ev.responses[obj] < best[0]):
                 best = (sign * ev.responses[obj], z.copy(), len(history))
             f0 = sign * ev.responses[obj] / state["f_ref"]
             df0 = sign * grads[obj] / state["f_ref"]
@@ -315,6 +376,9 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                 aim = targets[i], state["scales"][i]
                 g.append(normalized(sense, ev.responses[r.label], *aim))
                 dg.append(normalized_gradient(sense, grads[r.label], *aim))
+            if thin:
+                g.append(t)
+                dg.append(dt)
             dg = np.vstack(dg) if dg else np.zeros((0, z.size))
             z_new = opt.step(z, f0, df0, np.array(g, float), dg)
             change = float(np.abs(z_new - z).max())
@@ -323,7 +387,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             s = ss.slope(ss.coefficients(z), ss.kappa)
             slope = [float(v) for v in np.percentile(s, [5, 95])] if s.size else [np.nan, np.nan]
             history.append({"iter": len(history), "stage": "shape", "change": change,
-                            "slope": slope, **ev.responses})
+                            "slope": slope, **({"thin": t} if thin else {}), **ev.responses})
             emit.emit("evaluation", {"index": len(history) - 1, "round": state["round"],
                                      "stage": "shape", "grid": grid, "change": change,
                                      "responses": ev.responses,
@@ -381,7 +445,12 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     seconds = time.time() - t0
     stage = {"voxel": voxel, "spacing": hs, "n_design": int(z.size), "origin": list(origin),
              "coefficients": list(cshape), "iterations": len(history) - first, "first": first,
-             "reinits": state["reinits"], "seconds": seconds}
+             "reinits": state["reinits"], "seconds": seconds, "min_thickness": min_thickness}
+    if thin:
+        c = ss.coefficients(ss.design(generated_field(shape)[0].coefficients))
+        ss.phi(c)
+        t = thin.thinnest(c)
+        stage |= {"thinnest": t, "thick_enough": t is None or t >= (1.0 - THIN_TOL) * min_thickness}
     return replace(result, shape=shape, final=final, history=history, converged=converged,
                    message=f"{result.message}; {message}", seconds=result.seconds + seconds,
                    backend=final.backend, checks=checks,

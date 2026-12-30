@@ -529,9 +529,21 @@ class KeepIn(Interface):
 class Process(Node):
     """Manufacturing limits.  ``min_feature`` (mm) sets the density filter
     radius, which is what keeps members from getting thinner than about that
-    size.  It is raised to 1.5 voxels if smaller."""
+    size.  It is raised to 1.5 voxels if smaller.
+
+    ``min_thickness`` (mm) is the thinnest member allowed.  The shape stage
+    (``jig.refine``, ``generate(shape_stage=True)``) holds the generated
+    surface to it, and to at least two voxels of its grid.  The density stage
+    cannot: there it only raises the filter radius to it."""
 
     min_feature: float = 0.0
+    min_thickness: float = 0.0
+
+    def __post_init__(self):
+        for name in ("min_feature", "min_thickness"):
+            if not (np.isfinite(getattr(self, name)) and getattr(self, name) >= 0):
+                raise ModelError(f"Process: {name} must be a size in mm, 0 or more, "
+                                 f"not {getattr(self, name)!r}")
 
 
 @dataclass(eq=False)

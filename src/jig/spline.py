@@ -175,6 +175,28 @@ class LatticeBasis:
         return np.stack(out).reshape(lead + self.shape)
 
 
+def scattered(shape: tuple, origin, h: float, points: np.ndarray) -> list:
+    """The basis at any ``points`` (N, 3), as sparse (N, coefficients)
+    matrices: its values, then its derivatives along x, y and z."""
+    n = len(points)
+    idx, w, dw = [], [], []
+    for a in range(3):
+        i, u = _locate((points[:, a] - origin[a]) / h, shape[a], np)
+        idx.append(np.stack(i))
+        w.append(np.stack(weights(u)))
+        dw.append(np.stack(dweights(u)) / h)
+    cols = np.ravel_multi_index((idx[0][:, None, None], idx[1][None, :, None], idx[2][None, None]),
+                                shape).reshape(64, n)
+    rows = np.broadcast_to(np.arange(n), (64, n))
+    out = []
+    for deriv in (None, 0, 1, 2):
+        v = [dw[a] if a == deriv else w[a] for a in range(3)]
+        vals = v[0][:, None, None] * v[1][None, :, None] * v[2][None, None]
+        out.append(sparse.csr_matrix((vals.reshape(-1), (rows.ravel(), cols.ravel())),
+                                     shape=(n, int(np.prod(shape)))))
+    return out
+
+
 def fit(values: np.ndarray) -> np.ndarray:
     """Coefficients whose spline passes through ``values`` at the nodes
     (cubic B-spline interpolation, ``scipy.ndimage.spline_filter``).

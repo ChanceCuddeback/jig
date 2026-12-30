@@ -80,6 +80,12 @@ designs.
 
 ### New and changed
 
+* **A minimum member thickness for the shape stage**:
+  `Process(min_thickness=2.0)`, in mm, or `jig.refine(min_thickness=...)`.
+  By default members are at least two voxels of the stage's grid thick.
+  Without a minimum the stage thinned a test cantilever's member to 0.05 mm,
+  which its 1 mm grid read as 151 MPa and the body-fitted mesh as over 2000.
+  The report names the thinnest member found (events: schema 1.10).
 * **The tests run on a small machine**: 2 cores and 8 GB, about 9 minutes
   with `uv run pytest -n 2 --dist loadfile` (pytest-xdist is new in the dev
   group). The heaviest use coarser grids or meshes with the same tolerances,

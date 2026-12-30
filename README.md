@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 842 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 849 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 9 min on 2 cores, 6 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -385,18 +385,23 @@ result = jig.generate(part, check_voxel=1.0, shape_stage=True)  # stage grid 1.5
 smooth = jig.refine(result, check_voxel=1.0)                     # or refine a finished result
 ```
 
+Members are held to a **minimum thickness**: `Process(min_thickness=2.0)`
+(mm), and by default at least two voxels of the stage's grid, because
+thinner members read low there. The report names the thinnest one found. It
+is a constraint of the optimization, not a guarantee, and in the density
+stage it only widens the filter.
+
 **Judge its results on a finer grid than the stage's, or on the body-fitted
 mesh.** `generate(shape_stage=True)` runs the body-fitted check by default;
-`jig.refine` does not, so call `result.validate()`. The stage can thin
-members until its own grid no longer sees them: on a 40 mm test cantilever
-at a 150 MPa limit, with stage and check both at 1 mm, it returned a design
-at 151 MPa that read 426 MPa at 0.5 mm. At the defaults (stage 1.5 mm, check
-1 mm) it returned 7.4 g at 130 MPa, and the body-fitted check agreed; the
-density stage's shape weighed 8.9 g. An earlier version could also pass a
-part that was in two pieces, because the check read partial material outside
-the surface; that is fixed (theory §11.2, (11.11a)).
+`jig.refine` does not, so call `result.validate()`. On a 40 mm test
+cantilever at a 150 MPa limit (stage at 1 mm, checks at 0.8 mm), three runs
+returned 3.8 to 4.3 g reading 137, 149 and 150 MPa on the body-fitted mesh,
+from a density design of 8.9 g; one of them still read 180 MPa on its own
+check, and was reported as failing. Without the minimum thickness, two of
+three failed, at 227 and 1175 MPa (theory §11.2, (11.11c)). An earlier version
+could also pass a part that was in two pieces; that is fixed ((11.11a)).
 
-The figures below are from before that fix, and have not been rerun.
+The figures below are from before both changes, and have not been rerun.
 On the generative bracket the slope stayed near 1 (median 0.89), and the
 solid inside the surface agrees with the check (125 against 117 MPa; mass
 and deflection within 0.1%). There it does not pay off either. At its defaults (1.5 mm stage grid, checked at 1 mm) the best

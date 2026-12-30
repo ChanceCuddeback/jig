@@ -282,8 +282,94 @@ def test_the_stage_survives_cutting_the_part_through():
     part = dataclasses.replace(_part(), objective=jig.Minimize(jig.Mass()), monitor=[],
                                constraints=[jig.MaxVonMises(ignore_near_bcs=2.0) <= 150.0])
     result = jig.generate(part, maxiter=10, verbose=False, validate=False)
-    out = jig.refine(result, iters=8, voxel=2.5, move=0.1, verbose=False)
+    out = jig.refine(result, iters=8, voxel=2.5, move=0.1, min_thickness=0, verbose=False)
     rows = out.history[out.stage["first"]:]
     worst = max(r["max_von_mises"] for r in rows)
     assert worst > 100 * 150.0                               # it did cut it through
     assert rows[-1]["max_von_mises"] < 0.1 * worst           # and came back
+
+
+# -- minimum member thickness -------------------------------------------------------------
+
+def _plate(t, symmetry=None, tilt=0.0, at=5.0):
+    """A generated plate ``t`` mm thick across the whole domain, no interfaces."""
+    part = dataclasses.replace(_part(symmetry), interfaces=[
+        jig.LoadPad("tip", at=(37, 5, 10), normal="+z", size=(2, 2), force=(0, 0, -300), thickness=0.1)])
+    study = part.to_study()
+    study.supports = [jig.Fixed(jig.Region("wall", G.box_between((-1, -1, -1), (0.1, 11, 11))))]
+    study.domain.voxel = 1.0
+    axis = None if symmetry is None else "xyz".index(symmetry)
+    origin, cs = spline.coefficient_grid(part.domain.lo, part.domain.hi, 1.0, axis)
+    nodes = spline.node_points(origin, 1.0, cs)
+    n = np.array([np.sin(tilt), 0.0, np.cos(tilt)])
+    c = spline.fit(np.abs((nodes - [20.0, 5.0, at]) @ n) - t / 2)
+    return SplineShape(part, study.analysis("numpy"), origin, 1.0, cs, 0.0, axis), c
+
+
+@pytest.mark.parametrize("tilt", [0.0, 0.1])
+def test_min_thickness_reads_a_plate(tilt):
+    """A plate is as thick as it is, square to the grid or not, and only a
+    thinner one than asked violates the limit."""
+    from jig.thickness import MinThickness
+    for t in (1.2, 1.6, 2.5):
+        ss, c = _plate(t, tilt=tilt)
+        ss.phi(c)
+        limit = MinThickness(ss, 2.0)
+        if t < 2.0:
+            assert limit.thinnest(c) == pytest.approx(t, abs=0.1)
+            assert limit.evaluate(c)[0] > 0
+        else:
+            assert limit.thinnest(c) is None and limit.evaluate(c)[0] == -1.0
+
+
+@pytest.mark.parametrize("symmetry", [None, "y"])
+def test_min_thickness_gradient_moves_both_faces(symmetry):
+    """Raising every coefficient by e thins a plate by 2e, both faces by e
+    (one of them at the lattice's samples, the other where they look).  To
+    10%: the samples' weights are held."""
+    from jig.thickness import MinThickness
+    ss, c = _plate(1.5, symmetry, at=5.13)
+    limit = MinThickness(ss, 2.0)
+
+    def value(c, gradient=False):
+        ss.phi(c)
+        return limit.evaluate(c, gradient)
+    _, g = value(c, True)
+    e = 1e-4
+    fd = (value(c + e)[0] - value(c - e)[0]) / (2 * e)
+    assert fd > 0 and g.sum() == pytest.approx(fd, rel=0.1)
+
+
+def test_an_edge_and_a_bolt_hole_are_no_thin_members():
+    """Material tapering to an edge at the design space's wall, and the wall
+    round an interface's hole, whose thickness the interface gives."""
+    from jig.thickness import MinThickness
+    ss, c = _plate(6.0, tilt=np.pi / 3)                       # meets the walls z = 0 and 10 at 60 degrees
+    ss.phi(c)
+    assert MinThickness(ss, 3.0).evaluate(c)[0] < 0
+    ss, _ = _spline_shape("numpy", None)                      # M3 bolt, 2 mm boss
+    slab = G.box_between((-5, -5, 2.2), (45, 15, 7.8))         # 1.1 mm over the hole
+    c = spline.fit_region(slab.evaluate, ss.origin, ss.h, ss.shape)
+    ss.phi(c)
+    assert MinThickness(ss, 3.0).evaluate(c)[0] < 0
+
+
+def test_the_stage_thickens_thin_members(density_result):
+    thin = jig.refine(density_result, iters=12, voxel=1.25, min_thickness=0, verbose=False)
+    held = jig.refine(density_result, iters=12, voxel=1.25, min_thickness=3.0, verbose=False)
+    assert "thinnest" not in thin.stage and held.stage["min_thickness"] == 3.0
+    rows = held.history[held.stage["first"]:]
+    assert rows[-1]["thin"] < max(r["thin"] for r in rows[:3])
+    assert "at least 3 mm thick asked" in held.report()
+    # By default two voxels, or what the part asks if that is more.
+    out = jig.refine(density_result, iters=1, voxel=1.25, verbose=False)
+    assert out.stage["min_thickness"] == 2.5
+    part = dataclasses.replace(density_result.part, process=jig.Process(min_thickness=4.0))
+    out = jig.refine(dataclasses.replace(density_result, part=part), iters=1, voxel=1.25, verbose=False)
+    assert out.stage["min_thickness"] == 4.0
+
+
+def test_process_refuses_a_nonsense_thickness():
+    with pytest.raises(jig.ModelError, match="min_thickness"):
+        jig.Process(min_thickness=-1.0)
+    assert jig.from_dict({"type": "Process", "min_feature": 2.0}).min_thickness == 0.0    # saved before it

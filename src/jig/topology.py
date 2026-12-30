@@ -351,6 +351,11 @@ class GenerationResult:
             rows[0] += (f"\nShape stage: {s['iterations']} iterations on a {s['voxel']:g} mm grid, "
                         f"spline spacing {s['spacing']:g} mm, {s['n_design']} coefficients "
                         f"({s['seconds']:.0f} s)")
+            if s.get("min_thickness"):
+                t = s["thinnest"]
+                rows[0] += (f"\nMembers: at least {s['min_thickness']:g} mm thick asked, " + (
+                    "met" if t is None else
+                    f"{t:.2g} mm at the thinnest" + ("" if s["thick_enough"] else " (NOT MET)")))
             rows[-1] = "Responses (initial uniform density -> shape stage, finite-cell model):"
         for k in self.final.responses:
             if k in self.internal:   # regional stress constraints added by generate
@@ -674,7 +679,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     t0 = time.time()
     study = part.to_study()
     probe = Discretization(study)
-    radius = max(part.process.min_feature, 1.5 * probe.grid.h)
+    radius = max(part.process.min_feature, part.process.min_thickness, 1.5 * probe.grid.h)
     dm = DesignMap(part, probe.grid, probe.centers, radius)
     internal, hidden = split_stress(part, study, probe.centers[~dm.void], probe.grid.h,
                                     stress_regions, probe, ~dm.void)
@@ -848,7 +853,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         result = _refine(result, backend, emit, iters=stage["iters"], voxel=stage["voxel"],
                          spacing=stage["spacing"], check_voxel=check_voxel,
                          check_rounds=check_rounds, round_iters=20, check_tol=check_tol,
-                         stress_regions=stress_regions, reinit_every=None, move=0.05, tol=0.01)
+                         stress_regions=stress_regions, min_thickness=None,   # the part's own
+                         reinit_every=None, move=0.05, tol=0.01)
         grid = "shape"
     if validate:
         result.validate(None if validate is True else validate)

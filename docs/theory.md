@@ -2251,7 +2251,7 @@ $$
 \qquad
 H_{ei} = \frac{\max\big(0,\ r - \|\mathbf x_e - \mathbf x_i\|\big)}{\sum_j \max\big(0,\ r - \|\mathbf x_e - \mathbf x_j\|\big)},
 \qquad
-r = \max\big(\texttt{min\_feature},\ 1.5h\big).
+r = \max\big(\texttt{min\_feature},\ \texttt{min\_thickness},\ 1.5h\big).
 \tag{9.2}
 $$
 
@@ -2924,7 +2924,52 @@ members of the same cantilever until that grid under-read them: a design at
 over 2000 MPa on the body-fitted mesh (§11.3). Checked on a finer grid than
 the stage's (the default, 1 mm after 1.5 mm), the returned design read 130
 MPa on both. A stage's result needs a check on a finer grid or the
-body-fitted one.
+body-fitted one, and its members a minimum thickness.
+
+**Minimum member thickness** (`thickness.py`). The idea is Allaire, Jouve &
+Michailidis' (2016): from a point $\mathbf x$ of the surface, material must
+still be there at every depth $\xi \le t$ along the inward normal. The
+surface is sampled by the sub-cell centres within $w$ of it where the
+generated field decides ($\phi' > \tfrac12$), each with the share
+$a = \Lambda(\phi_{\text{gen}}/w)$ of its area (Proposition 5.1), moved onto
+it, and looked down from in steps of at most $w$:
+
+$$
+\mathbf y_{ij} = \mathbf x_i - \xi_j\mathbf n_i,\qquad
+g_t = \frac{1}{0.1}\left(\frac{\sum_{i,j} a_i\,\big(o_{ij}\,\phi(\mathbf y_{ij})/t\big)^8}{K\sum_i a_i}\right)^{1/8} - 1 \le 0 ,
+\tag{11.11c}
+$$
+
+with $K$ depths. $o_{ij}$ is 1 where a member has ended: $\phi(\mathbf
+y_{ij}) > 0$, outside every interface's void (a hole's wall is as thick as
+the interface says), and leaving through a face within 45° of parallel to
+the one looked from, $-\nabla\phi\cdot\mathbf n_i > \cos 45°$ (beyond that it
+is an edge). Else it is 0. The gradient moves both faces, through (11.11b):
+
+$$
+\mathrm d\phi(\mathbf y_{ij}) = \phi'(\mathbf y_{ij})\,\mathrm d\phi_{\text{gen}}(\mathbf y_{ij})
+- \nabla\phi(\mathbf y_{ij})\cdot\mathbf n_i\;\mathrm d\phi_{\text{gen}}(\mathbf x_i) .
+\tag{11.11d}
+$$
+
+It leaves out the turning of $\mathbf n_i$ and the change of $a_i$; with the
+latter, the way to have no thin member would be to cut it, as with the
+stress weights above. On a plate it is within 10% of a central difference.
+
+$t$ is the part's `Process.min_thickness`, and at least two voxels of the
+stage's grid. (11.11c) is a mean near its worst point, not a guarantee, so
+the result reports the thinnest member found, between faces within 25° of
+parallel, and whether it is within 10% of $t$. The design above that read
+151 MPa at 1 mm had a neck 0.05 mm thick. On the same cantilever (stage 1
+mm, check 0.8 mm, three check rounds, 60, 75 and 90 first steps):
+
+| | Returned, at 0.8 mm (limit 150 MPa) | Body-fitted |
+|---|---|---|
+| No minimum | 4.43 g, 281 MPa; 5.74 g, 130 MPa; 4.42 g, 263 MPa | 1175, 87, 227 MPa |
+| $t$ = 2 mm | 4.10 g, 137 MPa; 3.78 g, 151 MPa; 4.26 g, 180 MPa | 137, 149, 150 MPa |
+
+The density stage has no such constraint: there $t$ only raises the filter
+radius (9.2).
 
 ### 11.3 The body-fitted check: 10-node tetrahedra
 
@@ -3706,10 +3751,10 @@ more along the channel than a `Fluid` can say.
   1 mm read 117–231 MPa ($\mu_\sigma$ = 1.48 to 2.38 across four rounds).
   The peaks sit at re-entrant corners against the load pad and bolt bosses
   (design note §17; measured before (11.11a), which closed the stage's
-  other gap, material credited outside $\{\phi \le 0\}$). On its own grid
-  the stage can also thin members until that grid under-reads them (§11.2):
-  a minimum member size (P2) is the candidate fix.
-- **P2. Length-scale control.** Today the length scale comes only from the
+  other gap, material credited outside $\{\phi \le 0\}$, and (11.11c), which
+  keeps members thick enough for its grid to read).
+- **P2. Length-scale control.** The shape stage has a minimum thickness
+  (11.11c); in the density stage the length scale comes only from the
   filter. Replace it with a robust formulation (eroded, intermediate and
   dilated projections, $\eta \in \{0.5 \pm \Delta\eta\}$; Wang, Lazarov &
   Sigmund 2011). This guarantees minimum solid and void sizes, and that
@@ -3896,6 +3941,7 @@ was a strict `xfail` and now passes.
 | $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
 | (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
 | $\phi_s,\ s,\ \varepsilon_s$ (11.11a), (11.11b) | `spline.distance`, `slope_size`, `SLOPE_FLOOR`; `ops.bspline_distance`; `SplineShape.phi`, `.chain` | `spline.py`, `ops.py`, `backends/jax_backend.py`, `refine.py` |
+| $t,\ g_t$ (11.11c), (11.11d) | `Process.min_thickness`, `refine(min_thickness=...)`; `MinThickness`, `P_THIN`, `THIN_TOL`, `FACING`, `OPPOSITE`, `MIN_VOXELS`; `SplineShape.look`, `.chain_at`; `spline.scattered` | `interfaces.py`, `thickness.py`, `refine.py`, `spline.py` |
 | $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
 | The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
 | §11.3 mesh: $h_t$, $\delta_w$, $\vartheta_f$; snapping; validity | `validate(size=)`, `tet_mesh(envelope=)`, `FEATURE_ANGLE`; `_snap_to_features`; `_valid`, `_move_keeping_valid` | `body_fitted.py` |
@@ -3921,6 +3967,7 @@ was a strict `xfail` and now passes.
 
 ## 15. References
 
+- Allaire, G., Jouve, F., Michailidis, G. (2016). Thickness control in structural optimization via a level set method. *Struct. Multidisc. Optim.* 53, 1349–1382.
 - Ames Research Staff (1953). Equations, tables, and charts for compressible flow. *NACA Report 1135*.
 - Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
 - Back, L. H., Massier, P. F., Gier, H. L. (1965). Convective heat transfer in a convergent-divergent nozzle. *JPL Technical Report 32-415 (Revision 1)*.

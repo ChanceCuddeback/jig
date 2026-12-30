@@ -473,6 +473,17 @@ stage and check both at 1 mm unless stated.
     help at the defaults: every 5 steps, no round passed (6.11 g, 306 MPa); every
     20, 7.43 g against 7.36 g. It stays off, which settles
     Decision 4. The bracket of item 9 has not been rerun.
+12. **Minimum member thickness (2026-12-30).** Item 11's remaining gap is a
+    neck: 0.05 mm thick in the design that read 151 MPa at 1 mm. The stage now
+    holds members to `Process.min_thickness` and at least two of its voxels
+    (theory (11.11c)), and its results agree between grids: 140 steps at 1 mm
+    with a 2 mm minimum gave 2.94 g reading 150, 146 and 156 MPa at 1, 0.8
+    and 0.625 mm, and 151 MPa body-fitted. Counting every exit from the
+    material did not work: the walls of bolt holes, which the interfaces
+    fix, and slanted edges at the design space's walls dominated, and mass
+    crept up against limits nothing could meet. At the default 1.5 mm this
+    10 mm deep part has a floor of about 162 MPa on the stage's grid,
+    with or without the limit, so its rounds do not settle there.
 
 ## References
 
