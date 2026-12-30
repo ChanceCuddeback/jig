@@ -127,9 +127,9 @@ def test_density_gradients_match_finite_differences():
         g = ev.gradients[lab]
         for e in [*mixed[:2], int(np.argmax(np.abs(g)))]:
             rp, rm = rho.copy(), rho.copy()
-            rp[e] += 1e-6
-            rm[e] -= 1e-6
-            fd = (an.run_density(rp, False).responses[lab] - an.run_density(rm, False).responses[lab]) / 2e-6
+            rp[e] += 1e-4       # 1e-6 leaves the solver's round-off at 5e-5 to 3e-4 of the smallest
+            rm[e] -= 1e-4
+            fd = (an.run_density(rp, False).responses[lab] - an.run_density(rm, False).responses[lab]) / 2e-4
             assert g[e] == pytest.approx(fd, rel=1e-4, abs=1e-6 * np.abs(g).max()), (lab, e)
 
 
