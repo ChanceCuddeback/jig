@@ -28,7 +28,16 @@ from .physics.fem import VON_MISES, StressMeasure, shape_functions
 @dataclass(eq=False)
 class Region(Node):
     """A named region of space selected by a shape (not by face IDs), so it
-    survives any change in the part's topology."""
+    survives any change in the part's topology.
+
+    It does not follow a change in the part's *dimensions*.  The grid nodes
+    inside ``selector`` are picked once, when an analysis is prepared, so a
+    Param with bounds in it raises ``ModelError``: the optimizer would move
+    the part and leave the region behind.  Place it with plain numbers, or
+    Params without bounds, where it suits every value the bounds allow.
+    Running with another value of such a Param is refused too; build the
+    study with that value instead.  The same holds for
+    ``StressResponse.within`` and ``Inclusion.shape``."""
 
     name: str
     selector: Shape

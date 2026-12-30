@@ -451,7 +451,11 @@ smallest $\phi_{\text{sel}}$ over the nodes, the region selects every node
 with $\phi_{\text{sel}} \le d + 0.01h$, so two layers that are within
 $0.01h$ of equally near are both taken. With symmetry (§3.5), this
 fallback searches both halves together. (`Discretization._select`,
-`tests/test_regions.py`.)
+`tests/test_regions.py`.) The selection is made once, before the design
+moves, and so are the `within` masks (§8.2) and the inclusion fills (§5.5).
+None of them may depend on a design parameter: the node set would jump as
+the region crossed a layer, and has no derivative. A study where one does
+is refused (`placing_params`).
 
 ### 3.5 Mirror symmetry
 

@@ -1,10 +1,11 @@
 """Backend-independent discretization of a Study.
 
 Everything here depends only on the analysis domain and the boundary-
-condition regions, never on design-parameter values, so it is computed once
-per Study (in NumPy) and shared by every analysis backend: the voxel grid,
-element centres, element DOF map, fixed DOFs, the load vector, region node
-sets, and the constant matrices of the two material models (see ``fem.py``):
+condition regions, never on design-parameter values (``placing_params``
+refuses a study where it would), so it is computed once per Study (in NumPy)
+and shared by every analysis backend: the voxel grid, element centres,
+element DOF map, fixed DOFs, the load vector, region node sets, and the
+constant matrices of the two material models (see ``fem.py``):
 
 * the **finite-cell** model for explicit shapes (``Analysis.run``): sub-cell
   stiffness basis ``K_sub``, sub-cell sample points and their ``D B``;
@@ -50,6 +51,46 @@ def load_case_names(loads, conditions=()) -> list[str]:
         raise ModelError(f"loads on {unnamed} have no load case, but others do "
                          f"({sorted(set(n for n in names if n))}); give every load case=...")
     return list(dict.fromkeys(names))
+
+
+def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
+    """The Params that place what the discretization evaluates once: support,
+    load and response regions, ``within`` shapes and inclusions.  Name ->
+    (the value they are placed with, the places that use it).
+
+    Refuses a design variable there: the geometry would move and the region
+    stay behind, silently.  Moving it along is no option either: a region
+    picks whole grid nodes, so it would jump from layer to layer and have no
+    gradient.  Params are matched by name, as everywhere (``Node.params``)."""
+    where = [(f"support region {s.region.name!r}", s.region) for s in study.supports]
+    where += [(f"load region {ld.region.name!r}", ld.region) for ld in study.loads]
+    where += [(f"response {r.label!r}", r) for r in study.responses()]
+    where += [(f"inclusion {i.name!r}", i.shape) for i in study.inclusions]
+    design = {p.name: p for p in study.design_params()}
+    values = study.initial_values()
+    used: dict[str, tuple[float, list[str]]] = {}
+    moving, clashes = {}, []
+    for place, node in where:
+        for p in node.params():
+            value, places = used.setdefault(p.name, (values.get(p.name, p.value), []))
+            if place not in places:       # one region may carry several loads
+                places.append(place)
+            if p.bounds is not None or p.name in design:
+                moving[p.name] = design.get(p.name, p)
+            elif p.value != value:
+                clashes.append(f"Param {p.name!r} ({value:g} and {p.value:g}, in {place})")
+    if moving:
+        lines = "; ".join(f"Param {n!r} (bounds {tuple(p.bounds)}) places {', '.join(used[n][1])}"
+                          for n, p in moving.items())
+        raise ModelError(f"{lines}.  Support, load and response regions, within shapes and "
+                         "inclusions are fixed on the grid before the design moves, so they would "
+                         "stay behind when a Param with bounds changes.  Place them with a plain "
+                         "number or an unbounded Param of another name, where they suit every "
+                         "value the bounds allow")
+    if clashes:
+        raise ModelError(f"two values for one name: {'; '.join(clashes)}.  Params are matched by "
+                         "name: use one Param object, or give them different names")
+    return used
 
 
 def remote_nodal_forces(pts: np.ndarray, point, force, moment) -> np.ndarray:
@@ -169,6 +210,7 @@ def past_domain(shape, values: dict, domain, spacing: float | None = None) -> li
 class Discretization:
     def __init__(self, study: "Study"):
         self.study = study
+        self.placing_params = placing_params(study)    # refuses design variables
         self.material = study.material
         dom = study.domain
         lo, hi = np.array(dom.lo), np.array(dom.hi)

@@ -225,6 +225,7 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
 
 def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
               check_voxel=None, check_rounds=2, check_tol=0.02) -> OptResult:
+    an = study.analysis(backend)   # first: it refuses bounded Params that only place regions
     params = study.design_params()
     if not params:
         raise ModelError("no design parameters: give some Params bounds=(lo, hi)")
@@ -233,7 +234,6 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
     hi = np.array([p.bounds[1] for p in params], float)
     span = hi - lo
     fixed_vals = study.initial_values()
-    an = study.analysis(backend)
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
     obj_label = study.objective.response.label
     history: list[dict] = []
