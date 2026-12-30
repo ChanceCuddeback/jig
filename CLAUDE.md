@@ -8,7 +8,7 @@ manual for all the math.
 
 ```bash
 uv sync                      # install (Python 3.13 via uv)
-uv run pytest -q -n 2 --dist loadfile   # full suite, ~9 min on 2 cores, 6 GB
+uv run pytest -q -n 2 --dist loadfile   # full suite, ~5 min on 2 cores, 3 GB
 uv run pytest -q -m smoke -n 2 --dist loadfile   # the smoke tests CI runs on dev, ~1.5 min
 uv run pytest --cov          # ... with coverage (config in pyproject.toml)
 uv run scripts/test_report.py               # full suite + report in reports/tests/ (gitignored)

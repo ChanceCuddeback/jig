@@ -194,6 +194,15 @@ def test_invalid_orthotropic_constants_are_refused():
         dataclasses.replace(ORTHO, compressive_strength=(60.0, 50.0))
 
 
+@pytest.mark.parametrize("card, flat, upright", [
+    ("PLA_FFF", 52.5, 33.1), ("NYLON_FFF", 63.1, 23.0), ("NYLON_FFF_WET", 34.3, 13.7)])
+def test_print_cards_fail_at_their_data_sheets_strengths(card, flat, upright):
+    """Pulled along the layers and across them, with the build along x."""
+    m = getattr(jig.materials, card).oriented(raster="y", build="x")
+    for axis, X in ((0, upright), (1, flat), (2, flat)):
+        assert _index(m, X * np.eye(6)[axis]) == pytest.approx(1.0)
+
+
 def test_pla_card_is_a_stable_material_and_says_it_is_provisional():
     pla = jig.materials.PLA_FFF_UNIDIRECTIONAL
     assert "PROVISIONAL" in pla.name

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+* Material cards for prints, from makers' data sheets: `PLA_FFF`, `NYLON_FFF`
+  (PA6/66, dry) and `NYLON_FFF_WET` (water-soaked).
+
 ### Removed
 
 jig is now for printed, bolted brackets. Commit `9f40958` is the last with

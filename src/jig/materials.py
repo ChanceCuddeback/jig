@@ -308,3 +308,50 @@ PLA_FFF_UNIDIRECTIONAL = OrthotropicMaterial(
     E=(3_680.0, 3_430.0, 3_430.0), nu=(0.34, 0.34, 0.34),
     G=(1_500.0, 1_500.0, 3_430.0 / (2 * 1.34)), density=1_240.0,
     strength=(47.0, 30.0, 30.0), shear_strength=(30.0 / 3 ** 0.5,) * 3)
+
+
+def _flat_print(name: str, E, X, *, nu: float, density: float,
+                compressive=None) -> OrthotropicMaterial:
+    """A solid (100% infill) FFF print from a data sheet that tests flat (XY)
+    and upright (Z) bars: ``E`` and ``X`` are the two moduli and strengths.
+    Its layers cross at +-45 degrees, so directions 1 and 2 are alike.
+
+    Assumed, because no data sheet states them: the shear moduli are those of
+    an isotropic material with the lower modulus of the two directions, and
+    the shear strengths are the weaker direction's strength over sqrt(3).
+    """
+    (e, ez), (x, xz) = E, X
+    soft = min(e, ez)
+    return OrthotropicMaterial(
+        name, E=(e, e, ez), nu=(nu,) * 3, G=(e / (2 * (1 + nu)),) + (soft / (2 * (1 + nu)),) * 2,
+        density=density, strength=(x, x, xz),
+        shear_strength=(x / 3 ** 0.5,) + (min(x, xz) / 3 ** 0.5,) * 2,
+        compressive_strength=compressive)
+
+
+# Printed PLA and nylon.  Short-term strengths at room temperature, means of a
+# few bars on the maker's printer at its best settings: a print of yours can be
+# weaker, above all across its layers, and both creep under a load that stays.
+#
+# PLA: UltiMaker PLA data sheet v5.00 (ASTM D3039, 0.15 mm layers, 100% infill).
+#   Flat bar 3250 MPa, yields at 52.5 MPa; upright bar 3071 MPa, breaks at
+#   33.1 MPa without yielding.  Softens at 59 degC (glass transition).
+#   Compression: Brischetto & Torre 2020, American J. Eng. Appl. Sci. 13(4),
+#   563-583: 82.9 MPa at the end of the linear range, one print direction; the
+#   other had not yielded when the machine reached its limit.  Used for all
+#   three axes.  Poisson's ratio 0.35 is assumed.
+PLA_FFF = _flat_print("PLA, FFF print (UltiMaker data sheet v5.00)", (3_250.0, 3_071.0), (52.5, 33.1),
+                      nu=0.35, density=1_240.0, compressive=(82.9,) * 3)
+# Nylon, room dry: UltiMaker Nylon (PA6/66) data sheet v5.00, tested as PLA was.
+#   Flat bar 2331 MPa, yields at 63.1 MPa; upright bar 2300 MPa, breaks at
+#   23.0 MPa.  The sheet does not state the bars' moisture.
+# Nylon, wet: Polymaker PolyMide CoPA (PA6/66) data sheet v5.4 (ISO 527),
+#   annealed bars after 48 h in water at 60 degC (6.2% moisture): 724 and
+#   660 MPa, 34.3 and 13.7 MPa.  The worst case; a part in room air ends up in
+#   between, so check a design with both.
+#   Neither sheet has a compressive strength, so the tensile one is used for
+#   both, which is on the safe side.  Poisson's ratio 0.39 is assumed.
+NYLON_FFF = _flat_print("Nylon PA6/66, FFF print, dry (UltiMaker data sheet v5.00)", (2_331.0, 2_300.0),
+                        (63.1, 23.0), nu=0.39, density=1_140.0)
+NYLON_FFF_WET = _flat_print("Nylon PA6/66, FFF print, water-soaked (Polymaker CoPA data sheet v5.4)",
+                            (724.0, 660.0), (34.3, 13.7), nu=0.39, density=1_120.0)

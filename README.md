@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 732 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 735 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 5 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -768,7 +768,15 @@ A study's `material` is any `ElasticMaterial`:
   lie along grid axes. For a planar FFF print,
   1 is the raster direction, 2 is across the rasters and 3 is the build
   direction. `material.oriented(raster="x", build="z")` places them.
-  `jig.materials.PLA_FFF_UNIDIRECTIONAL` is a **provisional** PLA card,
+  The cards for printed parts are `PLA_FFF`, `NYLON_FFF` (PA6/66, dry) and
+  `NYLON_FFF_WET` (soaked: a quarter to a third of the stiffness, about half
+  the strength), from makers' data sheets for flat and upright bars at 100%
+  infill; the shear strengths and Poisson's ratios are assumed
+  (`materials.py` says which). Check a nylon part with both nylon cards: in
+  room air it ends up between them. The strengths are short-term: jig has no
+  creep, and both plastics creep under a load that stays.
+  `jig.materials.PLA_FFF_UNIDIRECTIONAL` is an older, **provisional** card for
+  a print with all rasters in one direction,
   meant to follow Song et al. (2017) but not checked against the paper:
   some values are attributed to it by secondary sources, others are assumed
   (see the comment in `materials.py`). Treat its strengths as placeholders
