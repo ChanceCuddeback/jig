@@ -62,6 +62,9 @@ WASHER = {"M3": (7.0, 0.5), "M4": (9.0, 0.8), "M5": (10.0, 1.0), "M6": (12.0, 1.
 # Drive socket outside diameter for a hex head, mm (estimates; see above).
 SOCKET_OD = {"M3": 11.0, "M4": 12.0, "M5": 13.0, "M6": 16.0, "M8": 19.0, "M10": 23.0, "M12": 25.0}
 
+# Hex head width across flats, mm (ISO 4017).
+HEX_FLATS = {"M3": 5.5, "M4": 7.0, "M5": 8.0, "M6": 10.0, "M8": 13.0, "M10": 16.0, "M12": 18.0}
+
 ACCESS_MARGIN = 2.0   # diametral clearance round the head and tool path, mm
 
 # ISO 261 coarse thread pitch, mm.
@@ -132,6 +135,19 @@ class Fastener(Node):
     def bearing_diameter(self) -> float:
         """Outside diameter of what presses on the seat."""
         return WASHER[self.size][0] if self.washer else self.head_diameter
+
+    @property
+    def bearing_area(self) -> float:
+        """The annulus (mm^2) the head or washer presses on, round the
+        clearance hole.  A hex head counts as the circle inside its flats.
+        The chamfer under a head, which leaves it a little less, is not
+        counted."""
+        if self.countersunk:
+            raise ModelError("a countersunk head bears on its cone, not on a flat annulus")
+        d = self.bearing_diameter
+        if self.head == "hex" and not self.washer:
+            d = HEX_FLATS[self.size]
+        return math.pi / 4 * (d ** 2 - self.clearance ** 2)
 
     @property
     def tool(self) -> float:

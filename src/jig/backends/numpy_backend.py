@@ -35,6 +35,7 @@ import numpy as np
 
 from .. import ad, kernels
 from ..expr import EvalContext
+from ..joints import JointResponse
 from ..ops import NUMPY_OPS, in_blocks
 from ..physics.base import INPUTS, Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
@@ -350,24 +351,49 @@ def _reaction(an, r):
     """R = l . (F - K u) + offset on the held and spring DOFs (theory
     (7.5)), K without the springs.  The springs do not depend on the design,
     so with K_ff lam = -(K l)_f (K_ff with them),
-    dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a).  With thermal strain F
-    includes its load f_th, whose own partials are explicit ones."""
-    fem, d, expansion = an.fem, an.discretization, an.elastic.expansion
-    c = d.response_cases(r)[0]
-    u = fem.u[c]
-    l = d.reaction_vector(r.region, r.direction, getattr(r, "about", None))
-    F, grads = an.elastic.external(an.states)[c], {"scale": -fem.contract(l, u)}
-    if "force_input" in an.states:
-        grads["force_input"] = an.state_rows("force_input", [c], l)
+    dR/ds = -l . (dK/ds) u - lam . (dK/ds) u (7.5a)."""
+    l = _reaction_vector(an, r)
+    c = an.discretization.response_cases(r)[0]
+    residual, partials = _support_forces(an, c)
+    return l @ residual + r.offset, partials(l), None
+
+
+def _reaction_vector(an, r):
+    return an.discretization.reaction_vector(r.region, r.direction, getattr(r, "about", None))
+
+
+def _support_forces(an, c):
+    """F - K u of load case ``c``, and the function that gives the partials of
+    l . (F - K u).  With thermal strain F includes its load f_th, whose own
+    partials are explicit ones."""
+    fem, expansion, u = an.fem, an.elastic.expansion, an.fem.u[c]
+    F = an.elastic.external(an.states)[c]
     if expansion is not None:
         kind, T = an.model.kind, an.states["temperature"][[c]]
         F = F + expansion.load(kind, an.model.scale, T)[0]
-        ds, dT = expansion.load_vjp(kind, an.model.scale, T, l[None])
-        grads["scale"] = grads["scale"] + ds
-        grads["temperature"] = an.state_rows("temperature", [c], dT)
-    value = l @ (F - fem.apply(u)) + r.offset
-    grads["displacement"] = an.state_rows("displacement", [c], -fem.apply(l))
-    return value, grads, None
+
+    def partials(l):
+        grads = {"scale": -fem.contract(l, u)}
+        if "force_input" in an.states:
+            grads["force_input"] = an.state_rows("force_input", [c], l)
+        if expansion is not None:
+            ds, dT = expansion.load_vjp(kind, an.model.scale, T, l[None])
+            grads["scale"] = grads["scale"] + ds
+            grads["temperature"] = an.state_rows("temperature", [c], dT)
+        grads["displacement"] = an.state_rows("displacement", [c], -fem.apply(l))
+        return grads
+    return F - fem.apply(u), partials
+
+
+@NumpyBackend.implements(JointResponse)
+def _joint(an, r):
+    """A function of reactions (theory §9.1): its partials are those of one
+    reaction, weighted by the function's derivatives."""
+    c = an.discretization.response_cases(r)[0]
+    residual, partials = _support_forces(an, c)
+    ls = np.stack([_reaction_vector(an, q) for q in r.reactions()])
+    value, weights = r.combine(ls @ residual)
+    return value, partials(weights @ ls), None
 
 
 @NumpyBackend.implements(MaxVonMises)

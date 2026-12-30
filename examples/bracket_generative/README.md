@@ -225,6 +225,16 @@ same within the scatter of the correction rounds (in v0.3 it was 4.8%
 lighter, 71.3 g against 74.9 g). Bolt springs cost 15% per solve, and the
 four reaction limits another 13% (measured in v0.3).
 
+**The PLA bracket on bolts (`--material pla --mount bolts`) slips by jig's joint checks**, which the
+example does not run. At `--quick` size its 600 N preload is taken to creep
+to 300 N, and `jig.Joint(bolts).checks(material)` reads 380 N needed
+per bolt against 300 / 1.5 = 200 N (friction 0.2, voxel check at 2.5 mm).
+The seats (15 MPa of 31 allowed) and the bolts (33 MPa of 387) are fine. The
+upper faces keep 128 N of the 100 N asked for, but the body-fitted check
+reads 75 N, so they fail too. Tightening to 1200 N passes every check without a washer
+(380 N of 400, seats 28.6 MPa of 31.3), but only just; 1500 N on ISO 7089
+washers passes with room (365 N of 500, seats 19.7 MPa).
+
 ## Printed in PLA
 
 `--material pla` makes the same bracket in FFF PLA

@@ -79,6 +79,10 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $F_{\text{pre}},\ \hat{\mathbf n}$ | A screw's or bolt's preload, and a heat-set insert's axis (§9.1) |
 | $k_b,\ E_{\text{bolt}},\ \Phi,\ F_A$ | A bolt's axial stiffness and modulus, the joint's load factor, and the load pulling the joint apart (§9.1) |
 | $d_n,\ d_3,\ A_N,\ A_3,\ A_s$; $L_{\text{grip}},\ l_{\text{head}},\ l_{\text{end}}$ | A bolt's nominal and minor diameters, their areas, its stress area; clamp length and head and nut substitute lengths (9.1a) |
+| $\chi,\ S_{\text F},\ \mu_{\text f}$ | Fraction of the preload left after creep, a joint's safety factor, friction of the part on the wall (§9.1) |
+| $\Delta T_i,\ \Delta F_i,\ \mathbf F_{\parallel i},\ M_{\perp i},\ \pi_i$ | What the load adds to bolt $i$'s tension and takes off its clamp force, its face's shear and moment, and its preload over the mean (§9.1) |
+| $p_i,\ A_{\text{bear}},\ \sigma_i,\ \sigma_{\text{proof}},\ L_{\text{boss}}$ | Mean pressure under a head, its annulus, a bolt's mean stress, the proof stress, the boss's depth (9.1b) |
+| $F_{\text{need}}$; $\dot{\mathbf x},\ \dot\vartheta,\ \bar v_i,\ a_i,\ b_i$ | Least preload that holds the joint; its slipping motion, and the mean, centre and rim speeds of face $i$'s bore edge (9.1c)–(9.1e) |
 | $\tilde{\mathbf K},\ \mathcal H$ | Full stiffness matrix with no supports applied, and the set of held DOFs (7.5) |
 | $d_{\text{cl}},\ d_{\text{head}},\ d_{\text{bear}},\ d_{\text{tool}}$ | A bolt's clearance hole, head, bearing (head or washer) and tool diameters (§9.1) |
 | $t_{\text{boss}},\ t_{\text{seat}}$ | Boss wall round the clearance hole, and least margin round the bearing face (§9.1) |
@@ -1877,6 +1881,141 @@ $$
   stainless) times the stress area $A_s$ of ISO 898-1. `BoltHole.tension()`
   is limited against it, and `clamp()` against a residual clamp force
   above zero.
+
+  **The joint's checks** (`BoltHole.checks`, `jig.Joint.checks`). A joint in
+  plastic can fail in four ways. Each is a function of reactions (7.5), so
+  its sensitivity is (7.5a) with $\boldsymbol\gamma$ the sum of the
+  reactions' $\boldsymbol\gamma$, weighted by the function's derivatives.
+  Let bolt $i$ have the preload $F_{\text{pre},i}$. The load adds
+  $\Delta T_i$ to its tension, takes $\Delta F_i$ off its face's clamp
+  force, and puts the shear $\mathbf F_{\parallel i}$ and the moment
+  $M_{\perp i}$ (about the bolt's axis) on its face.
+
+  *What is left of the preload.* Plastic creeps under the head, and the
+  bolt, which is much stiffer, hardly follows, so the preload falls to
+  $\chi F_{\text{pre},i}$. The joint is judged at both ends of its life:
+  the head's pressure and the bolt at $F_{\text{pre}}$, slip and opening at
+  $\chi F_{\text{pre}}$. The default $\chi = 0.5$ (`preload_left`) is what
+  screws driven into unfilled PA6 kept after 100 h at 20 °C and 50%
+  humidity: about 0.5 kN of 1 kN. At 80 °C they kept a quarter (Tome 2000,
+  §5.5.2). Those are plastic threads, not a clamped boss, and the preload
+  goes on falling after 100 h. For printed PLA the one test found measures
+  torque: M6 bolts loosened at 3.3% less than they were tightened with
+  after 7 days at 23 °C (Amza et al. 2021, two PLA samples), and a torque is
+  not a clamp force. So for PLA $\chi = 0.5$ is an assumption, probably on
+  the safe side at room temperature and unproven near its softening at
+  59 °C.
+
+  *Crushing.* The mean pressure and the bolt's mean stress are
+
+$$
+p_i = \frac{F_{\text{pre},i} + \Delta T_i}{A_{\text{bear}}} \le \frac{X^{\text{c}}}{S_{\text F}},
+\quad A_{\text{bear}} = \tfrac{\pi}{4}\big(d_{\text{bear}}^2 - d_{\text{cl}}^2\big),
+\qquad
+\sigma_i = \frac{F_{\text{pre},i} + \Delta T_i}{A_s} \le \frac{\sigma_{\text{proof}}}{S_{\text F}} .
+\tag{9.1b}
+$$
+
+  $X^{\text{c}}$ is the strength in compression along the bolt's grid axis,
+  read off the failure index (8.1), so a material without a compressive
+  strength is judged with its tensile one. A hex head counts as the circle
+  inside its flats. If $F_{\text{pre}}$ alone breaks either limit, no shape
+  of the part can pass, and `checks` raises `ModelError` instead of
+  returning constraints. A `Part` does so where the pressure is over
+  $X^{\text{c}}$ itself.
+
+  *Opening.* The face must stay shut under $S_{\text F}$ times the load,
+  $S_{\text F}\,\Delta F_i \le \chi F_{\text{pre},i}$, which `clamp_left`
+  states as a clamp force $\ge \chi F_{\text{pre},i}(1 - 1/S_{\text F})$.
+
+  *Slip.* Write it as a preload that is needed, rather than as shear over
+  friction, whose denominator vanishes and turns negative as the joint
+  opens. One bolt in shear needs
+
+$$
+F_{\text{need}} = \frac{|\mathbf F_\parallel|}{\mu_{\text f}} + \Delta F
+\ \le\ \frac{\chi F_{\text{pre}}}{S_{\text F}} ,
+\tag{9.1c}
+$$
+
+  which is the statement that $S_{\text F}$ times the load does not slip,
+  and grows steadily through $\Delta F = \chi F_{\text{pre}}$, where the
+  face opens. The share of the friction in use is
+  $S_{\text F}F_{\text{need}}/(\chi F_{\text{pre}})$.
+
+  A joint slips as a group: friction at a face that has reached its limit
+  stays there while the others take more. At fixed clamp forces that is
+  perfect plasticity, so limit analysis applies. Let the wall-plane motion of
+  the part be a velocity $\dot{\mathbf x}$ and a rate of turn
+  $\dot\vartheta$, let $\mathbf F_\parallel$ and $M_\perp$ be the faces'
+  total force and moment, and $\pi_i$ the bolts' preloads over their mean.
+  The joint holds if no motion gains more work from the load than friction
+  takes up, and it must stay shut:
+
+$$
+F_{\text{need}} = \max\left(\max_i \frac{\Delta F_i}{\pi_i},\ \
+\max_{\dot{\mathbf x},\,\dot\vartheta}
+\frac{\mathbf F_\parallel\cdot\dot{\mathbf x} + M_\perp\dot\vartheta + \mu_{\text f}\sum_i \Delta F_i\,\bar v_i}
+{\mu_{\text f}\sum_i \pi_i\,\bar v_i}\right).
+\tag{9.1d}
+$$
+
+  $\bar v_i(\dot{\mathbf x}, \dot\vartheta)$ is the mean speed of the face's
+  friction. Friction is put on the edge of the bore, a circle of radius
+  $d_{\text{cl}}/2$. A convex function's mean over a circle grows with the
+  radius, so any pressure spread evenly round the bolt resists turning at
+  least as well. With $a_i$ the speed of the circle's centre and
+  $b_i = |\dot\vartheta| d_{\text{cl}}/2$,
+
+$$
+\bar v_i = \tfrac{2}{\pi}(a_i + b_i)\,E(m_i), \qquad m_i = \frac{4 a_i b_i}{(a_i + b_i)^2},
+\tag{9.1e}
+$$
+
+  with $E$ the complete elliptic integral of the second kind of parameter
+  $m_i$. For one bolt without a moment (9.1d) is (9.1c). Where every face is
+  shut, the motions whose quotient exceeds a given value form a convex
+  cone, so the maximum has no rivals; `least_preload` climbs to it from the
+  best of 401 directions. By the envelope theorem the derivatives are the
+  quotient's at the maximizing motion held fixed:
+  $\dot{\mathbf x}/(\mu_{\text f}\sum\pi_i\bar v_i)$ with respect to
+  $\mathbf F_\parallel$, $\dot\vartheta/(\mu_{\text f}\sum\pi_i\bar v_i)$ to
+  $M_\perp$ and $\bar v_i/\sum\pi_j\bar v_j$ to $\Delta F_i$. They are exact,
+  with kinks where the two branches meet and at zero shear, where the
+  derivative with respect to the shear is taken as 0.
+
+  `Joint(bolts).checks` judges the group. `bolt.checks` is (9.1d) for one
+  bolt with the shear the elastic analysis gives it. If every bolt passes
+  alone, the group passes, because those shears balance the load; the
+  reverse does not hold.
+
+  *A joint that may slip* (`slips=True`) drops the slip check. The bolt then
+  carries its shear, $\sqrt{\sigma_i^2 + 3(|\mathbf F_{\parallel i}|/A_s)^2}
+  \le \sigma_{\text{proof}}/S_{\text F}$, and presses on its hole's wall
+  with $|\mathbf F_{\parallel i}|/(d_n L_{\text{boss}})$, against the lower
+  $X^{\text{c}}$ of the two directions in the plane, where $L_{\text{boss}}$
+  is the boss's depth.
+
+  *Where the checks err.*
+  - The held face pulls as well as it pushes, and there is no prying. An edge
+    that would lift is held, so the bolt's tension reads low and the clamp
+    force's total can hide a gap: unsafe near opening. Keep `clamp_left`
+    well above zero.
+  - $p_i$ is a mean. The pressure peaks at the bore, and the chamfer under
+    a head takes some area away: both unsafe. A washer is taken as stiff
+    enough to spread the load over its whole face.
+  - $\mu_{\text f} = 0.2$ is an assumption, below what was measured dry:
+    0.47 to 0.62 for printed PLA on steel at rest, at pressures up to
+    0.1 MPa (Kujawa 2025), and about 0.30 for PA6 on smooth steel at 10 MPa
+    (*Lubricants* 7(2), 17, 2019), where friction fell as the pressure rose.
+    Both are on steel: a painted, oiled or greased wall needs its own number.
+  - Friction under the head is left out: safe.
+  - Tensile strength for compression is safe. Heat is not looked at:
+    strengths, $\chi$ and $\mu_{\text f}$ are those of a cool joint.
+  - After slip the bolts share the shear as the elastic model says. In
+    clearance holes one bolt can touch first and take more: unsafe.
+  - The bolt's torsion from tightening and its bending are left out.
+
 - **`HeatSetInsert`:** boss solid (the insert's radius plus a wall, its
   length plus the pilot hole's extra depth plus a floor), pilot hole void,
   and the insert itself an inclusion (§5.5) filling the hole to the
@@ -3063,6 +3202,21 @@ Other tests cover:
   clamp of 5 kN exactly. Pulled off the wall by 1 kN, tension minus clamp is
   1 kN to $10^{-9}$, with $\Phi = 0.059$, rising to $0.136$ for a bolt 4
   times stiffer.
+- **Joint checks** (§9.1, `tests/test_joints.py`): (9.1e) matches the mean of
+  200,000 points round the circle to $10^{-8}$ mm/s for speeds of 0 to 3 mm/s.
+  (9.1d) gives $M/(4\mu_{\text f}R)$ for a couple on four bolts at radius
+  $R$, and $\tfrac F2(1 + e/a)/\mu_{\text f}$ for a force $e$ off the middle
+  of two bolts $2a$ apart (to $10^{-5}$); 400,000 random motions find
+  nothing larger on random joints of 1, 2 and 4 bolts; and its derivatives
+  match central differences to $10^{-4}$. In the analysis ($h = 1$ mm), an
+  M6 bolt in PLA with 1 kN preload, pulled by 90 N and sheared by 60 N, has
+  $\Phi = 0.208$ and needs $60/0.2 + 71.3 = 371.3$ N, to $10^{-4}$. A plate
+  on four such bolts ($h = 2$ mm), with 100 N acting 30 mm off the wall,
+  needs 125.0 N a bolt as a group, the $100/(4 \times 0.2)$ of statics; bolt
+  by bolt, the worst reads 204 N. Half and full model agree to $10^{-6}$,
+  and gradients match central differences to $2\times10^{-4}$ on both
+  material models, whole and half. The body-fitted check at 2.5 mm reads
+  the one-bolt block's slip within 2% of statics.
 - **Limits of any sign** ((10.0), (12.2), (12.3), `tests/test_limits.py`): a
   40 mm aluminium cantilever, as light as a sag $\le 0.10$ mm allows, comes
   out 7.00 mm thick at $h = 2$ mm, and the same to the last digit with the
@@ -3231,9 +3385,14 @@ central differences.
    wall takes tension as readily as compression. A joint is modelled
    correctly only while `clamp()` stays positive, which is why it is
    limited: past that, the real joint opens and its load path changes. The
-   preload's own stress in the boss is not analysed. Total clamp force
+   preload's own stress in the boss is not analysed; the joint checks
+   compare its mean under the head with the strength. Total clamp force
    above zero does not rule out prying, an edge of the face lifting under
-   a moment.
+   a moment, which also raises the bolt's tension above what is read.
+   Slip, pressure and preload loss are judged by hand formulas on the
+   reactions, with an assumed friction and an assumed fraction of the
+   preload left (§9.1 lists where each errs). Compression limiters,
+   threaded holes and captive nuts are not modelled.
 12. **Meshes chamfer sharp edges or are not manifold** (§11.1). With
    marching cubes (the default), the median distance from points on sharp
    edges to the mesh stays at $0.3$ to $0.4\,h_m$ under refinement. Dual
@@ -3419,6 +3578,8 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Rolling-ball fillet (4.2)–(4.4) | `Ops.rolling_ball` | Rossignac & Requicha 1986; the search: Yuille & Rangarajan 2003 | The operation is standard. The pointwise search (4.3) is an adaptation: a convex-feasible descent for convex solids only | `test_fillet.py`: arcs at five angles, a three-face corner, a torus, the L's volume, finite differences, NumPy against JAX |
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice, now only in (11.2) and in files saved before the fillet | `test_fillet.py` (an old file) |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
+| Joint checks (9.1b), (9.1c) | `joints.py` `BoltStress`, `PreloadNeeded` | textbook statics, in the manner of VDI 2230 (which was not consulted for them) | Adapted: slip as a preload needed, `safety` on the load; $\chi$ from Tome 2000, $\mu_{\text f}$ assumed | `test_joints.py`, by statics |
+| Slip of a bolt group (9.1d), (9.1e) | `least_preload`, `ring_speed` | textbook (the kinematic theorem of limit analysis) | jig's own use of it: friction on the bore's edge, solved for the preload | Couples and eccentric forces by hand, a sweep of motions, finite differences |
 | Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
 | Thermal strain and its penalized load (7.6a) | `ThermalExpansion` | Rodrigues & Fernandes 1995; Gao & Zhang 2010 | Standard. The trilinear temperature is used, not the element mean (§7.6) | Closed forms in `test_heat.py`; CalculiX C3D10 for the tetrahedra |
 | Peak temperature (7.7) | `MaxTemperature` | Le et al. 2010 (its P-norm and normalization) | jig's own use of them on temperature, at the stress samples and with the stress relaxation's weight | `test_heat.py` |
@@ -3483,7 +3644,10 @@ was a strict `xfail` and now passes.
 | $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
 | $k_{\Gamma,i}$, $\mathbf k_s$ (3.4b) | `Spring.stiffness`; `Discretization.springs`, `LinearElastic.set_bcs(..., springs)`, `FreeBlockPattern.diag_dest` | `responses.py`, `discretize.py`, `fem.py`, `sparse.py` |
 | $k_b$ (9.1a), $A_s$, proof load; $F_{\text{pre}}$, $\Phi$ (§9.1) | `Fastener.axial_stiffness(grip)`, `.stress_area`, `.proof_load(grade)`; `BoltHole.stiffness`, `.preload`, `.seat_region`, `.tension()`, `.clamp()` | `fasteners.py`, `interfaces.py` |
-| $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction` | `physics/fem.py`, `backends/` |
+| $\chi,\ \mu_{\text f},\ S_{\text F}$ (§9.1) | `Joint.preload_left`, `.friction`, `.safety`; `PRELOAD_LEFT`, `FRICTION` | `joints.py` |
+| $p_i,\ \sigma_i,\ A_{\text{bear}},\ X^{\text c}$ (9.1b) | `BoltStress`; `Fastener.bearing_area`; `crushing_strength`, `refuse_crushing` | `joints.py`, `fasteners.py` |
+| $F_{\text{need}}$ (9.1c), (9.1d); $\pi_i$; $\bar v_i$ (9.1e) | `PreloadNeeded`, `least_preload`; `share`; `ring_speed`; partials: `_joint` | `joints.py`, `backends/numpy_backend.py` |
+| $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction`, `_support_forces` | `physics/fem.py`, `backends/` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
@@ -3534,6 +3698,7 @@ was a strict `xfail` and now passes.
 - Allaire, G., Jouve, F., Michailidis, G. (2016). Thickness control in structural optimization via a level set method. *Struct. Multidisc. Optim.* 53, 1349–1382.
 - Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
 - Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
+- Amza, C. G., Zapciu, A., Baciu, F., Vasile, M. I., Nicoara, A. I. (2021). Accelerated aging effect on mechanical properties of common 3D-printing polymers. *Polymers* 13(23), 4132.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
 - Bruggi, M. (2008). On an alternative approach to stress constraints relaxation in topology optimization. *Struct. Multidisc. Optim.* 36, 125–141.
@@ -3550,6 +3715,8 @@ was a strict `xfail` and now passes.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
+- Kujawa, M. (2025). Sliding elements made from biodegradable plastic: friction and wear of poly(lactic acid) compared to polyamide 6. *Materials Science-Poland* 43(4), 1–16.
+- *Lubricants* 7(2), 17 (2019). Static and dynamic friction of pure and friction-modified PA6 polymers in contact with steel surfaces: influence of surface roughness and environmental conditions.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
 - Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
@@ -3570,6 +3737,7 @@ was a strict `xfail` and now passes.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
 - Svanberg, K. (1987). The method of moving asymptotes: a new method for structural optimization. *Int. J. Numer. Methods Eng.* 24, 359–373.
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
+- Tome, A. (2000). *Vorspannkraftrelaxation von Kunststoff-Direktverschraubungen.* Dissertation, Lehrstuhl für Kunststofftechnik, Universität Erlangen-Nürnberg.
 - Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
 - Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
 - Unser, M. (1999). Splines: a perfect fit for signal and image processing. *IEEE Signal Process. Mag.* 16(6), 22–38.

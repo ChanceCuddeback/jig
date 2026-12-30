@@ -124,6 +124,9 @@ class BoltHole(Interface):
     the face still presses on the wall with, to keep above zero (or a
     margin) so the joint does not open.  It is not a load in the analysis:
     the boss's own squeeze under the head is left out (theory manual §9.1).
+    ``checks(material)`` gives the limits that keep the joint sound, that
+    squeeze among them; a ``Part`` refuses a preload that crushes its
+    material.
     """
 
     name: str
@@ -264,6 +267,20 @@ class BoltHole(Interface):
         _, n = _axis(self.axis)
         return ReactionForce(self.region, tuple(n), name=f"clamp[{self.name}]" + _case(case),
                              case=case, offset=self._preload(case))
+
+    def checks(self, material, case=None, **options) -> list:
+        """The constraints that keep this bolt's joint sound in a part of
+        ``material``: the seat not crushed, the bolt under its proof load, the
+        face shut and not slipping.  Add them to ``constraints``:
+
+            constraints=[..., *bolt.checks(jig.materials.PLA_FFF)]
+
+        ``options`` are ``jig.Joint``'s: ``friction``, ``safety``,
+        ``preload_left``, ``grade``, ``slips``.  Slip is judged for this bolt
+        alone; ``jig.Joint(bolts).checks(material)`` judges the bolts of a
+        face together, as they slip (theory manual §9.1)."""
+        from .joints import Joint
+        return Joint([self], name=self.name, **options).checks(material, case)
 
 
 @dataclass(eq=False)
@@ -562,6 +579,14 @@ class Part(Node):
     name: str = "part"
     conditions: list = field(default_factory=list)   # as Study.conditions, beside the interfaces' own
     physics: list = field(default_factory=list)      # as Study.physics
+
+    def __post_init__(self):
+        from .joints import refuse_crushing
+        if type(self.material).strength_measure is ElasticMaterial.strength_measure:
+            return                       # a material of your own that states no strength
+        for i in self.interfaces:
+            if isinstance(i, BoltHole):
+                refuse_crushing(i, self.material)
 
     def solids(self) -> list[Shape]:
         return [s for i in self.interfaces if (s := i.solid()) is not None]

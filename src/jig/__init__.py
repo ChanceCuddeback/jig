@@ -23,6 +23,7 @@ from .errors import JigError, LoadPathError, ModelError, SolverError
 from .events import CancelRun, ConsoleListener, Event
 from .expr import Const, EvalContext, Param, from_dict, load
 from .fasteners import Fastener
+from .joints import BoltStress, Joint, PreloadNeeded
 from .interfaces import BoltHole, HeatSetInsert, Interface, KeepIn, KeepOut, LoadPad, Part, Process
 from . import optimizers
 from .materials import ElasticMaterial, Material, OrthotropicMaterial, Thermal
@@ -61,7 +62,7 @@ __all__ = [
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
     "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
-    "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
+    "get_realization_backend", "Part", "Interface", "BoltHole", "Joint", "BoltStress", "PreloadNeeded", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult", "refine", "sweep", "SweepResult", "validate", "Validation",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",
