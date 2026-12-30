@@ -17,8 +17,10 @@ own.  It is wrapped in ``jax.custom_vjp`` using the self-adjoint rule
     of every response reach the host in one batched call.
 ``solver="cg"``
     Matrix-free Jacobi-preconditioned conjugate gradients written in JAX.  No
-    host round trip, so it can run on GPU, but it is iterative: check
-    ``tol`` against the direct solver for your problem.
+    field makes a host round trip, so it can run on GPU, but it is iterative:
+    check ``tol`` against the direct solver for your problem.  A solve,
+    forward or adjoint, that has not reached ``tol`` in ``maxiter``
+    iterations raises ``SolverError``.
 
 **Physics and responses written in NumPy run here unchanged.**  Elasticity
 and jig's older responses have native JAX versions (above).  Any other
@@ -42,7 +44,7 @@ from typing import Callable
 
 import numpy as np
 
-from ..errors import ModelError
+from ..errors import ModelError, SolverError
 from ..expr import EvalContext
 from ..ops import Ops
 from ..physics.base import Model, ResponseView, add_states, prepare_physics
@@ -57,7 +59,6 @@ try:  # optional dependency
     import jax
     import jax.numpy as jnp
     import jax.scipy.ndimage  # noqa: F401
-    from jax.scipy.sparse.linalg import cg as _jax_cg
 except ImportError:  # pragma: no cover - depends on environment
     jax = jnp = None
 
@@ -130,6 +131,34 @@ class JaxOps(Ops):
         return jnp.where(k > 0, smooth, self.minimum(a, b))
 
 
+def _pcg(K, b, inv, tol: float, maxiter: int):
+    """Conjugate gradients for K x = b from x = 0, preconditioned by the
+    diagonal ``inv``.  Returns x, the relative residual |r| / |b| (0 for
+    b = 0) and the number of iterations.  The algorithm, and the numbers,
+    of ``jax.scipy.sparse.linalg.cg``, which does not say whether it
+    converged."""
+    bb = b @ b
+    target = jnp.square(tol) * bb
+
+    def going(state):
+        _, r, gamma, _, k = state
+        return (r @ r > target) & (gamma > 0) & (k < maxiter)
+
+    def step(state):
+        x, r, gamma, p, k = state
+        Kp = K(p)
+        pKp = p @ Kp
+        alpha = jnp.where(pKp > 0, gamma / pKp, 0.0)
+        x, r = x + alpha * p, r - alpha * Kp
+        z = inv * r
+        gamma_new = jnp.where(pKp > 0, r @ z, 0.0)
+        return x, r, gamma_new, z + (gamma_new / gamma) * p, k + 1
+
+    z = inv * b
+    x, r, _, _, k = jax.lax.while_loop(going, step, (jnp.zeros_like(b), b, b @ z, z, 0))
+    return x, jnp.sqrt(r @ r / jnp.where(bb > 0, bb, 1.0)), k
+
+
 # fn(state, response, scale) -> (value, peak or None); state is a dict of JAX
 # arrays: vol (Ne,) volume fraction (also as "rho"), u (C, ndof) one row per
 # load case, ws (Ne, S) inside-ness of each stress sample point, vm (C, Ne, S)
@@ -185,6 +214,10 @@ class JaxAnalysis(Analysis):
         self.elastic = next((s for s in self.solvers if isinstance(s, ElasticitySolver)), None)
         self.param_names = [p.name for p in study.geometry.params()]
         self.ops = JaxOps()
+
+        #: Most iterations any CG solve of the last run took (0 with "direct").
+        self.cg_iterations = 0
+        self._cg_solves: list[tuple[float, int]] = []    # (relative residual, iterations)
 
         # Constant arrays, transferred once.
         self.sub_points = jnp.asarray(d.sub_points)
@@ -288,7 +321,10 @@ class JaxAnalysis(Analysis):
                 inv = jnp.where(mask > 0, 1.0 / jnp.where(diag > 0, diag, 1.0), 1.0)
 
                 def one(b):
-                    x, _ = _jax_cg(K, b * mask, M=lambda r: inv * r, tol=be.tol, maxiter=be.maxiter)
+                    x, residual, k = _pcg(K, b * mask, inv, be.tol, be.maxiter)
+                    # Two numbers to the host, also from a vmapped adjoint;
+                    # _run raises from them, which traced code cannot.
+                    jax.debug.callback(self._cg_done, residual, k)
                     return x * mask
                 return jnp.stack([one(b) for b in rhs])                  # one CG per case
 
@@ -308,6 +344,30 @@ class JaxAnalysis(Analysis):
 
         solve.defvjp(solve_fwd, solve_bwd)
         return solve
+
+    def _cg_done(self, residual, iterations):
+        self._cg_solves += zip(np.ravel(residual).tolist(), np.ravel(iterations).tolist())
+
+    def _run(self, fn, *args):
+        """``fn(*args)``, refusing its results if a CG solve in it, forward or
+        adjoint, stopped short of ``tol``."""
+        self._cg_solves.clear()
+        out = fn(*args)
+        if self.backend.solver == "cg":
+            jax.block_until_ready(out)
+            jax.effects_barrier()        # every _cg_done has run
+            self.cg_iterations = max((k for _, k in self._cg_solves), default=0)
+            tol = self.backend.tol
+            # "not <=" so that NaN counts as failed; the margin is round-off's
+            failed = [s for s in self._cg_solves if not s[0] <= tol * (1 + 1e-6)]
+            if failed:
+                residual, k = max(failed, key=lambda s: np.inf if np.isnan(s[0]) else s[0])
+                raise SolverError(
+                    f"conjugate gradients did not converge in {len(failed)} of "
+                    f"{len(self._cg_solves)} solves: relative residual {residual:.2g} after {k} "
+                    f"iterations, against tol={tol:g}.  Raise maxiter (JaxBackend(solver='cg', "
+                    "maxiter=...)), loosen tol, or use a direct solver (backend='numpy')")
+        return out
 
     # -- the differentiable model -------------------------------------------------
     def _forward(self, x, scales):
@@ -438,10 +498,10 @@ class JaxAnalysis(Analysis):
         design = [p.name for p in self.study.design_params()] if gradients else []
         J = None
         if gradients:
-            J, (out, peaks, rho, _, states) = self._jac(x, self._scales())
+            J, (out, peaks, rho, _, states) = self._run(self._jac, x, self._scales())
             J = np.asarray(J)[:, [self.param_names.index(n) for n in design]]
         else:
-            out, (_, peaks, rho, _, states) = self._fwd(x, self._scales())
+            out, (_, peaks, rho, _, states) = self._run(self._fwd, x, self._scales())
         peaks, stress = self._recover_peaks(self.study.geometry, vals, states, rho, peaks)
         return self._evaluation(vals, design, out, peaks, rho, stress, states, J, "params")
 
@@ -467,9 +527,10 @@ class JaxAnalysis(Analysis):
         phi = jnp.asarray(np.asarray(phi, float))
         J = None
         if gradients:
-            J, (out, peaks, rho, _, states) = self._sdf_jac[bool(hold_weights)](phi, self._scales())
+            J, (out, peaks, rho, _, states) = self._run(self._sdf_jac[bool(hold_weights)], phi,
+                                                            self._scales())
         else:
-            out, (_, peaks, rho, _, states) = self._sdf(phi, self._scales())
+            out, (_, peaks, rho, _, states) = self._run(self._sdf, phi, self._scales())
         peaks, stress = self._recover_peaks(geometry, {}, states, rho, peaks)
         return self._evaluation({}, [], out, peaks, rho, stress, states, J, "sdf")
 
@@ -477,9 +538,9 @@ class JaxAnalysis(Analysis):
         rho = jnp.asarray(np.clip(np.asarray(rho, float), 1e-9, 1.0))
         J = None
         if gradients:
-            J, (out, peaks, rho, stress, states) = self._phys_jac(rho, self._scales())
+            J, (out, peaks, rho, stress, states) = self._run(self._phys_jac, rho, self._scales())
         else:
-            out, (_, peaks, rho, stress, states) = self._phys(rho, self._scales())
+            out, (_, peaks, rho, stress, states) = self._run(self._phys, rho, self._scales())
         return self._evaluation({}, [], out, peaks, rho, stress, states, J, "density")
 
 

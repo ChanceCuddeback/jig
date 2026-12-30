@@ -133,3 +133,36 @@ def test_realization_backends_return_parts(study, tmp_path):
 def test_missing_optional_backend_says_how_to_install(study):
     with pytest.raises(ImportError, match="uv sync --extra picogk"):
         jig.realize(study.geometry, study.initial_values(), study.domain, backend="picogk")
+
+
+# -- conjugate gradients that do not converge --------------------------------------
+
+@needs_jax
+@pytest.mark.parametrize("jit", [True, False])
+def test_unconverged_cg_is_an_error_not_a_number(study, jit):
+    """30 iterations read the 5 mm bracket's 0.568 mm deflection as 0.136 mm."""
+    an = jig.JaxBackend(solver="cg", maxiter=30, jit=jit).prepare(study)
+    with pytest.raises(jig.SolverError, match="did not converge.*30 iterations.*maxiter"):
+        an.run(gradients=False)
+
+
+@needs_jax
+def test_unconverged_cg_is_caught_in_the_density_model(study):
+    an = jig.JaxBackend(solver="cg", maxiter=30).prepare(study)
+    with pytest.raises(jig.SolverError, match="did not converge"):
+        an.run_density(np.full(an.discretization.grid.n_elements, 0.5))
+
+
+@needs_jax
+def test_an_adjoint_that_does_not_converge_is_caught(study):
+    """The forward solve and the adjoints converge at their own pace: a cap
+    that just suffices for the first must not hide a failure of the others."""
+    an = jig.JaxBackend(solver="cg").prepare(study)
+    an.run(gradients=False)
+    forward = an.cg_iterations
+    an.run()
+    assert an.cg_iterations > forward > 0
+    an = jig.JaxBackend(solver="cg", maxiter=forward).prepare(study)
+    with pytest.raises(jig.SolverError, match="did not converge"):
+        an.run()
+    an.run(gradients=False)          # and the failure is not held against the next run
