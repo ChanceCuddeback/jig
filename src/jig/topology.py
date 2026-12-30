@@ -529,19 +529,32 @@ def regional_boxes(centers: np.ndarray, h: float, k: int) -> list:
     return out
 
 
-def split_stress(part: Part, study, centers: np.ndarray, h: float, stress_regions: int):
+def split_stress(part: Part, study, centers: np.ndarray, h: float, stress_regions: int,
+                 disc: Discretization, room: np.ndarray):
     """Give ``study`` the internal constraints: each stress constraint over
     the whole part split into ``stress_regions`` regional ones (balanced
     boxes over ``centers``), the rest as written.  Returns ``(internal,
     hidden)``: (index of your constraint, response, sense) per internal
-    constraint, and the labels of the regional responses."""
+    constraint, and the labels of the regional responses.
+
+    A region where the response reads nothing is left out: the aggregate of
+    no samples is 0/0.  That is asked of ``disc``, the grid the study is
+    analysed on, and ``room`` (Ne,), its elements that can hold material.
+    The other regions keep their boxes and labels."""
     internal, hidden, boxes = [], [], None
     for i, c in enumerate(part.constraints):
         r = c.response
         if isinstance(r, StressResponse) and r.within is None and stress_regions > 1:
             if boxes is None:
                 boxes = regional_boxes(centers, h, stress_regions)
+            read = disc.centers[(disc.stress_mask(r.ignore_near_bcs) > 0) & room]
+            if not len(read):
+                raise ModelError(f"stress response {r.label!r} reads no element that can hold "
+                                 f"material: all of them are within ignore_near_bcs = "
+                                 f"{r.ignore_near_bcs:g} mm of a support or load.  Lower ignore_near_bcs")
             for j, box in enumerate(boxes):
+                if not (box.evaluate(read) <= 0).any():
+                    continue
                 regional = replace(r, name=f"{r.label}[{j}]", within=box)   # same measure
                 internal.append((i, regional, c.sense))
                 hidden.append(regional.label)
@@ -578,7 +591,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     aggregate over the whole part gives MMA a poor model of how removing
     material in one place raises stress in another.  So each stress
     constraint is split internally into ``stress_regions`` regional
-    constraints (balanced boxes over the part), the aggregates are
+    constraints (balanced boxes over the part; a box that
+    ``ignore_near_bcs`` covers is left out), the aggregates are
     recalibrated every iteration (damped) to track the true peaks, the move
     limit defaults to 0.05 instead of 0.2, and least-mass problems start
     from the full design (feasible) rather than half density.  Your
@@ -666,12 +680,13 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     radius = max(part.process.min_feature, 1.5 * probe.grid.h)
     dm = DesignMap(part, probe.grid, probe.centers, radius)
     internal, hidden = split_stress(part, study, probe.centers[~dm.void], probe.grid.h,
-                                    stress_regions)
+                                    stress_regions, probe, ~dm.void)
     an = study.analysis(backend)
     disc = an.discretization
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
+    steering = [obj, *(r.label for _, r, _ in internal)]    # what the optimizer reads
     problem = Problem(
         n=dm.n, lo=0.0, hi=1.0, objective=obj,
         objective_kind=study.objective.response.kind, maximize=sign < 0,
@@ -717,6 +732,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         for lab in an.stress_scales:
             an.recalibrate(ev, lab, 1.0 if state["initial"] is None else damping,
                            ev.gradients if gradients else None)
+        ev.require_finite(steering)
         return ev
 
     def problem_values(ev, chain=None):
@@ -738,7 +754,9 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         beta, targets and stress scales frozen (no recalibration)."""
         state["probes"] += 1
         rho_t, _ = dm(np.asarray(z_trial, float), state["beta"])
-        f0, _, g, _ = problem_values(an.run_density(rho_t, gradients=False))
+        ev = an.run_density(rho_t, gradients=False)
+        ev.require_finite(steering)
+        f0, _, g, _ = problem_values(ev)
         return f0, g
 
     def iterate(z, n_iters, beta_every_):

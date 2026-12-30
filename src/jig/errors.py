@@ -30,5 +30,6 @@ class LoadPathError(ModelError):
 
 
 class SolverError(JigError, np.linalg.LinAlgError):
-    """The linear solver failed on a model that passed jig's checks: the
-    stiffness matrix is not positive definite."""
+    """The analysis failed on a model that passed jig's checks: the stiffness
+    matrix is not positive definite, or a response an optimizer reads came
+    out as NaN or infinite."""

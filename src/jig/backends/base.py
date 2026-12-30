@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Protocol, runtime_checkable
 
 import numpy as np
 
-from ..errors import ModelError
+from ..errors import ModelError, SolverError
 
 if TYPE_CHECKING:  # pragma: no cover
     from ..physics.discretize import Discretization
@@ -83,6 +83,22 @@ class Evaluation:
     @property
     def grid(self):
         return self.discretization.grid
+
+    def require_finite(self, labels, gradients: dict | None = None) -> None:
+        """Raise ``SolverError`` naming the responses in ``labels`` whose
+        value or gradient is NaN or infinite.  The drivers call this on what
+        they hand to an optimizer: MMA returns the design unchanged when it is
+        given a NaN, which reads as convergence.  ``gradients``: the ones it
+        is given, if not this evaluation's own."""
+        grads = self.gradients if gradients is None else gradients
+        bad = []
+        for lab in dict.fromkeys(labels):
+            if not np.isfinite(self.responses[lab]):
+                bad.append(f"{lab!r} is {self.responses[lab]}")
+            elif lab in grads and not np.isfinite(grads[lab]).all():
+                bad.append(f"the gradient of {lab!r} is not finite")
+        if bad:
+            raise SolverError(f"the analysis gave numbers no optimizer can use: {', '.join(bad)}")
 
     def summary(self) -> str:
         return "\n".join([f"  {k:<28s} {v:12.5g}" for k, v in self.responses.items()]
@@ -200,8 +216,16 @@ class Analysis(ABC):
         """Move the scale of aggregate ``label`` by ``damping`` of the way to
         the one that makes it equal ``ev``'s true peak, and rescale its value
         in ``ev`` (and its gradient in ``gradients``) to match.  No new
-        analysis is needed, because an aggregate is linear in its scale."""
+        analysis is needed, because an aggregate is linear in its scale.
+
+        Where a region could hold material but the design has none, the true
+        peak is 0, and a full recalibration makes the scale 0: the response
+        is 0 and pulls on nothing.  The scale starts afresh once there is
+        something to read."""
         scale, base = self.stress_scales[label], self.aggregate_bases[label]
+        if scale == 0:
+            self.stress_scales[label] = 1.0 if ev.peaks[label] > base else 0.0
+            return
         raw = (ev.responses[label] - base) / scale
         if not raw > 0:       # nothing where it reads: no stress, or no temperature rise
             return

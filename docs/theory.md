@@ -2066,6 +2066,14 @@ One aggregate over the whole part gives MMA a poor model of local stress. So
   elements.
 - **Constraints:** each region gets the mask $\kappa_e^{(j)} = \kappa_e\,[\mathbf x_e \in R_j]$,
   its own normalization $c_j$, and the same target $\hat g$.
+- **Empty regions:** a region with $\kappa_e^{(j)} = 0$ on every element that
+  can hold material gets no constraint (`split_stress`): it has no stress to
+  limit, and without samples (8.3) reads $0/0$. This happens where
+  $\delta_{\text{bc}}$ is about the size of a region, such as around a bolt.
+  The elements are those of the grid the constraint is analysed on, which
+  for the shape stage (§11.2) is not the density grid the boxes come from.
+  The other regions are unchanged. If $\kappa_e = 0$ on the whole part, the
+  constraint limits nothing and is refused (`ModelError`).
 - **Reporting:** the global response is kept as a monitored quantity, used
   for reporting and for the check.
 
@@ -2829,7 +2837,10 @@ $|\varphi_{\mathbf m}| \le 4h_s$ (a coefficient farther from the surface
 does not move it) and a move limit of $0.05h_s$ per step, normalized as in
 `generate`: objective over its first value, constraint $i$ as
 $g_i/\hat g_i - 1$, stress constraints split into regions (§8.6) with $c$
-recalibrated every step with damping $1/2$. The stage returns the best
+recalibrated every step with damping $1/2$. A region that could hold
+material but holds none at a full recalibration has $\sigma^\star = 0$, so
+$c = 0$ and its constraint pulls on nothing; $c$ restarts from 1 at the first
+step that finds material to read there. The stage returns the best
 iterate that meets its targets $\hat g_i$ within `check_tol` on its own
 model, or the last one. Then the check and correct of §12 runs on the
 spline shape, continuing the stage for 20 steps per round.
@@ -3775,7 +3786,7 @@ was a strict `xfail` and now passes.
 | $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
 | $\tau,\ \phi_{\text{gen}}$; (11.1b) | `level`, `_shape_at_level`; `redistance_samples` | `density_to_shape`; `spline.py` |
-| $K_r$, $R_j$ | `stress_regions`, `regional_boxes` | `topology.py` |
+| $K_r$, $R_j$ | `stress_regions`, `regional_boxes`, `split_stress` | `topology.py` |
 | $m_0$, $L$, $U$ | `MMA.move`, `low`, `upp` | `mma.py` |
 | $m = m_0\min(1, 4/\beta)$, asymptote reset | `MMAOptimizer.phase` | `optimizers.py` |
 | $f_0$, $f_i$ and gradients in $\mathbf z$; probe | `problem_values`, `trial` | `topology.py` `_generate` |

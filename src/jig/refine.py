@@ -25,6 +25,7 @@ from .expr import EvalContext, from_dict
 from .ops import NUMPY_OPS
 from .optimize import retarget, verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
+from .physics.discretize import Discretization
 from .responses import Maximize
 from .threads import serial_blas
 from .topology import (GenerationResult, _value, _violation, compose, generated_field, judge_check,
@@ -219,7 +220,14 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     study = from_dict(part.to_study().to_dict())
     study.domain.voxel = voxel
-    internal, hidden = split_stress(part, study, dm.centers[~dm.void], dm.grid.h, stress_regions)
+    # The regions are the density stage's; which of them have anything to read
+    # is asked of this stage's grid: an element that no sample puts in
+    # material even with the whole domain solid has no room for any.
+    probe = Discretization(study)
+    full = compose(part, G.box_between(part.domain.lo, part.domain.hi), 0.0)
+    room = probe.inside(full.evaluate(probe.sub_points), shift=1.0)[0] > 0
+    internal, hidden = split_stress(part, study, dm.centers[~dm.void], dm.grid.h, stress_regions,
+                                    probe, room.reshape(len(probe.centers), -1).any(axis=1))
     an = study.analysis(backend)
     disc = an.discretization
     sym = part.domain.symmetry
@@ -243,6 +251,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
+    steering = [obj, *(r.label for _, r, _ in internal)]    # what the optimizer reads
     opt = MMAOptimizer(move=move * hs / (2 * bound))
     opt.setup(Problem(n=z.size, lo=-bound, hi=bound, objective=obj,
                       objective_kind=type(study.objective.response).__name__, maximize=sign < 0,
@@ -264,6 +273,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         for lab in an.stress_scales:       # as generate
             an.recalibrate(ev, lab, 1.0 if state["f_ref"] is None else damping,
                            grads if gradients else None)
+        ev.require_finite(steering, grads)
         return ev, grads
 
     def meets_targets(ev):

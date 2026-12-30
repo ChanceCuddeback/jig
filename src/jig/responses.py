@@ -357,7 +357,8 @@ class StressResponse(Response):
     grows without bound as the grid is refined and no amount of material
     removes it.  Ignoring a zone of a voxel or two is standard practice;
     the stress there needs a proper joint model (contact, bolt preload),
-    not this response.
+    not this response.  A distance that leaves no element to read, alone or
+    together with ``within``, is refused with a ``ModelError``.
 
     ``within`` restricts the measure to a region, e.g. a tighter limit near
     a weld, or several regional constraints instead of one global one.

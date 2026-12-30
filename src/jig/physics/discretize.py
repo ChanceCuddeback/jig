@@ -268,9 +268,12 @@ class Discretization:
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
+        from ..responses import StressResponse
         for r in study.responses():
             if hasattr(r, "case"):
                 self.response_cases(r)   # refuse unknown cases up front
+            if isinstance(r, StressResponse):
+                self._check_reads(r)     # and stress responses with no sample
 
     def response_cases(self, response) -> list[int]:
         """Indices of the load cases a response reads: its ``case``, or every
@@ -466,6 +469,28 @@ class Discretization:
                 keep[within.evaluate(self.centers) > 0] = 0.0
             self._region_cache[key] = keep
         return self._region_cache[key]
+
+    def _check_reads(self, r) -> None:
+        """Refuse a stress response whose mask leaves no element.  Its value
+        would be the aggregate of no samples, 0/0."""
+        if self.stress_mask(r.ignore_near_bcs, r.within).any():
+            return
+        head = f"stress response {r.label!r} reads no element: "
+        near = f"within ignore_near_bcs = {r.ignore_near_bcs:g} mm of a support or load"
+        if r.within is None:
+            raise ModelError(f"{head}every element centre is {near}.  Lower ignore_near_bcs")
+        if (r.within.evaluate(self.centers) <= 0).any():
+            raise ModelError(f"{head}every element centre inside `within` is {near}.  "
+                             "Lower ignore_near_bcs or enlarge `within`")
+        if self.symmetry_axis is not None:
+            a = self.symmetry_axis
+            image = self.centers.copy()
+            image[:, a] = 2.0 * self.grid.origin[a] - image[:, a]
+            if (r.within.evaluate(image) <= 0).any():
+                raise ModelError(f"{head}`within` lies on the mirrored side of the symmetry plane.  "
+                                 "Move it to its mirror image, on the analysed side")
+        raise ModelError(f"{head}`within` holds no element centre of the {self.grid.h:g} mm grid.  "
+                         "Enlarge it, move it into the domain or refine the voxel size")
 
     def mean_displacement_vector(self, region: "Region", direction, point=None) -> np.ndarray:
         """``l`` such that ``l @ u`` is the mean displacement of ``region``

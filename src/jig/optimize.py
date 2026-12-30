@@ -236,6 +236,7 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
     fixed_vals = study.initial_values()
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
     obj_label = study.objective.response.label
+    steering = [obj_label, *(c.response.label for c in study.constraints)]   # what SLSQP reads
     history: list[dict] = []
     cache: dict[bytes, Evaluation] = {}
     t0 = time.time()
@@ -264,6 +265,7 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
         key = np.round(x, 12).tobytes()
         if key not in cache:
             e = an.run(vals_of(x))
+            e.require_finite(steering)
             cache.clear()
             cache[key] = e
             history.append({"eval": len(history), "x": vals_of(x), **e.responses})
@@ -275,6 +277,7 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
 
     x = np.clip((np.array([fixed_vals[n] for n in names]) - lo) / span, 0, 1)
     initial = an.run(vals_of(x))
+    initial.require_finite(steering)
     calibrate_stress(an, initial)
     f0 = abs(initial.responses[obj_label]) or 1.0
 
@@ -318,6 +321,7 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
                            method="SLSQP", options={"maxiter": maxiter, "ftol": ftol})
             x = np.clip(res.x, 0, 1)
         final = an.run(vals_of(x))
+        final.require_finite(steering)
         calibrate_stress(an, final)  # report the true peak, not the aggregate
         return x, res, final
 
