@@ -44,7 +44,7 @@ def bracket(ignore=12.0):
 def generated():
     events = []
     return jig.generate(bracket(), maxiter=60, backend="numpy", verbose=False,
-                        on_event=events.append), events
+                        on_event=events.append, validate=False), events
 
 
 def finite(history):
@@ -74,7 +74,7 @@ def test_dropped_regions_are_neither_constrained_nor_reported(generated):
 
 @needs_jax
 def test_the_same_regions_are_dropped_on_jax(generated):
-    res = jig.generate(bracket(), maxiter=6, backend="jax", verbose=False)
+    res = jig.generate(bracket(), maxiter=6, backend="jax", verbose=False, validate=False)
     assert finite(res.history) and res.internal == generated[0].internal
     assert res.history[-1]["mass"] < 0.8 * res.history[0]["mass"]
     for a, b in zip(res.history, generated[0].history):
@@ -108,7 +108,7 @@ def test_a_region_the_design_left_empty_does_not_stop_the_shape_stage():
     0.  Its scale became 0, and the next step divided by it.  It is read
     again once the design grows into it (here with volume to spare)."""
     part = small_part()
-    res = jig.generate(part, maxiter=30, verbose=False)
+    res = jig.generate(part, maxiter=30, verbose=False, validate=False)
     corner = jig.MaxVonMises(within=G.box_between((38, 0, 0), (40, 10, 5)), name="corner")
     part = dataclasses.replace(part, constraints=[jig.Volume() <= 3000.0, corner <= 1000.0])
     out = jig.refine(dataclasses.replace(res, part=part), iters=10, voxel=2.5, move=0.3, verbose=False)
@@ -168,7 +168,8 @@ def test_a_response_that_reads_no_element_is_refused(backend, response, symmetry
 @pytest.mark.parametrize("regions", [1, 8])
 def test_generate_refuses_a_limit_that_ignores_the_whole_part(backend, regions):
     with pytest.raises(jig.ModelError, match="'max_von_mises' reads no element"):
-        jig.generate(bracket(ignore=100.0), backend=backend, stress_regions=regions, verbose=False)
+        jig.generate(bracket(ignore=100.0), backend=backend, stress_regions=regions, verbose=False,
+                     validate=False)
 
 
 # -- numbers that are not finite -----------------------------------------------------------
@@ -211,7 +212,7 @@ def test_generate_stops_on_a_response_that_is_not_finite(broken, where):
     part = dataclasses.replace(small_part(), constraints=[Broken(after=3, where=where) <= 1e9])
     events = []
     with pytest.raises(jig.SolverError, match="'broken'"):
-        jig.generate(part, maxiter=9, backend="numpy", verbose=False, on_event=events.append)
+        jig.generate(part, maxiter=9, backend="numpy", verbose=False, on_event=events.append, validate=False)
     assert len(broken) == 3 and failed(events)
     assert sum(e.type == "evaluation" for e in events) == 2
 
@@ -221,7 +222,7 @@ def test_generate_stops_when_the_optimizers_probe_is_not_finite(broken):
     events = []
     with pytest.raises(jig.SolverError, match="'broken'"):
         jig.generate(part, maxiter=9, backend="numpy", optimizer="gcmma", verbose=False,
-                     on_event=events.append)
+                     on_event=events.append, validate=False)
     assert len(broken) == 2 and failed(events)        # analysis 2 is the first step's probe
     assert not any(e.type == "evaluation" for e in events)
 
@@ -229,7 +230,7 @@ def test_generate_stops_when_the_optimizers_probe_is_not_finite(broken):
 @pytest.mark.parametrize("where", ["value", "gradient"])
 def test_refine_stops_on_a_response_that_is_not_finite(broken, where):
     part = small_part()
-    res = jig.generate(part, maxiter=2, backend="numpy", verbose=False)
+    res = jig.generate(part, maxiter=2, backend="numpy", verbose=False, validate=False)
     part = dataclasses.replace(part, constraints=[*part.constraints, Broken(after=2, where=where) <= 1e9])
     events = []
     with pytest.raises(jig.SolverError, match="'broken'"):
@@ -258,5 +259,5 @@ def test_optimize_stops_on_a_response_that_is_not_finite(broken, where, after):
 def test_a_monitored_response_may_be_undefined(broken):
     """Only what the optimizer reads stops the run."""
     part = dataclasses.replace(small_part(), monitor=[Broken(after=1)])
-    res = jig.generate(part, maxiter=2, backend="numpy", verbose=False)
+    res = jig.generate(part, maxiter=2, backend="numpy", verbose=False, validate=False)
     assert np.isnan(res.final.responses["broken"])

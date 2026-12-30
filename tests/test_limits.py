@@ -88,7 +88,7 @@ def test_optimize_retargets_both_spellings_alike():
 
 def test_generate_and_refine_give_the_same_design_for_both_spellings_of_a_limit():
     a, b = (jig.generate(part(lambda _, tip, c=c: [c(0.15)(tip)], jig.Volume()), maxiter=12,
-                         beta_every=6, verbose=False) for c in (down, up))
+                         beta_every=6, verbose=False, validate=False) for c in (down, up))
     assert a.history[-1]["volume"] < 0.8 * a.history[0]["volume"]
     assert a.final.responses["d"] > 1.2 * a.history[0]["d"]               # it did trade stiffness
     np.testing.assert_allclose(b.rho, a.rho, atol=1e-6)
@@ -116,7 +116,7 @@ def test_generate_holds_a_clamp_force_above_zero():
     def run(cons):
         k = jig.Fastener("M3").axial_stiffness(4.0)
         return jig.generate(part(cons, jig.Compliance(), force=(1000, 0, 0), stiffness=k,
-                                 preload=910.0), maxiter=25, beta_every=10, verbose=False)
+                                 preload=910.0), maxiter=25, beta_every=10, verbose=False, validate=False)
     # Without the limit the joint opens (watched through a limit it never meets).
     free = run(lambda b, _: [jig.Volume() <= 2000.0, b.clamp() >= -500.0])
     held = run(lambda b, _: [jig.Volume() <= 2000.0, b.clamp() >= 0])
@@ -337,7 +337,7 @@ def test_generate_splits_two_stress_limits_on_one_response():
     part = cantilever()
     vm = jig.MaxVonMises(ignore_near_bcs=2.5)
     part.constraints += [vm <= 200.0, vm >= 0.01]
-    r = jig.generate(part, maxiter=2, stress_regions=2, verbose=False)
+    r = jig.generate(part, maxiter=2, stress_regions=2, verbose=False, validate=False)
     assert np.isfinite(list(r.history[-1].values())).all()
 
 

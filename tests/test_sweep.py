@@ -203,7 +203,7 @@ def _die_on_the_901_budget(task):
 def test_a_killed_worker_loses_only_its_own_point(tmp_path, monkeypatch, workers):
     monkeypatch.setattr(sys.modules["jig.sweep"], "run_point", _die_on_the_901_budget)
     res = jig.sweep(cantilever, {"budget": [900.0, 901.0, 902.0, 903.0]}, tmp_path,
-                    options={"maxiter": 2}, workers=workers, threads=1, stl=False)
+                    options={"maxiter": 2, "validate": False}, workers=workers, threads=1, stl=False)
     assert [r["status"] for r in res.rows] == ["stopped", "error", "stopped", "stopped"]
     assert "out of memory" in res.rows[1]["message"] and "workers" in res.rows[1]["message"]
 
@@ -234,7 +234,7 @@ def test_an_stl_asked_for_later_is_written_from_the_cached_design(tmp_path, stud
     from test_limits import cantilever_between
     build = (lambda hi=0.10: cantilever_between(0.05, hi)) if study else cantilever
     over = {"hi": [0.10]} if study else {"budget": [900.0]}
-    run = dict(options={"maxiter": 2}, workers=1)
+    run = dict(options={"maxiter": 2, "validate": False}, workers=1)
     first = jig.sweep(build, over, tmp_path, stl=False, **run)
     assert not list(Path(first.rows[0]["dir"]).glob("*.stl"))
     again = jig.sweep(build, over, tmp_path, stl=True, **run)
