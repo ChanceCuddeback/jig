@@ -140,6 +140,10 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\Delta_{\mathbf c},\ \hat\alpha$ | Jump of the fill across sub-cell corner $\mathbf c$ (a vector); the fill of any material, $\alpha^{\text{p}} + \beta$ (5.7) |
 | $p_\Gamma,\ \mathbf f_\Gamma,\ C_p$ | Pressure on the surface, its nodal forces, pressure coefficient (3.10) |
 | $\varphi(\Theta)$ | Fraction of the strength left at temperature $\Theta$ (§8.8) |
+| $\hat{\mathbf b},\ \psi_{\text{oh}}$ | Build direction of a print; overhang angle of a surface, from the vertical (9.5) |
+| $\xi_e,\ s_e,\ \mathcal N_e$ | Printed density of a voxel, how well it is held up, and the five voxels that hold it up (§9.6; unrelated to the natural coordinates $\boldsymbol\xi$) |
+| $P_\xi,\ Q_\xi,\ c_\xi$ | Constants of the AM filter's smooth maximum and minimum (9.6), (9.7) |
+| $\mathcal S_\downarrow,\ U$ | Required solids that generated material has to hold up, and their shortfall (9.9) |
 
 ---
 
@@ -1985,18 +1989,18 @@ $\mathcal G = \frac{1}{n}\sum_{e\in\mathcal F} 4\bar\rho_e(1-\bar\rho_e) \in [0,
 
 ### 9.6 Print direction and overhang
 
-`Process(build=...)` names the build direction $\mathbf b$, one of the six
+`Process(build=...)` names the build direction $\hat{\mathbf b}$, one of the six
 axis directions, and `max_overhang` limits how far a surface may lean. The
 **overhang angle** of a surface with outward normal $\mathbf n$ is measured
 from the vertical,
 
 $$
-\psi = \arcsin(-\mathbf n\cdot\mathbf b),
+\psi_{\text{oh}} = \arcsin(-\mathbf n\cdot\hat{\mathbf b}),
 \tag{9.5}
 $$
 
-so $0°$ is an upright wall and $90°$ a flat ceiling. Only $\psi > 0$ faces
-down. An orthotropic material whose axis 3 is not along $\mathbf b$ is
+so $0°$ is an upright wall and $90°$ a flat ceiling. Only $\psi_{\text{oh}} > 0$ faces
+down. An orthotropic material whose axis 3 is not along $\hat{\mathbf b}$ is
 refused (`Part`), because its raster direction cannot be guessed.
 
 **The filter** is Langelaar's (2016, 2017). Take the layers of voxels
@@ -2100,9 +2104,10 @@ half's image, so in the half that is modelled every voxel must be held up
 from *both* sides. Two sweeps do that: from the outer face to the plane,
 then back. With the exact minimum and maximum the second undoes nothing of
 the first. If $w$ holds up $v$ from outside, then $v$ is one of the five that hold
-up $w$ from inside, so $w$ stays if $v$ does. Such a part can have no
-surface that leans over either way, which costs far more material than an
-unsymmetric one would need (§13.1). Set `symmetry=None` there.
+up $w$ from inside, so $w$ stays if $v$ does. Such a part can lean over
+neither way, a stricter demand than an unsymmetric one has to meet;
+`symmetry=None` lifts it. On the generative bracket on a 5 mm grid lifting
+it saved nothing (§13.1).
 
 **The shape** is cut from $\tilde{\boldsymbol\rho}$ (§11), which knows
 nothing of the filter. With a limit it is cut from the exact filter's
@@ -2116,7 +2121,7 @@ else. A limit above $45°$ is held by keeping to $45°$; one below is refused.
 
 **The print check** (`overhangs`) measures the final surface, not the
 density, on a triangle mesh: the area with
-$\psi > \texttt{max\_overhang} + 5°$, by connected patch. The part stands
+$\psi_{\text{oh}} > \texttt{max\_overhang} + 5°$, by connected patch. The part stands
 on its own lowest point, and faces wholly within 0.3 mm of it (a first
 layer) rest on the plate. The 5° are for the waviness of a surface cut from
 voxels. Nothing is excused as a bridge: each patch has its place and its
@@ -3336,6 +3341,32 @@ temperature) passes the same gradient checks on both backends
 Gradients of all of these with respect to dimensions agree with
 central differences.
 
+**Print direction and overhang** (§9.6, `tests/test_printing.py`):
+
+- *Filter.* On an arch, and on random fields cut at three levels, no voxel
+  is left without one of its five supports, counted voxel by voxel without
+  the filter. No voxel it removed could have stayed. The six directions
+  give the same result turned, to $10^{-12}$, and so does the half model
+  against the whole. (9.8) agrees with central differences to $10^{-6}$,
+  and through the density filter, projection and compliance to
+  $2\times10^{-4}$.
+- *Arm*, 48 × 12 × 24 mm at $h = 3$ mm, least compliance at 5000 mm³: with
+  the limit the density model's compliance is 3.92 against 3.82 N·mm
+  (+3%), and the shapes, checked at 1.5 mm, read 4.01 and 4.04 N·mm at 5080
+  and 4977 mm³. The overhang falls from 339 to 122 mm².
+- *Surface.* The 400 mm² underside of a table reads within 6%, because
+  marching cubes chamfers its edges. A wall leaning 60° reads exactly.
+- *Generative bracket in PLA*, 300 N, $h = 5$ mm, checked at 2.5 mm (the
+  README's table): along $+y$, a limit of 45° takes the overhang from 2081
+  to 807 mm² and the mass from 32.8 to 67.0 g. Without the mirror plane it is
+  2856 to 963 mm², and 39.8 to 70.2 g. Along $+x$ it is 586 to 47 mm²,
+  and 39.5 to 36.2 g; the lighter design meets its limits and the heavier one does
+  not (failure index 0.658 and 0.717 against 0.667), so the difference in
+  mass is the optimizer's scatter, not a gain.
+- *Cost.* On the bracket's 2.5 mm grid (12,288 voxels, half model) the
+  filter takes 0.4 ms and its adjoint 0.4 ms per response, twice that with
+  the mirror plane across the build direction.
+
 ### 13.2 Known limitations
 
 1. **The density model reads stress about 40% low** relative to the shape
@@ -3457,6 +3488,19 @@ central differences.
    the elastic index only says that it does. The
    part may still serve for a number of cycles; jig has no plasticity and
    no fatigue.
+22. **The overhang limit is on the voxels, not on the surface** (§9.6). No
+   voxel of a design hangs, but the surface cut from them is wavy, and part
+   of it leans more than 50°. On the PLA bracket at $h = 5$ mm along $+y$,
+   807 mm² did, in 109 patches; no point of them was more than 3.6 mm from
+   its patch's edge. Moving the samples next to the surface to half
+   a voxel or to $0.35h$ from it did not remove this (663 to 766 mm² on the
+   same design, against 813 mm² meshed without the check's $10^{-4}$ mm of growth).
+   The **shape stage does not know the limit** and undoes part of it: on
+   that design (2.5 mm stage grid) it took the mass from 67.0 to 31.2 g
+   and the overhang from 807 to 1212 mm², with 5 places that start in mid-air.
+   The filter's cone is $45°$ along the layer's axes and $35°$ along its
+   diagonals, so it holds some material back that would print. Its angle test
+   knows nothing of bridges either.
 
 ### 13.3 Open problems (the roadmap, stated formally)
 
@@ -3499,8 +3543,11 @@ central differences.
   (b) Orientation off the grid axes, and build orientation as a design
   variable: $\boldsymbol\Pi$ becomes a rotation of $\hat{\mathbf D}$,
   $\mathbf Y$ and $\mathbf w$, which couples normal stress and shear, so §3.5's mirror
-  plane must be refused unless the rotation keeps it. (c) Overhang and
-  minimum-feature constraints tied to the build direction.
+  plane must be refused unless the rotation keeps it. Ranking the six axis
+  directions for a finished design is done (`print_orientations`).
+  (c) Overhang limits tied to the build direction: done in the density stage
+  at $45°$ (§9.6). Open: other angles, the shape stage, which does not know
+  the limit, and the waviness that cutting a surface from voxels adds.
 - **P8. Rough joins at fixed features.** The checked peak of a generated
   part next to a bolt boss moves as the check grid is refined (§13.2).
   This problem used to blame the blend of (11.2), whose width $k = h/2$
@@ -3548,6 +3595,9 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Density filter (9.2) | `density_filter` | Bruns & Tortorelli 2001; Bourdin 2001 | Standard. Adapted at a symmetry plane: truncated, not mirrored (§13.2 item 6) | Against top88's filter (Andreassen et al. 2011), four radii, two voxel sizes |
 | Projection (9.3) | `project` | Wang, Lazarov & Sigmund 2011 | Standard | Limits and derivative |
 | Continuation (§9.5): $\beta$ doubled every `beta_every`; move $m_0\min(1, 4/\beta)$ | `_generate`, `MMAOptimizer.phase`, `OCOptimizer.phase` | none (in the manner of Wang, Lazarov & Sigmund 2011) | jig's own schedule, kept and labelled. Each paper uses its own schedule, so there is no standard one to adopt | none |
+| AM filter (9.6)–(9.8) | `OverhangFilter`, `print_sweep` | Langelaar 2016, 2017 | Adapted: the smooth minimum's $\varepsilon$ scales with the densities, so void prints as void; support is capped at 1, so nothing prints denser than solid. His $P$, $Q$ and five supports | Exact result on an arch, level by level, against a voxel-by-voxel test; the kernels against a NumPy reference; finite differences; `test_printing.py`, `test_kernels.py` |
+| Support under required solids (9.9)–(9.10); a mirror plane across the build direction (§9.6) | `OverhangFilter.unsupported`, `.directions` | none | jig's own | `test_printing.py` |
+| Overhang of a finished surface (§9.6) | `overhangs` | none | jig's own: the usual angle test on a mesh; the 5° tolerance and the 0.3 mm first layer are jig's choices | A table, leaning walls, a hook and a point in mid-air |
 | MMA (§10.1) | `mma.py` `MMA` | Svanberg 1987, 2007 (`mmasub`) | Standard: `mmasub`'s asymptote rule, clamps and coefficients; `generate` sets the move limit (0.2, 0.05 with a stress limit) | Asymptotes and bounds against `mmasub`'s rules; five steps against the same subproblem solved through its dual, to 1e-7; Svanberg's five-segment cantilever, $(6.016, 5.309, 4.494, 3.502, 2.153)$, weight 1.340 |
 | GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, where Svanberg 2007 states the exact test $\tilde f_i \ge f_i$; the tolerance keeps rounding from holding the inner loop | The same cantilever |
 | Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted, kept and documented: a variable at 0 can grow again ($\max(z, 10^{-3})$, where top88's stays at 0); bisection on the linearized constraint (10.4), which is top88's when the constraint is linear (density filter, no projection) and is needed once projection makes it nonlinear | One step against top88's update with the density filter |
@@ -3636,6 +3686,10 @@ was a strict `xfail` and now passes.
 | $F_{\text{pre}}$, screw and face regions (§9.1) | `HeatSetInsert.preload`, `.screw`, `.face`, `.pull_out()`, `.torque_out()` | `interfaces.py` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
+| $\hat{\mathbf b}$, the limit on $\psi_{\text{oh}}$ (9.5) | `Process.build`, `Process.max_overhang`; `overhangs`, `PrintCheck` | `interfaces.py`, `printing.py` |
+| $\boldsymbol\xi$, $s_e$ (9.6)–(9.8) | `OverhangFilter.print`, `.pull_back`; `print_sweep`, `print_sweep_adjoint`; `P_HELD`, `Q_HELD`, `EPS_MIN` | `printing.py`, `kernels.py` |
+| $\mathcal S_\downarrow$, $U$ (9.9), (9.10) | `OverhangFilter.seats`, `.unsupported`; `problem_values` in `_generate` | `printing.py`, `topology.py` |
+| The exact filter on $\tilde{\boldsymbol\rho}$ (§9.6) | `OverhangFilter.printable`, `print_sweep_exact`; `DesignMap.surface` | `printing.py`, `kernels.py`, `topology.py` |
 | $\hat g_i$; (12.2), (12.3) | `targets`; `retarget` | `generate`, `refine`, `optimize`; `limits.py` |
 | (10.0): $f_i$ and its gradient, $\bar s_i$; $v_i$ | `normalized`, `normalized_gradient`, `reference`; `over_limit` | `limits.py` |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
@@ -3692,6 +3746,8 @@ was a strict `xfail` and now passes.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
+- Langelaar, M. (2016). Topology optimization of 3D self-supporting structures for additive manufacturing. *Additive Manufacturing* 12, 60–70.
+- Langelaar, M. (2017). An additive manufacturing filter for topology optimization of print-ready designs. *Struct. Multidisc. Optim.* 55, 871–883.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
 - Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
