@@ -12,8 +12,8 @@ import jig.geometry as G
 from jig import calculix
 from jig.physics import buckling
 from jig.physics.fem import elasticity_matrix
-from jig.physics.tet import (GAUSS_W, TetElastic, TetMesh, at_gauss, boundary_faces, box_tets, face_loads,
-                             tet10_from_tet4, thermal_load)
+from jig.physics.tet import (TetElastic, boundary_faces, box_tets, face_loads,
+                             tet10_from_tet4)
 from test_tet import D_ISO, anisotropic_D, bent_mesh
 
 E, NU = 3000.0, 0.35
