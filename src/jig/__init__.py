@@ -42,6 +42,7 @@ from .physics.surface import SurfaceField, SurfaceFilm, SurfacePressure
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
 from .refine import refine
+from .printing import PrintCheck, PrintOrientations, overhangs, print_orientations
 from .sweep import SweepResult, sweep
 from .body_fitted import Validation, validate
 
@@ -63,6 +64,7 @@ __all__ = [
     "available_backends", "default_analysis_backend", "get_analysis_backend",
     "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult", "refine", "sweep", "SweepResult", "validate", "Validation",
+    "overhangs", "PrintCheck", "print_orientations", "PrintOrientations",
     "optimizers", "Optimizer", "MMAOptimizer", "GCMMAOptimizer", "OCOptimizer",
     "available_optimizers", "get_optimizer",
     "register_optimizer",

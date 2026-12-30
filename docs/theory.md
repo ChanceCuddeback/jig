@@ -1983,6 +1983,148 @@ kept and labelled (§13.4). It lives in `_generate` (the doubling) and in
 **Grey level**, reported as a diagnostic:
 $\mathcal G = \frac{1}{n}\sum_{e\in\mathcal F} 4\bar\rho_e(1-\bar\rho_e) \in [0,1]$.
 
+### 9.6 Print direction and overhang
+
+`Process(build=...)` names the build direction $\mathbf b$, one of the six
+axis directions, and `max_overhang` limits how far a surface may lean. The
+**overhang angle** of a surface with outward normal $\mathbf n$ is measured
+from the vertical,
+
+$$
+\psi = \arcsin(-\mathbf n\cdot\mathbf b),
+\tag{9.5}
+$$
+
+so $0°$ is an upright wall and $90°$ a flat ceiling. Only $\psi > 0$ faces
+down. An orthotropic material whose axis 3 is not along $\mathbf b$ is
+refused (`Part`), because its raster direction cannot be guessed.
+
+**The filter** is Langelaar's (2016, 2017). Take the layers of voxels
+$k = 0, 1, \dots$ from the plate up. A voxel $e$ in layer $k > 0$ is held up
+by the five voxels $\mathcal N_e$ of layer $k-1$: the one below it and that
+one's four neighbours. On cubes this is a limit of $45°$ along the two axes
+of the layer, and a stricter one, $35°$, along its diagonals. With
+$\bar\rho_e$ the *blueprint* density of (9.3) and $\xi_e$ the *printed* one,
+
+$$
+s_e = \min\Big(1,\ \Big(\sum_{i\in\mathcal N_e}\xi_i^{P_\xi}\Big)^{1/Q_\xi}\Big),
+\qquad P_\xi = 40,\quad Q_\xi = P_\xi + \frac{\ln 5}{\ln 0.5},
+\tag{9.6}
+$$
+
+$$
+\xi_e = \tfrac12\Big(\bar\rho_e + s_e - \sqrt{(\bar\rho_e - s_e)^2 + 4c_\xi\,\bar\rho_e s_e}
+ + 4\sqrt{c_\xi}\,\frac{\bar\rho_e s_e}{\bar\rho_e + s_e}\Big),
+\qquad c_\xi = 2.5\times10^{-5},
+\tag{9.7}
+$$
+
+smooth forms of $\max_i \xi_i$ and $\min(\bar\rho_e, s_e)$. $s_e = 1$ in the
+layer on the plate. $\xi$ replaces $\bar\rho$ in everything the backend
+sees. Two details depart from the papers, whose minimum has a constant
+$\varepsilon = 10^{-4}$ in place of $4c_\xi\bar\rho_e s_e$, and
+$\sqrt\varepsilon$ in place of the last term:
+
+- That form gives an empty voxel on top of material a density of
+  $\sqrt\varepsilon/2 = 0.005$. (9.7) gives exactly 0 there, so what is void
+  in the blueprint stays void in the print. The two agree wherever
+  $\bar\rho_e = s_e$.
+- Five full voxels hold up $5^{1/Q_\xi} = 1.044$, which prints densities up
+  to 0.5% above 1 (Langelaar 2017, §3.4.2). The cap at 1 in (9.6) removes that.
+
+**The order** is density filter, projection, AM filter. The AM filter goes
+last, as Langelaar (2017, §2.3) says it should: a density filter after it
+would smear material over empty voxels, and the result would no longer be
+printable. Projecting first also gives (9.6) and (9.7) densities near 0
+and 1, where they are close to the exact maximum and minimum.
+
+**Sensitivity**, exact. For $\mathrm dR/\mathrm d\boldsymbol\xi$ from the
+backend, sweep from the top layer down, starting with
+$\lambda_e = \mathrm dR/\mathrm d\xi_e$:
+
+$$
+\frac{\mathrm dR}{\mathrm d\bar\rho_e} = \lambda_e\frac{\partial\xi_e}{\partial\bar\rho_e},
+\qquad
+\lambda_i \mathrel{+}= \lambda_e\,\frac{\partial\xi_e}{\partial s_e}\,\frac{\partial s_e}{\partial\xi_i}
+\quad (i\in\mathcal N_e),
+\qquad
+\frac{\partial s_e}{\partial\xi_i} = \frac{P_\xi}{Q_\xi}\,\frac{s_e}{\xi_i}\,\frac{\xi_i^{P_\xi}}{\sum_j\xi_j^{P_\xi}},
+\tag{9.8}
+$$
+
+with $\partial s_e/\partial\xi_i = 0$ where the cap holds. Then (9.4)
+applies with $\mathrm dR/\mathrm d\bar{\boldsymbol\rho}$ as given here.
+
+**Passive elements.** Required voids have $\xi_e = 0$ and hold nothing up.
+Required solids have $\xi_e = 1$ whatever is below them, and hold up what is
+above: the part has them in any case, and support under them can be added by
+the slicer. If they were filtered too, a least-mass run would gain by
+leaving a boss in the air, because the model would drop its mass while the
+shape keeps it. So the driver has to ask for material under them. Let
+$\mathcal S_\downarrow$ be the solids with no solid among $\mathcal N_e$, that *can*
+be held up: those with $s_e > 0$ when every free voxel is full. Their
+shortfall, near the worst one, is
+
+$$
+U = \Big(\frac{1}{|\mathcal S_\downarrow|}\sum_{e\in\mathcal S_\downarrow}(1 - s_e)^{8} + 0.05^{8}\Big)^{1/8} - 0.05,
+\tag{9.9}
+$$
+
+and the optimizer minimizes
+
+$$
+f_0 = \frac{\pm R_0}{|R_0^{(0)}|} + U .
+\tag{9.10}
+$$
+
+This is a penalty and not a constraint, so it works with every optimizer
+(optimality criteria take one constraint), and it cannot make a problem infeasible: if a mass limit
+is too small to hold a boss up, the boss hangs and the print check says so.
+Its weight, 1, is jig's choice. One unsupported voxel in 30 costs
+$30^{-1/8} - 0.05 \approx 0.6$ of the starting objective.
+Solids that nothing can hold up, because the space under them must stay
+empty (a pad over a tool's path), are left out of $U$ and reported
+(`PrintCheck.unsupportable`).
+
+**The plate** lies under the lowest layer that has any element outside
+$\mathcal V$: the bottom of the design space, wherever the domain begins.
+Every piece of generated material then reaches down to it. It is not at the
+part's own lowest point, which is known only at the end and jumps as the
+design changes. If the part should stand higher, raise the domain's floor or
+the envelope's.
+
+**Mirror planes.** If the plane contains $\mathbf b$, the image of a voxel at
+the plane is among its five supports, and the half model prints exactly as
+half of the whole. If the plane is across $\mathbf b$, the lower half is the upper
+half's image, so in the half that is modelled every voxel must be held up
+from *both* sides. Two sweeps do that: from the outer face to the plane,
+then back. With the exact minimum and maximum the second undoes nothing of
+the first. If $w$ holds up $v$ from outside, then $v$ is one of the five that hold
+up $w$ from inside, so $w$ stays if $v$ does. Such a part can have no
+surface that leans over either way, which costs far more material than an
+unsymmetric one would need (§13.1). Set `symmetry=None` there.
+
+**The shape** is cut from $\tilde{\boldsymbol\rho}$ (§11), which knows
+nothing of the filter. With a limit it is cut from the exact filter's
+$\xi$ of $\tilde{\boldsymbol\rho}$ instead. Exact minima and maxima commute
+with a cut at any level $\tau$, so the voxels above $\tau$ can be printed,
+whatever $\tau$ the volume match (11.3) picks. The zero padding of §11 is
+left out on the plate's side, where it would round the part's foot off.
+
+**Other angles.** A cubic voxel's five supports mean $45°$ and nothing
+else. A limit above $45°$ is held by keeping to $45°$; one below is refused.
+
+**The print check** (`overhangs`) measures the final surface, not the
+density, on a triangle mesh: the area with
+$\psi > \texttt{max\_overhang} + 5°$, by connected patch. The part stands
+on its own lowest point, and faces wholly within 0.3 mm of it (a first
+layer) rest on the plate. The 5° are for the waviness of a surface cut from
+voxels. Nothing is excused as a bridge: each patch has its place and its
+*reach*, the largest distance from one of its faces to its edge, so a bridge of
+span $\ell_b$ has reach $\ell_b/2$. A patch or a point whose surroundings all lie
+higher starts in mid-air and is counted. The check is reported and is not
+part of `feasible`: the roof of any horizontal bore overhangs, and prints.
+
 ---
 
 ## 10. Optimizers

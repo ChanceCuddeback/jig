@@ -27,6 +27,7 @@ from .ops import NUMPY_OPS
 from .optimize import verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .physics.discretize import Discretization
+from .printing import check_print
 from .responses import Maximize
 from .thickness import MIN_VOXELS, THIN_TOL, MinThickness
 from .threads import serial_blas
@@ -456,4 +457,5 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                    backend=final.backend, checks=checks,
                    chosen_round=best[1] if best is not None else (len(checks) - 1 if checks else None),
                    check_tol=check_tol, internal=hidden,
-                   density_shape=result.density_shape or result.shape, stage=stage)
+                   density_shape=result.density_shape or result.shape, stage=stage,
+                   print_check=check_print(part, shape, dm))

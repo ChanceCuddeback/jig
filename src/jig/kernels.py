@@ -288,3 +288,134 @@ def mma_subsolve(low, upp, alfa, beta, p0, q0, P, Q, b, c, d, epsimin):
             y, z, lam, mu, zet, s = y1, z1, lam1, mu1, zet1, s1
         epsi *= 0.1
     return x
+
+
+# -- the additive manufacturing filter (``printing.py``, theory §9.6) ----------------------
+
+@njit(cache=True, nogil=True)
+def _held(top, i, j, mirror_i, mirror_j, P):
+    """``sum xi^P`` over the five voxels that hold up voxel (i, j): the one
+    below it and that one's four neighbours.  ``top`` is ``xi^P`` of the
+    layer below.  Past a mirror plane (the low side) stands the image."""
+    I, J = top.shape
+    total = top[i, j]
+    if i > 0:
+        total += top[i - 1, j]
+    elif mirror_i:
+        total += top[i, j]
+    if i < I - 1:
+        total += top[i + 1, j]
+    if j > 0:
+        total += top[i, j - 1]
+    elif mirror_j:
+        total += top[i, j]
+    if j < J - 1:
+        total += top[i, j + 1]
+    return total
+
+
+@njit(cache=True, nogil=True)
+def print_sweep(x, kind, base, mirror_i, mirror_j, P, Q, c):
+    """What a printer makes of the blueprint ``x`` (layers, I, J), from the
+    plate up.  ``kind``: 0 designed, 1 required solid (always there), 2 void.
+    Layer ``base`` lies on the plate.  Returns ``(xi, s)``: the printed
+    density and how well each voxel is held up, at most 1."""
+    K, I, J = x.shape
+    xi, s, top = np.zeros((K, I, J)), np.zeros((K, I, J)), np.zeros((I, J))
+    root = np.sqrt(c)
+    for k in range(base, K):
+        if k > base:
+            for i in range(I):
+                for j in range(J):
+                    top[i, j] = xi[k - 1, i, j] ** P
+        for i in range(I):
+            for j in range(J):
+                if kind[k, i, j] == 2:
+                    continue
+                sk = 1.0
+                if k > base:
+                    sk = min(1.0, _held(top, i, j, mirror_i, mirror_j, P) ** (1.0 / Q))
+                s[k, i, j] = sk
+                if kind[k, i, j] == 1:
+                    xi[k, i, j] = 1.0
+                    continue
+                a = x[k, i, j]
+                if a + sk > 0.0:
+                    xi[k, i, j] = 0.5 * (a + sk - np.sqrt((a - sk) ** 2 + 4.0 * c * a * sk)
+                                         + 4.0 * root * a * sk / (a + sk))
+    return xi, s
+
+
+@njit(cache=True, nogil=True)
+def print_sweep_adjoint(g, x, xi, s, kind, base, mirror_i, mirror_j, P, Q, c):
+    """``print_sweep``'s transposed derivative: dR/dx from ``g`` = dR/dxi, in
+    one sweep from the top layer down."""
+    K, I, J = x.shape
+    lam, out, top = g.copy(), np.zeros((K, I, J)), np.zeros((I, J))
+    root = np.sqrt(c)
+    for k in range(K - 1, base - 1, -1):
+        if k > base:
+            for i in range(I):
+                for j in range(J):
+                    top[i, j] = xi[k - 1, i, j] ** P
+        for i in range(I):
+            for j in range(J):
+                a, b = x[k, i, j], s[k, i, j]
+                if kind[k, i, j] != 0 or a + b <= 0.0 or lam[k, i, j] == 0.0:
+                    continue
+                r = np.sqrt((a - b) ** 2 + 4.0 * c * a * b)
+                if r == 0.0:
+                    continue
+                t = 4.0 * root / (a + b) ** 2
+                out[k, i, j] = lam[k, i, j] * 0.5 * (1.0 - (a - b + 2.0 * c * b) / r + t * b * b)
+                if k == base or b >= 1.0 or b <= 0.0:
+                    continue
+                w = lam[k, i, j] * 0.5 * (1.0 - (b - a + 2.0 * c * a) / r + t * a * a)
+                # ds/dxi = (P/Q) s (xi^P / sum xi^P) / xi, in this order: the powers
+                # of a density near 0 are too small to divide by.
+                w *= P / Q * b
+                held = _held(top, i, j, mirror_i, mirror_j, P)
+                own = w * (top[i, j] / held) / xi[k - 1, i, j] if top[i, j] > 0.0 else 0.0
+                lam[k - 1, i, j] += own
+                if i > 0:
+                    if top[i - 1, j] > 0.0:
+                        lam[k - 1, i - 1, j] += w * (top[i - 1, j] / held) / xi[k - 1, i - 1, j]
+                elif mirror_i:
+                    lam[k - 1, i, j] += own
+                if i < I - 1 and top[i + 1, j] > 0.0:
+                    lam[k - 1, i + 1, j] += w * (top[i + 1, j] / held) / xi[k - 1, i + 1, j]
+                if j > 0:
+                    if top[i, j - 1] > 0.0:
+                        lam[k - 1, i, j - 1] += w * (top[i, j - 1] / held) / xi[k - 1, i, j - 1]
+                elif mirror_j:
+                    lam[k - 1, i, j] += own
+                if j < J - 1 and top[i, j + 1] > 0.0:
+                    lam[k - 1, i, j + 1] += w * (top[i, j + 1] / held) / xi[k - 1, i, j + 1]
+    return out
+
+
+@njit(cache=True, nogil=True)
+def print_sweep_exact(x, kind, base):
+    """``print_sweep`` with the exact minimum and maximum: cut at any level,
+    what is left is the part of ``x`` cut there that can be printed."""
+    K, I, J = x.shape
+    xi, s = np.zeros((K, I, J)), np.zeros((K, I, J))
+    for k in range(base, K):
+        for i in range(I):
+            for j in range(J):
+                if kind[k, i, j] == 2:
+                    continue
+                m = 1.0
+                if k > base:
+                    m = xi[k - 1, i, j]
+                    if i > 0:
+                        m = max(m, xi[k - 1, i - 1, j])
+                    if i < I - 1:
+                        m = max(m, xi[k - 1, i + 1, j])
+                    if j > 0:
+                        m = max(m, xi[k - 1, i, j - 1])
+                    if j < J - 1:
+                        m = max(m, xi[k - 1, i, j + 1])
+                s[k, i, j] = m
+                xi[k, i, j] = 1.0 if kind[k, i, j] == 1 else min(x[k, i, j], m)
+    return xi, s
