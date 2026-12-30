@@ -440,7 +440,6 @@ class RunView:
 
     def _update_chart(self):
         x = np.asarray(self.x, float)
-        obj = self.start["objective"]["label"]
         for i, (label, ys) in enumerate(self.series.items()):
             limit = self._limits().get(label)
             name = f"{label} / initial" if limit is None else f"{label} / limit" if limit else \

@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+### Wrong answers fixed
+
+Fixes for four cases where a run finished normally with a wrong answer.
+Rerun any `jig.sweep` they affect with `rerun=True` (`--rerun`): cached
+points are not keyed on jig's code, so old results would be read back.
+
+* **Limits can have any sign, or be zero.** A negative limit was enforced
+  the wrong way round: a cantilever with an upward tip motion ≥ −0.10 mm
+  went to its thinnest, 4.0 mm, and sagged 0.459 mm. It now comes out
+  6.995 mm thick, as with a sag ≤ 0.10 mm. A limit of 0, such as
+  `BoltHole.clamp() >= 0`, raised `ZeroDivisionError`. For a limit of 0,
+  violations and `check_tol` are amounts in the response's unit.
+* **A check never loosens a limit it finds violated.** With limit, check
+  and model of different signs, the ratio rule could: `clamp >= 500` with
+  510 N on the analysis grid and −100 N on the check was re-aimed at
+  −2550 N. It now uses their difference and aims at 1110 N.
+* **Stress regions that `ignore_near_bcs` covers are left out.** `generate`
+  read 0/0 there, and MMA then returned the design unchanged, "converged".
+  An 85.7 g block now carves down to 10.9 g on the density model at 4 mm.
+  A stress response that reads no element at all raises `ModelError`, and a
+  NaN or infinite response that an optimizer reads raises `SolverError`.
+* **Regions refuse design variables.** Regions, `within` shapes and
+  inclusions are placed once, so a `Param` with bounds in one moved the part
+  and left the load behind. That now raises `ModelError`, as does giving
+  another value to an unbounded `Param` that places one. Studies that relied
+  on it need plain numbers there.
+
+Designs with positive limits, no covered stress region and no `Param` in a
+region are bitwise unchanged.
+
+### New and changed
+
 * **Faster `generate`.** On the 2.5 mm generative bracket (380 iterations,
   four checks at 1 mm) the optimization and its checks took 660 s instead of
   972 s, one run each on a machine busy with other jobs. The body-fitted check
