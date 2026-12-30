@@ -5,7 +5,7 @@
   each folder on the path lets tests reuse the examples' study and part
   definitions.
 * Run on the NumPy backend unless a test names another.  The library
-  defaults to ``jax-cg`` when JAX is installed, but the tests use small grids,
+  picks ``jax-cg`` when JAX is installed and PARDISO is not, but the tests use small grids,
   where JAX's compile time would dominate, and check the model rather than
   the solver.  tests/test_backends.py checks the default and holds the other
   backends to NumPy's numbers.  ``JIG_BACKEND=jax-cg uv run pytest`` runs the

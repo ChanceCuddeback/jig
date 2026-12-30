@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 import jig
+from jig import geometry as G
 
 from bracket import build_study  # noqa: E402
 
@@ -104,3 +105,29 @@ def test_plots_render(study, tmp_path):
         fn(res.study, res, tmp_path / f"{name}.png", **({"resolution": 3.0} if name == "cmp" else {}))
     viz.plot_history(res, tmp_path / "hist.png")
     assert all((tmp_path / f).stat().st_size > 1000 for f in ["cmp.png", "stress.png", "hist.png"])
+
+
+def test_a_stress_region_with_no_material_yet_does_not_crash_the_next_round():
+    """A stress limit over a place the arm has not reached reads a peak of 0;
+    calibrating to it made the scale 0, and the next round divided by it."""
+    t = jig.Param("t", 4.0, (4.0, 14.0))
+    root = jig.Region("root", G.box_between((-1, -1, -1), (0.1, 11, 16)))
+    tip = jig.Region("tip", G.box_between((39, -1, -1), (41, 11, 1)))
+    s = jig.Study(geometry=G.box_between((0, 0, 0), (40, 10, t)), material=jig.materials.AL6061_T6,
+                  domain=jig.Domain((0, 0, 0), (40, 10, 15), 2.5), supports=[jig.Fixed(root)],
+                  loads=[jig.Force(tip, (0, 0, -200.0))], objective=jig.Minimize(jig.Mass()),
+                  constraints=[jig.MaxVonMises(within=G.box_between((0, 0, 10), (40, 10, 15))) <= 100.0])
+    r = jig.optimize(s, rounds=2, maxiter=3, verbose=False)
+    assert r.final.responses["max_von_mises"] == 0.0 and r.feasible()
+
+
+def test_the_comparison_plot_shows_each_limits_direction(study, tmp_path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    from jig import viz
+    s = build_study(voxel=8.0)
+    s.constraints.append(jig.Volume() >= 10.0)
+    res = jig.optimize(s, rounds=1, maxiter=1, verbose=False)
+    monkeypatch.setattr(viz.plt, "close", lambda fig: titles.extend(a.get_title() for a in fig.axes))
+    titles = []
+    viz.render_comparison(s, res, tmp_path / "cmp.png", resolution=5.0)
+    assert all("(>= 10)" in t and "(<= 0.6)" in t for t in titles) and titles

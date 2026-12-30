@@ -154,6 +154,13 @@ def _case_label(response, base: str) -> str:
     return f"{base}[{response.case}]" if response.case else base
 
 
+def _direction(response) -> tuple:
+    d = tuple(float(v) for v in response.direction)
+    if len(d) != 3 or not any(d):
+        raise ModelError(f"{response.kind}: direction must be a nonzero 3-vector, got {d}")
+    return d
+
+
 # ---------------------------------------------------------------------------
 # Responses
 # ---------------------------------------------------------------------------
@@ -260,7 +267,7 @@ class Displacement(Response):
     point: tuple | None = None
 
     def __post_init__(self):
-        self.direction = tuple(float(v) for v in self.direction)
+        self.direction = _direction(self)
         if self.point is not None:
             self.point = tuple(float(v) for v in self.point)
         if not self.name:
@@ -296,9 +303,7 @@ class Reaction(Response):
 
     def __post_init__(self):
         self.offset = float(self.offset)
-        self.direction = tuple(float(v) for v in self.direction)
-        if len(self.direction) != 3 or not any(self.direction):
-            raise ModelError(f"{self.kind}: direction must be a nonzero 3-vector, got {self.direction}")
+        self.direction = _direction(self)
 
 
 @dataclass(eq=False)

@@ -4,9 +4,9 @@
 
 ### Wrong answers fixed
 
-Fixes for four cases where a run finished normally with a wrong answer.
-Rerun any `jig.sweep` they affect with `rerun=True` (`--rerun`): cached
-points are not keyed on jig's code, so old results would be read back.
+Cases where a run finished normally with a wrong answer, and sweeps.
+Existing sweep directories run again in full: their points were not keyed on
+jig's code, so they could hold results from before these fixes.
 
 * **Limits can have any sign, or be zero.** A negative limit was enforced
   the wrong way round: a cantilever with an upward tip motion ≥ −0.10 mm
@@ -28,9 +28,31 @@ points are not keyed on jig's code, so old results would be read back.
   and left the load behind. That now raises `ModelError`, as does giving
   another value to an unbounded `Param` that places one. Studies that relied
   on it need plain numbers there.
+* **`jax-cg` no longer returns an unconverged solution.** A solve, forward
+  or adjoint, that has not reached `tol` in `maxiter` iterations raises
+  `SolverError`. Capped at 30 iterations, the bracket at 5 mm had read a
+  deflection of 0.136 mm, against 0.568 mm converged (356 iterations with
+  its adjoints), with no warning. Converged results are bitwise unchanged.
+  `JaxAnalysis.cg_iterations` tells how many the last run took.
+* **One response can have two limits** (`sag <= 0.1`, `sag >= 0.05`).
+  `verify`, sweeps and `optimize(check_voxel=...)` refused them as "two
+  different responses", because they rebuild the study from JSON. A sweep
+  reports the worse violation, and `jig-view` draws a curve for each.
+* **A killed sweep worker loses one point, not the sweep.** One process
+  dying (out of memory, say) failed every point still waiting.
+* **The sweep cache follows jig's code**, so a fix to the physics is never
+  answered with an old result. An STL asked for later is written from the
+  cached design.
+* **A stress limit where there is no material yet** crashed `optimize` in
+  its second round with `ZeroDivisionError`.
+* **Refused when built, with a `ModelError`:** a `Param` whose value or
+  bounds are not finite, a `Displacement` whose direction is not a nonzero
+  3-vector, and a `Cylinder` or `Cone` axis other than x, y or z. A
+  `Capsule` whose ends meet is a sphere, where it was NaN.
+* `viz.render_comparison` shows ≥ limits as such, not as ≤.
 
-Designs with positive limits, no covered stress region and no `Param` in a
-region are bitwise unchanged.
+Studies and parts that none of this concerns give bitwise the same
+designs.
 
 ### New and changed
 

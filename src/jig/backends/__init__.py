@@ -1,7 +1,8 @@
 """Pluggable backends.  See ``base.py`` for the interfaces.
 
 Analysis (responses + gradients):  "numpy" (built in), "jax" and "jax-cg" (extra: jax);
-                                   "auto" (the default): see ``default_analysis_backend``
+                                   "auto" (the default) is "numpy" with PARDISO installed, else
+                                   "jax-cg" with JAX installed, else "numpy" (SuperLU)
 Realization (manufacturable part): "mesh" (built in), "picogk" (extra: picogk)
 """
 

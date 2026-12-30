@@ -140,9 +140,12 @@ def verify(study: Study, values: dict, voxel: float,
 def calibrate_stress(an: "Analysis", ev: Evaluation) -> None:
     """Set each scale of ``an`` (stress, peak temperature) so the aggregate
     equals the true peak of ``ev``, and report that peak as the response
-    value."""
+    value.  A stress peak of 0 (no material yet where the response reads)
+    calibrates nothing: the scale stays, since a scale of 0 would switch the
+    response off for the whole round."""
     for label in an.stress_scales:
-        an.recalibrate(ev, label)
+        if ev.peaks[label] != an.aggregate_bases[label]:
+            an.recalibrate(ev, label)
         ev.responses[label] = ev.peaks[label]
 
 

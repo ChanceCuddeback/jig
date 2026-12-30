@@ -213,6 +213,9 @@ class Param(Expr):
     description: str = ""
 
     def __post_init__(self):
+        if not np.isfinite([self.value, *(self.bounds or ())]).all():
+            raise ModelError(f"Param {self.name!r}: value and bounds must be finite numbers, got "
+                             f"{self.value}" + (f" and {tuple(self.bounds)}" if self.bounds else ""))
         if self.bounds is None:
             return
         lo, hi = self.bounds

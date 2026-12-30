@@ -39,7 +39,7 @@ def render_comparison(study, result, path, resolution=1.5):
         draw_mesh(ax, realize_mesh(study.geometry, vals, study.domain, resolution),
                   color=(0.62, 0.70, 0.80) if i == 0 else (0.40, 0.58, 0.86))
         r = ev.responses
-        cons = "   ".join(f"{c.response.label} {r[c.response.label]:.3g} (≤{c.limit:.3g})"
+        cons = "   ".join(f"{c.response.label} {r[c.response.label]:.3g} ({c.sense} {c.limit:.3g})"
                           for c in study.constraints)
         ax.set_title(f"{title}: mass {r['mass'] * 1000:.0f} g\n{cons}", fontsize=9, color=_INK)
     fig.suptitle(f"{study.name}: {study.material.name}", fontsize=11, color=_INK)

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import functools
 import operator
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Sequence
 
 import numpy as np
@@ -36,6 +36,12 @@ def _vec3(v) -> tuple:
     if len(v) != 3:
         raise ModelError("expected 3 components")
     return tuple(as_expr(c) for c in v)
+
+
+def _axis(axis: str) -> str:
+    if axis not in _AXES:
+        raise ModelError(f"axis must be 'x', 'y' or 'z', not {axis!r}")
+    return axis
 
 
 class Shape(Node):
@@ -131,6 +137,7 @@ class Cylinder(Shape):
     def __post_init__(self):
         self.center = _vec3(self.center)
         self.radius, self.height = as_expr(self.radius), as_expr(self.height)
+        _axis(self.axis)
 
     def sdf(self, ctx, p):
         q = _sub(p, self.center, ctx)
@@ -162,6 +169,7 @@ class Cone(Shape):
     def __post_init__(self):
         self.center = _vec3(self.center)
         self.r1, self.r2, self.height = as_expr(self.r1), as_expr(self.r2), as_expr(self.height)
+        _axis(self.axis)
 
     def sdf(self, ctx, p):
         q = _sub(p, self.center, ctx)
@@ -176,7 +184,8 @@ class Cone(Shape):
 
 @dataclass(eq=False)
 class Capsule(Shape):
-    """Line segment a-b swept by a sphere: the workhorse for struts and ribs."""
+    """Line segment a-b swept by a sphere: the workhorse for struts and ribs.
+    Where a and b meet it is that sphere."""
 
     a: Vec3
     b: Vec3
@@ -192,7 +201,7 @@ class Capsule(Shape):
         ba = [b[i] - a[i] for i in range(3)]
         dot_pb = pa[0] * ba[0] + pa[1] * ba[1] + pa[2] * ba[2]
         dot_bb = ba[0] * ba[0] + ba[1] * ba[1] + ba[2] * ba[2]
-        h = ctx.ops.clip(dot_pb / dot_bb, 0.0, 1.0)
+        h = ctx.ops.clip(dot_pb / ctx.ops.maximum(dot_bb, 1e-12), 0.0, 1.0)   # not 0/0 where a = b
         d = [pa[i] - ba[i] * h for i in range(3)]
         return ctx.ops.length(*d) - evaluate(self.radius, ctx)
 

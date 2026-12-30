@@ -137,7 +137,7 @@ SuperLU's factor does not fit in memory; otherwise `numpy` with SuperLU.
 |---|---|---|---|
 | Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. Sparse direct solve on CPU: PARDISO with the `pardiso` extra, otherwise SuperLU (see "Accuracy and limits"). |
 | Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"`: the NumPy backend's sparse solver via `pure_callback`, CPU, exact. Enables float64. JIT compiles once per study (~1 s). |
-| Analysis | `jax-cg` | as `jax` | `JaxBackend(solver="cg")`: matrix-free Jacobi CG, pure JAX, GPU-capable. The default when JAX is installed and PARDISO is not. |
+| Analysis | `jax-cg` | as `jax` | `JaxBackend(solver="cg")`: matrix-free Jacobi CG, pure JAX, GPU-capable. Raises `SolverError` if a solve does not reach `tol` in `maxiter` iterations. The default when JAX is installed and PARDISO is not. |
 | Realization | `mesh` | n/a | Sampled SDF to STL: marching cubes (default) or `method=` another mesher (below). |
 | Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
 
@@ -520,7 +520,8 @@ point, is only meaningful within one material here.
   the cores, and the cores are shared out as MKL threads for PARDISO, so
   workers × threads never exceeds them. `workers=` and `threads=` (or
   `--workers`, `--threads`) override this; lower `workers` for fine grids,
-  whose factorizations need gigabytes each.
+  whose factorizations need gigabytes each. A process the system kills, as
+  it does when memory runs out, fails its own point only.
 * **The result of a point does not depend on the budget.** With 6 workers
   and with 1, all six points above gave the same iterations and the same
   numbers, bit for bit. That holds because jig runs NumPy's own BLAS on
@@ -531,15 +532,18 @@ point, is only meaningful within one material here.
   156 s.
 * **Points are cached by content.** A point whose Part or Study, options
   and backend are unchanged is read back from `out`, not run again, so
-  extending a sweep runs only the new points. Points that failed (the
+  extending a sweep runs only the new points. A change to jig's own code
+  (other than `view.py` and `viz.py`) runs every point again, so a fix
+  to the physics never meets an old result. Points that failed (the
   error is in their row) run again; `rerun=True` or `--rerun` runs every
   point.
 * **Output.** `out/summary.csv` and `out/sweep.json` have one row per point:
-  the judged responses, each constraint's violation (a fraction of its
-  limit, or in the response's unit for a limit of 0), whether the point is
-  feasible, what it was judged on (the body-fitted check with `validate`,
-  else the shape check, or the density model or analysis grid without
-  `check_voxel`), its status and time.
+  the judged responses, the violation of each constrained response (a
+  fraction of its limit, or in the response's unit for a limit of 0; the
+  worst if it has several limits), whether the point is feasible, what it
+  was judged on (the body-fitted check with `validate`, else the shape
+  check, or the density model or analysis grid without `check_voxel`), its
+  status and time.
   `out/points/<key>/` holds what `jig-run` writes for one target, and
   `out/runs/` every run's events: `uv run jig-view out/runs` replays them.
 * A script that calls `jig.sweep` must do so under
@@ -578,7 +582,8 @@ For `generate`, the window has three panels:
   part is judged on. When the run ends with a body-fitted check (the
   default) it shows that instead: the surface of the tetrahedral mesh, coloured
   by the same field at its nodes, with the voxel check's verdict beneath.
-* **Right:** each constraint over the iterations as value / limit (for a
+* **Right:** each constraint over the iterations as value / limit (a
+  response with two limits has two curves; for a
   limit of 0, 1 + value / initial value, so its limit is the line at 1
   too), and the objective as value / initial value. Dots mark the shape
   checks, diamonds the body-fitted check. The gap between a dot and its line
@@ -628,7 +633,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py`, `coolant.py` and `loads.py`. See "Adding a physics". |
 | Flow models | `physics/surface.py`, `correlations.py`, `coolant.py`, `nozzle.py`, `loads.py` | The area of the part's own surface, and what acts on it: films, pressure, coolant channels, a nozzle's gas. See "Flow models". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
-| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` (or `>=`) builds a `Constraint`; the limit can have any sign or be 0. Violations and `check_tol` are fractions of the limit, or for a limit of 0 amounts in the response's unit (0.02 is 0.02 N for a clamp force). Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
+| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` (or `>=`) builds a `Constraint`; the limit can have any sign or be 0, and one response can have several (`sag <= 0.1`, `sag >= 0.05`). Violations and `check_tol` are fractions of the limit, or for a limit of 0 amounts in the response's unit (0.02 is 0.02 N for a clamp force). Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). `inclusions` holds fixed bodies of a stiffer material, bonded in: `Inclusion("insert", shape, jig.materials.BRASS_C36000)` for a heat-set insert. They take the part's elasticity scaled to their modulus, and are left out of its mass and stress ([theory §5.5](docs/theory.md#55-inclusions)). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |

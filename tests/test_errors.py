@@ -156,3 +156,36 @@ def test_the_body_fitted_check_reports_it_too():
     v = jig.validate(bar(G.union(BAR, POST)), size=4.0)
     assert "z hi by at least 3 mm" in v.warnings[0] and v.warnings[0] in v.summary()
     assert v.mesh.nodes[:, 2].max() < 8.01                     # and cuts it, as the voxel grid does
+
+
+# -- input that used to pass and give NaN, or a bare KeyError ----------------------
+
+@pytest.mark.parametrize("make, says", [
+    (lambda: jig.Param("p", float("nan")), "finite"),
+    (lambda: jig.Param("p", float("inf")), "finite"),
+    (lambda: jig.Param("p", 1.0, (0.0, float("inf"))), "finite"),
+    (lambda: jig.Displacement(LEFT, (0, 0, 0)), "nonzero 3-vector"),
+    (lambda: jig.Displacement(LEFT, (0, 1)), "nonzero 3-vector"),
+    (lambda: G.Cylinder((0, 0, 0), 1, 2, "w"), "axis"),
+    (lambda: G.Cone((0, 0, 0), 1, 2, 3, "+z"), "axis"),
+])
+def test_input_that_gave_nan_is_refused(make, says):
+    with pytest.raises(jig.ModelError, match=says):
+        make()
+
+
+@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=pytest.mark.skipif(
+    not jig.JaxBackend.is_available(), reason="jax not installed"))])
+def test_a_capsule_of_no_length_is_a_sphere(backend):
+    """A strut whose ends an optimizer brings together, gradients included."""
+    y = jig.Param("y", 5.0, (0.0, 10.0))
+    strut = G.Capsule((5, 5, 5), (5, y, 5), 3.0)
+    pts = np.random.default_rng(0).uniform(0, 10, (50, 3))
+    np.testing.assert_allclose(strut.evaluate(pts), G.Sphere((5, 5, 5), 3.0).evaluate(pts))
+    part = jig.Study(geometry=G.Union([strut, G.box_between((0, 0, 0), (10, 10, 3))]), material=AL,
+                     domain=jig.Domain((0, 0, 0), (10, 10, 10), voxel=2.5),
+                     supports=[jig.Fixed(jig.Region("floor", G.box_between((0, 0, -1), (10, 10, 0.1))))],
+                     loads=[jig.Force(jig.Region("top", G.Sphere((5, 5, 7.5), 1.0)), (0, 0, -10.0))],
+                     objective=jig.Minimize(jig.Mass()), monitor=[jig.Compliance()])
+    ev = part.evaluate(backend=backend)
+    assert all(np.isfinite(g).all() for g in ev.gradients.values())
