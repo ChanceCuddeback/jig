@@ -45,6 +45,15 @@ jig's code, so they could hold results from before these fixes.
 * **MMA survives a part cut through.** A constraint 10^4 times over its
   limit ended the run with `ZeroDivisionError`. Constraints up to 100 times
   over are treated exactly as before.
+* **A pin between two node layers stays a pin.** A thin support region
+  midway between layers held both, which stops the part from turning there:
+  the four-point beam bent 22% too little on a 2 mm grid and 44% too little
+  at 3.33 mm, silently. It now holds one layer (0.5% and 4.5%), and a support
+  the grid cannot place on its nodes is reported.
+* **A `Force` pulls through the middle of its region.** It was shared evenly
+  by the region's nodes, whose own middle can be off it: a 10 mm round bar in
+  tension read 11 to 26% too much peak stress, from bending that was not
+  there. Where the nodes are centred, results are unchanged, bit for bit.
 * **One response can have two limits** (`sag <= 0.1`, `sag >= 0.05`).
   `verify`, sweeps and `optimize(check_voxel=...)` refused them as "two
   different responses", because they rebuild the study from JSON. A sweep
@@ -86,6 +95,10 @@ designs.
   Without a minimum the stage thinned a test cantilever's member to 0.05 mm,
   which its 1 mm grid read as 151 MPa and the body-fitted mesh as over 2000.
   The report names the thinnest member found (events: schema 1.10).
+* **Reports name what no model looked at**: buckling, fatigue and
+  vibration, under every verdict on a loaded part, and as `not_modelled` in
+  results and events (schema 1.11). A 150 mm column sized by `optimize`
+  passed its stress limit at more than twice its buckling load.
 * **The tests run on a small machine**: 2 cores and 8 GB, about 9 minutes
   with `uv run pytest -n 2 --dist loadfile` (pytest-xdist is new in the dev
   group). The heaviest use coarser grids or meshes with the same tolerances,

@@ -238,7 +238,7 @@ class NumpyAnalysis(Analysis):
                 peaks[label] = float(peak)
         self.discretization.record_inputs(self.states)
         return Evaluation(vals, design, res, grads, peaks, fields, self.discretization, "numpy", wrt,
-                          self.states, self._shape_warnings(wrt, vals)
+                          self.states, self._shape_warnings(wrt, vals) + self.discretization.warnings
                           + [w for s in self.solvers for w in s.warnings(self.states)]
                           + self._strength_warnings(self.states, fields["rho"]))
 

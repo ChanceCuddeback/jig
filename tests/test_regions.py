@@ -127,3 +127,73 @@ def test_symmetry_fallback_on_the_analysed_side():
     region = slab(2.3, 2.4, y=(2.3, 3.0))
     assert disc.region_nodes(region).tolist() == ids(disc, (2,), (3,), ZS)
     assert not disc._select(region, mirrored=True).any()
+
+
+# -- regions the grid does not line up with ------------------------------------------------
+
+MAT = jig.materials.Material("t", E=70000.0, nu=0.3, density=2700.0, yield_strength=200.0)
+
+
+@pytest.mark.parametrize("h", [2.5, 2.0, 10 / 3])
+def test_a_pin_between_node_layers_stays_a_pin(h):
+    """The beam's neutral axis, z = 5, is held in x only.  At h = 2 and 3.33
+    it lies midway between two node layers; holding both made a clamp of it:
+    -22% and -44% deflection, with no warning."""
+    from test_validation import four_point
+    study, sigma, w = four_point(h, 0.0)
+    ev = study.evaluate(gradients=False, backend="numpy")
+    d = ev.discretization
+    axis = next(s for s in study.supports if s.region.name == "axis")
+    assert len(np.unique(d.nodes[d.held_nodes(axis.region)][:, 2])) == 1
+    assert ev.responses["mid_deflection"] == pytest.approx(w, rel=0.08)
+    warned = [t for t in ev.warnings if "'axis'" in t]
+    assert len(warned) == (0 if h == 2.5 else 1)
+    if warned:
+        assert f"{h / 2 - 0.1:.3g} mm" in warned[0]         # the region is 0.2 mm thick
+
+
+def _pulled_bar(h, off):
+    c, L = 6.0 + off, 60.0
+    top = 12 + 2 * off + 1e-6
+    right = jig.Region("right", G.Cylinder((L, c, c), 4.7, 0.2, "x"))
+    return jig.Study(
+        geometry=G.Cylinder((L / 2, c, c), 5.0, L + 4, "x"), material=MAT,
+        domain=jig.Domain((0, 0, 0), (L, top, top), voxel=h),
+        supports=[jig.Fixed(jig.Region("left", G.box_between((-0.1, -1, -1), (0.1, 99, 99))))],
+        loads=[jig.Force(right, (5000.0, 0, 0))], objective=jig.Minimize(jig.Mass()),
+        monitor=[jig.MaxVonMises(within=G.box_between((20, -1, -1), (40, 99, 99)), name="mid")]), c
+
+
+@pytest.mark.parametrize("h, off", [(2.5, 0.0), (2.5, 0.37), (1.25, 0.0), (1.25, 0.37), (1.0, 0.37)])
+def test_a_force_pulls_along_the_middle_of_its_region(h, off):
+    """An even share per node pulls along the nodes' middle, up to 0.35 mm
+    off the bar's axis here: bending, and +11 to +26% on the peak."""
+    study, c = _pulled_bar(h, off)
+    ev = study.evaluate(gradients=False, backend="numpy")
+    assert ev.peaks["mid"] == pytest.approx(5000.0 / (np.pi * 25.0), rel=0.02)
+    d = ev.discretization
+    F = d.F[0].reshape(-1, 3)
+    np.testing.assert_allclose(F.sum(0), (5000.0, 0, 0), atol=1e-8)
+    M = np.cross(d.nodes - np.array([60.0, c, c]), F).sum(0)
+    assert np.abs(M).max() < 0.02 * h * 5000.0
+
+
+def test_a_force_on_an_aligned_region_is_an_even_share():
+    study, _ = _pulled_bar(1.0, 0.0)
+    d = study.analysis("numpy").discretization
+    f = d.F[0].reshape(-1, 3)[:, 0]
+    on = f != 0
+    assert np.all(f[on] == 5000.0 / on.sum())
+
+
+def test_a_one_sided_force_and_its_mirror_image_stay_symmetric():
+    """The correction must not break the exact symmetry a half model needs."""
+    def study(symmetry):
+        spots = [jig.Region(n, G.Cylinder((40.0, y, 5.3), 2.2, 0.2, "x")) for n, y in (("a", 5.6), ("b", 14.4))]
+        return jig.Study(
+            geometry=G.box_between((-5, 2, 2), (45, 18, 8)), material=MAT,
+            domain=jig.Domain((0, 0, 0), (40, 20, 10), voxel=2.0, symmetry=symmetry),
+            supports=[jig.Fixed(jig.Region("left", G.box_between((-0.1, -1, -1), (0.1, 99, 99))))],
+            loads=[jig.Force(r, (0, 0, -100.0)) for r in spots], objective=jig.Minimize(jig.Compliance()))
+    whole, half = (study(s).evaluate(gradients=False, backend="numpy").responses["compliance"] for s in (None, "y"))
+    assert half == pytest.approx(whole, rel=1e-8)

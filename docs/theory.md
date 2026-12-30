@@ -414,7 +414,14 @@ $$
   $\mathbf R$ in the rank check. A spring is linear: it pulls as well as it
   pushes.
 - **Loads** (`Force`) spread a total force $\mathbf F$ evenly over the
-  $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$.
+  $N_\Gamma$ nodes of the region, $\mathbf f_a = \mathbf F / N_\Gamma$, which
+  pulls through the nodes' centroid. Where that is off the line through the
+  region's own by more than $0.02h$, the force is applied as a remote load
+  (3.4a) at the region's centroid instead. The centroid is that of the
+  region inside $D$, by quadrature with the fill (5.2) at $h/6$; across a
+  face's one layer of nodes the nodes' position is kept. Uncorrected, a 10
+  mm round bar pulled at up to 0.35 mm off its axis read 11 to 26% too much
+  peak stress. Too few nodes to carry the moment are reported.
 - **Remote loads** (`RemoteLoad`) apply a force $\mathbf F$ and a moment
   $\boldsymbol{\mathcal M}$ at a point $\mathbf x_p$, which need not lie on
   the part. The region's nodes carry them by the equal-weight form of the
@@ -450,7 +457,11 @@ $\phi_{\text{sel}}(\mathbf x_a) \le 10^{-6} + 0.01h$. If none qualify, the
 tolerance falls back to the nearest node layer within $h/2$: with $d$ the
 smallest $\phi_{\text{sel}}$ over the nodes, the region selects every node
 with $\phi_{\text{sel}} \le d + 0.01h$, so two layers that are within
-$0.01h$ of equally near are both taken. With symmetry (§3.5), this
+$0.01h$ of equally near are both taken. A `Fixed` support keeps one of the
+two (`held_nodes`) where the region is thin, $d > 0.375h$: holding both
+stops the part from turning about the region, which bent the four-point beam
+(§13.1) 22% and 44% too little at $h$ = 2 and 3.33 mm. A support moved by
+more than $0.1h$ is reported. With symmetry (§3.5), this
 fallback searches both halves together. (`Discretization._select`,
 `tests/test_regions.py`.) The selection is made once, before the design
 moves, and so are the `within` masks (§8.2) and the inclusion fills (§5.5).
@@ -3630,7 +3641,7 @@ more along the channel than a `Fluid` can say.
 8. **The failure index knows material strength, not stability** (§8.1).
    A compressive strength $X_k^{\text{c}}$ above $X_k$ lets compressed
    members carry more, but a thin compressed strut or wall can buckle well
-   below it, and jig has no buckling response. Without
+   below it, and jig has no buckling response; its reports say so. Without
    `compressive_strength` the index is symmetric, which reads compression
    conservatively for a print.
 9. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
@@ -3816,7 +3827,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Smoothed fill $H(-\phi/w)$ (5.2) | `Discretization.inside` | Parvizian, Düster & Rank 2007 (the indicator it replaces) | Adapted, kept: the FCM's sharp indicator is not differentiable in $\boldsymbol\theta$, so jig smooths it. The bias where $\lvert\nabla\phi\rvert < 1$ is a separate open fix (§13.2 item 13, P1) | `test_validation.py` |
 | Modified SIMP (§6) | `LinearElastic.stiffness_scale` | Sigmund 2007 | Standard | `test_density_interpolation_is_modified_simp` |
 | Supports, springs (3.4b) | `Discretization` | textbook | Standard | `test_springs.py` |
-| Forces spread evenly over a region's nodes | `Discretization` | none | Adapted: nodal, not consistent, loads (§3.4) | none |
+| Forces spread evenly over a region's nodes, through its centroid | `Discretization` | none | Adapted: nodal, not consistent, loads (§3.4) | `tests/test_regions.py`: a bar pulled off the grid |
 | Remote loads (3.4a) | `remote_nodal_forces` | MSC Nastran RBE3 | Standard: equal weights, translational DOFs | Against Nastran's least-squares form $W G (G^{\mathsf T}WG)^{-1}[\mathbf F;\boldsymbol{\mathcal M}]$ |
 | Region selection tolerance (§3.4) | `Discretization._select` | none | jig's own | `test_regions.py` |
 | Sparse direct solve; single precision refined by CG (3.6a) | `physics/sparse.py` | PARDISO, SuperLU; Higham & Pranesh 2021 | Standard | `test_sparse.py` |

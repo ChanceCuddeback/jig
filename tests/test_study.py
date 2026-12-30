@@ -131,3 +131,14 @@ def test_the_comparison_plot_shows_each_limits_direction(study, tmp_path, monkey
     titles = []
     viz.render_comparison(s, res, tmp_path / "cmp.png", resolution=5.0)
     assert all("(>= 10)" in t and "(<= 0.6)" in t for t in titles) and titles
+
+
+def test_a_verdict_names_what_no_model_looked_at():
+    """Buckling above all: a column can pass its stress limit at twice its
+    buckling load.  Heat alone passes no judgement on strength."""
+    from test_events import heat_part
+    res = jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=1, backend="numpy", verbose=False)
+    assert "[NOT CHECKED] buckling, fatigue, vibration" in res.report()
+    assert res.to_dict()["not_modelled"] == ["buckling", "fatigue", "vibration"]
+    hot = jig.generate(heat_part(), maxiter=2, backend="numpy", verbose=False, validate=False)
+    assert "buckling" not in hot.report() and hot.to_dict()["not_modelled"] == []

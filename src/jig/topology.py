@@ -38,7 +38,8 @@ from . import spline
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
-from .limits import normalized, normalized_gradient, over_limit, over_note, reference, retarget
+from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
+                     over_note, reference, retarget)
 from .optimize import verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
@@ -391,6 +392,7 @@ class GenerationResult:
             if self.checks:
                 rows += [f"  OUTSIDE ITS RANGE: {w}"
                          for w in self.checks[self.chosen_round].get("warnings", [])]
+        rows += not_modelled_note(self.final)
         for row in self.checks:
             rows.append(f"  round {row['round']} after {row['iterations']} iterations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -418,7 +420,8 @@ class GenerationResult:
                 "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
                 "chosen_round": self.chosen_round, "internal": self.internal,
                 "message": self.message, "history": self.history, "seconds": self.seconds,
-                "backend": self.backend, **({"stage": self.stage} if self.stage else {}),
+                "backend": self.backend, "not_modelled": not_modelled(self.final),
+                **({"stage": self.stage} if self.stage else {}),
                 **({"validation": self.validation_data()} if self.validation is not None else {}),
                 **({"validation_failure": self.validation_failure}
                    if self.validation_failure else {})}

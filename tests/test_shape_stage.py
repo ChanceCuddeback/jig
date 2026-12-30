@@ -282,7 +282,7 @@ def test_the_stage_survives_cutting_the_part_through():
     part = dataclasses.replace(_part(), objective=jig.Minimize(jig.Mass()), monitor=[],
                                constraints=[jig.MaxVonMises(ignore_near_bcs=2.0) <= 150.0])
     result = jig.generate(part, maxiter=10, verbose=False, validate=False)
-    out = jig.refine(result, iters=8, voxel=2.5, move=0.1, min_thickness=0, verbose=False)
+    out = jig.refine(result, iters=16, voxel=2.5, move=0.1, min_thickness=0, verbose=False)
     rows = out.history[out.stage["first"]:]
     worst = max(r["max_von_mises"] for r in rows)
     assert worst > 100 * 150.0                               # it did cut it through

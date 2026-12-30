@@ -27,7 +27,8 @@ from scipy.optimize import minimize
 from .errors import ModelError
 from .backends import Analysis, AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
-from .limits import normalized, normalized_gradient, over_limit, over_note, reference, retarget
+from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
+                     over_note, reference, retarget)
 from .responses import Maximize
 from .study import Study
 from .threads import serial_blas
@@ -90,6 +91,7 @@ class OptResult:
             rows.append(f"  [{tag}] {c.response.label} = {v:.4g} {c.sense} {c.limit:g}{note}")
         rows += [f"  OUTSIDE ITS RANGE: {w}" for w in (
             self.checks[self.chosen_round].get("warnings", []) if self.checks else self.final.warnings)]
+        rows += not_modelled_note(self.final)
         for row in self.checks:
             rows.append(f"  check {row['round']} after {row['iterations']} evaluations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -106,7 +108,7 @@ class OptResult:
                 "feasible": self.feasible(), "message": self.message,
                 "history": self.history, "seconds": self.seconds, "backend": self.backend,
                 "checks": self.checks, "chosen_round": self.chosen_round,
-                **warned(self.final)}
+                "not_modelled": not_modelled(self.final), **warned(self.final)}
 
 
 def warned(ev: Evaluation) -> dict:

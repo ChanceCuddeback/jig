@@ -85,7 +85,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 849 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 860 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 9 min on 2 cores, 6 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -1287,7 +1287,9 @@ README has the details.
   grid to grid, because it is read in voxels that hold little material: 0.78
   to 0.90 in failure index on the cooled nozzle, where the body-fitted check
   reads 0.764 and 0.763 at two element sizes. Judge such a peak on that check.
-* **There is no plasticity or fatigue.** The hot wall of a real rocket
+* **There is no buckling, fatigue, vibration or plasticity.** Reports say
+  so under every verdict (`[NOT CHECKED]`). A slender member in compression
+  can buckle well below its stress limit: check it by hand. The hot wall of a real rocket
   chamber yields on every firing; jig reports a failure index above 1 and
   cannot say how many firings it lasts.
 * **Thermal stress converges slowly where the temperature varies**, at

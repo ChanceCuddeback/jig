@@ -87,7 +87,7 @@ class Spring(Node):
 
 @dataclass(eq=False)
 class Force(Node):
-    """Total force (N) spread evenly over the nodes of a region.
+    """Total force (N) spread evenly over a region, through its middle.
 
     ``case`` names the load case the force belongs to.  A study whose loads
     carry no case names has one load case; otherwise every load must name

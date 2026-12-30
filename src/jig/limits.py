@@ -22,6 +22,23 @@ VANISHING = 1e-3
 _ROUND_OFF = 1e-6
 
 
+#: Ways a part can fail that no model in jig looks at, whatever the
+#: constraints say.  Every verdict on a loaded part names them.
+NOT_MODELLED = ("buckling", "fatigue", "vibration")
+
+
+def not_modelled(ev) -> list[str]:
+    """``NOT_MODELLED`` if ``ev`` analysed a loaded part, else nothing (a
+    study of heat alone passes no judgement on strength)."""
+    return list(NOT_MODELLED) if "displacement" in ev.states else []
+
+
+def not_modelled_note(ev) -> list[str]:
+    """That as a report's line: at most one."""
+    return [f"  [NOT CHECKED] {', '.join(names)}: jig has no model of them.  A slender member in "
+            "compression can buckle well below its stress limit"] if (names := not_modelled(ev)) else []
+
+
 def violation(value: float, limit: float, sense: str) -> float:
     """How far ``value`` is past ``limit``, as a fraction of it: positive
     when violated, negative when met with slack.  For a zero limit there is

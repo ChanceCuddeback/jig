@@ -274,6 +274,8 @@ class Discretization:
         self.DB_el = (self.D0 @ self.B0)[None]                                 # (1, 6, 24)
         self.incl_fill, self.incl_scale, self.incl_fill_el, self.incl_scale_el = \
             self._inclusion_fields(study.inclusions)
+        #: Supports and loads the grid could not place well, one sentence each.
+        self.warnings: list[str] = []
         self._region_cache: dict[int, np.ndarray] = {}
         # Load cases: names in order of first use; F is one load vector per case.
         self.cases = load_case_names(study.loads, study.conditions)
@@ -414,6 +416,95 @@ class Discretization:
             if nearest <= 0.5 * self.grid.h:
                 tol = nearest + 0.01 * self.grid.h
         return (d_m if mirrored else d_h) <= tol
+
+    def _snap(self, region: "Region") -> float:
+        """How far (mm) the nodes taken for ``region`` are from it: 0 unless
+        it fell between node layers (``_select``)."""
+        self._select(region)
+        d = min(float(d.min()) for d in self._region_cache[("distance", id(region))] if d is not None)
+        return d if d > 1e-6 + 0.01 * self.grid.h else 0.0
+
+    def _one_layer(self, region: "Region") -> np.ndarray:
+        """Which grid nodes (a mask) a support in ``region`` may hold.  A thin
+        region midway between two node layers is as near to both, and holding
+        both would stop the part from turning there: a pin would be a clamp.
+        One layer is kept: the one deeper in the material the study starts
+        from, else the one nearer the symmetry plane or the origin.  (Loads
+        keep both, which puts them where the region is.)"""
+        key = ("one_layer", id(region))
+        if key not in self._region_cache:
+            keep = np.ones(self.grid.n_nodes, bool)
+            h, snap = self.grid.h, self._snap(region)
+            on = np.flatnonzero(self._select(region) | (self._select(region, mirrored=True)
+                                                        if self.symmetry_axis is not None else False))
+            # Midway between layers a region less than h/4 thick is over 3h/8 from each.
+            if snap > 0.375 * h and on.size:
+                depth = self.study.geometry.evaluate(self.nodes[on], self.study.initial_values())
+                for a in range(3):
+                    at = self.nodes[:, a]
+                    layers = np.unique(np.round((at[on] - self.grid.origin[a]) / h).astype(int))
+                    if len(layers) != 2 or layers[1] - layers[0] != 1:
+                        continue
+                    n = np.round((at - self.grid.origin[a]) / h).astype(int)
+                    first, second = (float(depth[n[on] == k].mean()) for k in layers)
+                    drop = layers[0] if second < first - 1e-6 * h else layers[1]
+                    keep &= n != drop
+            self._region_cache[key] = keep
+        return self._region_cache[key]
+
+    def held_nodes(self, region: "Region") -> np.ndarray:
+        """The grid nodes a ``Fixed`` support in ``region`` holds."""
+        nodes = self.region_nodes(region, allow_mirrored=True)
+        return nodes[self._one_layer(region)[nodes]]
+
+    def _middle(self, region: "Region") -> np.ndarray:
+        """The centroid of ``region`` within the whole part's domain: what an
+        even share per node pulls through as the grid is refined.
+
+        By quadrature on the grid's own lattice, 1/6 of a voxel apart, with
+        the fill of (5.2), so a region and its mirror image get mirrored
+        centroids to round-off.  Where the nodes of the region lie in one
+        layer on it, that layer's position is kept: a face is a face."""
+        m, h = 6, self.grid.h
+        off = (np.arange(m) + 0.5) / m - 0.5
+        sub = h * np.stack(np.meshgrid(off, off, off, indexing="ij"), -1).reshape(-1, 3)
+        total, moment = 0.0, np.zeros(3)
+        for flip in ((False, True) if self.symmetry_axis is not None else (False,)):
+            def image(x):
+                if flip:
+                    x = x.copy()
+                    x[..., self.symmetry_axis] = 2.0 * self.grid.origin[self.symmetry_axis] \
+                        - x[..., self.symmetry_axis]
+                return x
+            near = self.centers[region.selector.evaluate(image(self.centers)) <= (0.87 + 1.0 / m) * h]
+            if not len(near):
+                continue
+            x = image(near[:, None] + sub).reshape(-1, 3)
+            u = np.clip(-region.selector.evaluate(x) * m / h, -1.0, 1.0)
+            share = np.where(u < 0, 0.5 * (1 + u) ** 2, 1 - 0.5 * (1 - u) ** 2)
+            total, moment = total + share.sum(), moment + share @ x
+        pts = self._region_points(region)[2]
+        if total <= 0:
+            return pts.mean(0)
+        return moment / total
+
+    def _line_of_action(self, region: "Region", pts: np.ndarray, force) -> np.ndarray | None:
+        """The point an even ``force`` on ``region`` pulls through, or None
+        where an even share on its nodes ``pts`` does already (within 0.02
+        voxels across the force)."""
+        key = ("middle", id(region))
+        if key not in self._region_cache:
+            mid, own, h = self._middle(region), pts.mean(0), self.grid.h
+            if self._snap(region) == 0.0:
+                flat = np.ptp(pts, axis=0) < 1e-6 * h
+                mid = np.where(flat, own, mid)
+            self._region_cache[key] = np.where(np.abs(mid - own) < 1e-6 * h, own, mid)
+        mid = self._region_cache[key]
+        F = np.asarray(force, float)
+        size = np.linalg.norm(F)
+        if size == 0 or np.linalg.norm(np.cross(mid - pts.mean(0), F)) <= 0.02 * self.grid.h * size:
+            return None
+        return mid
 
     def region_nodes(self, region: "Region", allow_mirrored: bool = False) -> np.ndarray:
         """Grid nodes inside ``region``.  With a symmetry plane, a region that
@@ -805,7 +896,12 @@ class Discretization:
                 for i, k in enumerate(s.stiffness):
                     springs[3 * nodes + i] += k * w
                 continue
-            nodes = self.region_nodes(s.region, allow_mirrored=True)
+            nodes = self.held_nodes(s.region)
+            snap = self._snap(s.region)
+            if snap > 0.1 * self.grid.h:
+                self.warnings.append(
+                    f"support {s.region.name!r} lies between the grid's nodes and is held on the "
+                    f"nearest, {snap:.3g} mm from it; a voxel size that puts nodes on it is more exact")
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
         if not any(f.size for f in fixed) and not springs.any():
@@ -818,7 +914,9 @@ class Discretization:
         F = np.zeros((len(self.cases), self.ndof))
         for ld in self.study.loads:
             k = self.cases.index(ld.case)
-            if hasattr(ld, "total"):   # Force: an even share per node
+            if hasattr(ld, "total") and self._line_of_action(
+                    ld.region, self._region_points(ld.region)[2], ld.total) is None:
+                # Force: an even share per node
                 nodes, w = self.region_weights(ld.region)
                 for i in range(3):
                     F[k, 3 * nodes + i] += ld.total[i] * w
@@ -853,6 +951,15 @@ class Discretization:
         here, there, pts = self._region_points(ld.region)
         if hasattr(ld, "total"):
             f = np.tile(np.asarray(ld.total) / len(pts), (len(pts), 1))
+            mid = self._line_of_action(ld.region, pts, ld.total)
+            if mid is not None:
+                try:
+                    f = remote_nodal_forces(pts, mid, ld.total, (0.0, 0.0, 0.0))
+                except ModelError:      # nodes in a line, or one: they carry no moment
+                    text = (f"force on {ld.region.name!r} pulls {np.linalg.norm(mid - pts.mean(0)):.3g} mm "
+                            "off its region's middle: too few nodes in it; refine the voxel size")
+                    if text not in self.warnings:
+                        self.warnings.append(text)
         else:
             f = remote_nodal_forces(pts, ld.point, ld.force, ld.moment)
         return here, there, f[:here.size], f[here.size:]
@@ -902,8 +1009,9 @@ class Discretization:
             m_sel = np.zeros(self.grid.n_nodes, bool)
             for s in self.study.supports:
                 if ax in s.dofs and not hasattr(s, "stiffness"):
-                    h_sel |= self._select(s.region)
-                    m_sel |= self._select(s.region, mirrored=True)
+                    keep = self._one_layer(s.region)
+                    h_sel |= self._select(s.region) & keep
+                    m_sel |= self._select(s.region, mirrored=True) & keep
             if not np.array_equal(h_sel, m_sel):
                 names = [s.region.name for s in self.study.supports]
                 raise ModelError(f"{hint}; the supports ({', '.join(names)}) are not.  Add the "

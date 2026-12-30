@@ -59,6 +59,7 @@ import numpy as np
 
 from .backends.base import Evaluation
 from .errors import LoadPathError, ModelError
+from .limits import not_modelled_note
 from .physics.fem import VON_MISES
 from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
                           face_loads, face_points, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
@@ -95,6 +96,7 @@ class Validation(Evaluation):
                  for k, v in self.responses.items()]
         lines += [f"  OUTSIDE ITS RANGE: {w}" for w in self.warnings]
         lines += [f"  {k:<28s}   NOT CHECKED: {why}" for k, why in self.not_checked.items()]
+        lines += not_modelled_note(self)
         i = self.mesh_info
         lines.append(f"  mesh: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
                      f"size {i['size']:g} mm; surface within {i['surface_error_max']:.3g} mm")
