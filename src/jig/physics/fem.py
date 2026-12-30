@@ -139,9 +139,8 @@ def scalar_stiffness(h: float, k_hat: np.ndarray, cells: int) -> np.ndarray:
     return np.einsum("qgai,ij,qgbj->qab", dN, k_hat, dN) * w
 
 
-# Most right-hand sides per solver call, in bytes.  Solving many at once costs
-# far less per right-hand side than one at a time (PARDISO on 80k-170k DOFs:
-# 6-7x less at 64), and the cap bounds the memory a large batch takes.
+# Most right-hand sides per solver call, in bytes: bounds the memory a large
+# batch takes.
 SOLVE_BATCH_BYTES = 256 * 2 ** 20
 
 # Von Mises as a quadratic form on Voigt stress: vm^2 = s^T V s

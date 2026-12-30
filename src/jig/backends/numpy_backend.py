@@ -11,7 +11,7 @@ Gradients come from two hand-written pieces chained together:
   temperatures).  Once every response has run, the physics carry the state
   partials back to the fields, last physics first (``PhysicsSolver.vjp``):
   all the adjoint right-hand sides of one physics go to the solver in one
-  call, which costs much less per right-hand side than one call each.
+  call.
   Without gradients no adjoint is solved.
 
 A model run produces per-element material fields (``physics.base.Model``):

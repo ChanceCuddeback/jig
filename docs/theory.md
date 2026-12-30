@@ -517,9 +517,11 @@ numerical reproducibility, `iparm(34)`). Gradient-based optimization is not
 stable to round-off: over hundreds of iterations, last-bit differences in
 $\mathbf u$ grow into a different design, so a solver whose rounding depends
 on thread scheduling would make runs unrepeatable. Every
-adjoint solve reuses the factors, all of them in one call (§7.4), and a
-block of right-hand sides is as deterministic as one. The JAX backend offers the same direct path (host
-callback), or Jacobi-preconditioned CG.
+adjoint solve reuses the factors, all of them in one call (§7.4). PARDISO
+takes the columns of that block one at a time: its reproducible mode holds
+for one right-hand side, while the way it splits a block, and so the last
+bits, depends on the number of threads. The JAX backend offers the same
+direct path (host callback), or Jacobi-preconditioned CG.
 
 **Memory: single precision and out of core.** The factor fills in faster
 than the grid grows (nested dissection on a 3D grid: $O(n^{4/3})$ entries for
@@ -561,25 +563,23 @@ fields):
    out-of-core mode), solved as in (3.6a). Its size is then limited by disk,
    not memory.
 
-Modes 1 and 2 are bitwise reproducible on any number of threads: in mode 2
-every reduction in (3.6a) is NumPy's, and the preconditioner solves one
-right-hand side at a time, because MKL's reproducible mode covers
-single-precision solves only one column at a time. Mode 3 is not: MKL's
+Modes 1 and 2 are bitwise reproducible on any number of threads (checked on
+1 to 32): both solve one right-hand side at a time, and in mode 2 every
+reduction in (3.6a) is NumPy's. Mode 3 is not: MKL's
 out-of-core factorization ignores `iparm(34)`, and its solutions differ
-across thread counts at about $10^{-12}$.
+across thread counts at about $10^{-12}$. The price of one column at a time
+is speed: MKL solves a block of 64 in a fourth to a tenth of the time.
 
 Where the ladder starts depends on the right-hand sides. Mode 2 factors
 faster than mode 1 (half the data: 33 s against 65 s on the 1 mm bracket),
 but its solves cost one preconditioner application per column per CG
-iteration, because a block of columns would not be reproducible. A shape
+iteration, where mode 1 needs one solve per column. A shape
 check solves one right-hand side per load case, so checks (`verify`, and
 the check rounds of `optimize` and `generate`) start at mode 2 on models
 of 100k unknowns or more: the 1 mm bracket check takes 55 s instead of
 85 s, median of three, with every response equal to 10 significant
 figures. An optimization step sends every response's adjoints (§7.4), tens
-to hundreds of columns, which mode 1 solves in one batched call; mode 2
-made 10 `generate` iterations of the motor mount at 5 mm twice as slow,
-so optimization starts at mode 1. Under the automatic ladder a mode 2
+to hundreds of columns, so optimization starts at mode 1. Under the automatic ladder a mode 2
 factor that fails, a zero pivot or CG that does not reach (3.6a)'s
 tolerance in 50 iterations, is replaced by a mode 1 factor of the same
 $\mathbf K_{ff}$.

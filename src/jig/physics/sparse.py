@@ -30,8 +30,8 @@ that depends only on the pattern is done once:
   (``verify``, through ``pardiso_start("single")``) start at ``single``,
   which factors faster, on models of SINGLE_MIN_UNKNOWNS or more.  The
   difference is the right-hand sides: tens of adjoints per solve, which
-  ``double`` batches and ``single`` must take one at a time to stay
-  reproducible, against one per load case for a check.  Under ``auto`` a
+  cost ``double`` one solve each and ``single`` 2-4, against one per load
+  case for a check.  Under ``auto`` a
   single-precision factor that fails falls back to ``double``.
 
   ``JIG_PARDISO_MODE=auto|double|single|ooc`` forces a mode (default
@@ -135,9 +135,8 @@ def pardiso_mode() -> str:
 
 
 # Where ``auto`` starts on the ladder for factors made in this context:
-# "double" (optimization: tens of adjoint right-hand sides per solve, which
-# double precision batches and single precision must take one at a time to
-# stay reproducible) or "single" (checks: one right-hand side per load case,
+# "double" (optimization: tens of adjoint right-hand sides per solve, each
+# one solve in double precision and 2-4 in single) or "single" (checks: one right-hand side per load case,
 # where the single-precision factor's speed wins).  See ``pardiso_start``.
 _START = contextvars.ContextVar("jig_pardiso_start", default="double")
 
@@ -365,9 +364,10 @@ class PardisoFactor:
         # threads MKL uses, which drops when the machine is busy, and over
         # hundreds of optimizer iterations those bits grow into a different
         # design.  Serial METIS plus a fixed iparm(34) (conditional numerical
-        # reproducibility) make the solution bitwise the same on any number
-        # of threads, for about the same factor time and up to twice the
-        # (small) solve time.
+        # reproducibility) make the factor, and the solution for one
+        # right-hand side, bitwise the same on any number of threads, for
+        # about the same factor time and up to twice the (small) solve time.
+        # Several right-hand sides need more: see _solve_factor.
         for i, v in {1: 1,     # use the values below, defaults elsewhere
                      2: 2,     # METIS nested-dissection ordering, serial (deterministic)
                      10: 8,    # pivot perturbation 1e-8 (default for SPD)
@@ -487,10 +487,30 @@ class PardisoFactor:
         self._factor_numeric()
 
     def _solve_factor(self, b: np.ndarray) -> np.ndarray:
-        """Solve with the factor alone, in its own precision."""
+        """Solve with the factor alone, in its own precision, one right-hand
+        side per call.
+
+        How MKL splits a batch depends on how many threads it has, and so do
+        the last bits, whatever ``iparm(34)`` and ``MKL_CBWR`` say (MKL
+        2026.2, Intel and AMD).  A batch takes a fourth to a tenth of the
+        time for 64 columns, but none of the ways tried makes it
+        reproducible: ``iparm(25)`` (a sequential solve) is ignored with
+        ``iparm(34)``; multiples of 16 columns agree on 1 to 4 threads, not
+        on 7 or more; and one MKL thread for the solve only breaks the next
+        numeric factorization, which must have the analysis's threads.
+
+        Out of core, every call reads the factor from disk, so the columns
+        go together; that mode is not reproducible anyway."""
         dtype = np.float32 if self.single else float
         b = np.asarray(b, dtype=dtype)
-        return self._call(33, np.ascontiguousarray(b) if b.ndim == 1 else np.asfortranarray(b))
+        if b.ndim == 1:
+            return self._call(33, np.ascontiguousarray(b))
+        if self.mode == "ooc":
+            return self._call(33, np.asfortranarray(b))
+        x = np.empty(b.shape, dtype, order="F")
+        for j in range(b.shape[1]):
+            x[:, j] = self._call(33, np.ascontiguousarray(b[:, j]))
+        return x
 
     def _matvec(self, x: np.ndarray) -> np.ndarray:
         """K x from the stored upper triangle, in double precision."""
@@ -498,8 +518,7 @@ class PardisoFactor:
         return A @ x + A.T @ x - (d[:, None] * x if x.ndim == 2 else d * x)
 
     def solve(self, b: np.ndarray) -> np.ndarray:
-        """``b`` (n,) or (n, k): PARDISO reads several right-hand sides
-        column by column, so a 2-D ``b`` goes in Fortran order."""
+        """``b`` (n,) or (n, k), several right-hand sides."""
         if self.single:
             try:
                 return self._solve_refined(np.asarray(b, dtype=float))
@@ -550,17 +569,9 @@ class PardisoFactor:
         return x[:, 0] if b.ndim == 1 else x
 
     def _precondition(self, r: np.ndarray) -> np.ndarray:
-        """The factor's solve of each column of ``r`` (n, k), in double.
-
-        In core, one column per call: MKL's conditional numerical
-        reproducibility covers single-precision solves of one right-hand
-        side only (several at once differ in the last bits with the thread
-        count).  Out of core, every call reads the factor from disk, so the
-        columns go together; that mode is not bitwise reproducible anyway,
-        because its factorization is not."""
-        if self.mode == "ooc" or r.shape[1] == 1:
-            return np.asarray(self._solve_factor(r), dtype=float).reshape(r.shape)
-        return np.stack([self._solve_factor(r[:, j]) for j in range(r.shape[1])], axis=1).astype(float)
+        """The factor's solve of each column of ``r`` (n, k), in double.  (In
+        C order: the rounding of NumPy's sums depends on the layout.)"""
+        return np.asarray(self._solve_factor(r), dtype=float, order="C")
 
     @property
     def factor_nnz(self) -> int:

@@ -12,6 +12,7 @@ import scipy.sparse.linalg as spla
 
 from jig.physics import sparse
 from jig.physics.fem import LinearElastic, VoxelGrid
+from jig.threads import serial_blas
 
 needs_pardiso = pytest.mark.skipif(not sparse.pardiso_available(), reason="pypardiso / MKL not installed")
 # "pardiso:<mode>" runs PARDISO in that mode (JIG_PARDISO_MODE); see the
@@ -120,20 +121,26 @@ import numpy as np
 from jig.physics import sparse
 d = np.load(sys.argv[1])
 f = sparse.make_factor(sys.argv[2], d["edof"], d["free"], int(d["ndof"]), tuple(d["nodes"]))
-f.factor(d["sK"])
-print(hashlib.sha256(f.solve(d["b"]).tobytes()).hexdigest())
+for _ in range(2):      # as an optimizer does: factor, solve, factor again
+    f.factor(d["sK"])
+    x = f.solve(d["b"])
+print(hashlib.sha256(x.tobytes()).hexdigest())
 """
 
 
 @pytest.mark.parametrize("solver", [s for s in SOLVERS if "ooc" not in str(s)], indirect=True)
-@pytest.mark.parametrize("columns", [1, 6])
+@pytest.mark.parametrize("columns", [1, 6, 40])
 def test_solution_is_bitwise_independent_of_thread_count(solver, columns, tmp_path):
     """Optimization amplifies last-bit differences into different designs, so
     a run must not depend on how many threads the solver got, for one
     right-hand side or a batch (the adjoints).  (PARDISO's defaults fail
-    this: 1 and 8 threads differ in the last bits.  So does its out-of-core
-    mode, whatever the settings: excluded, and documented in sparse.py.)"""
-    m, rho = _beam(L=60.0)
+    this: 1 and 8 threads differ in the last bits.  So does its reproducible
+    mode for a batch, in ways that can take more than 4 threads to show:
+    hence 16, on however many cores.  Solving a batch on one thread breaks
+    the next factorization on several: hence two, on a grid large enough to
+    be factored in parallel.  So does its out-of-core mode, whatever
+    the settings: excluded, and documented in sparse.py.)"""
+    m, rho = _beam(h=1.0, L=60.0)
     s, _ = m.stiffness_scale(rho)
     b = m.F[m.free]
     if columns > 1:
@@ -142,16 +149,19 @@ def test_solution_is_bitwise_independent_of_thread_count(solver, columns, tmp_pa
              nodes=[n + 1 for n in m.grid.shape], b=b,
              sK=(m.E * (s.reshape(-1, 1) @ m.basis.reshape(1, -1))).ravel())
 
-    # Here on the default thread count (all cores), there on one thread.
+    # Here on the default thread count (all cores), there on 1 and on 16.
+    # OpenBLAS, which SuperLU calls, is on one thread, as in jig's drivers.
     f = sparse.make_factor(solver, m.edof, m.free, m.ndof, tuple(n + 1 for n in m.grid.shape))
-    f.factor(np.load(tmp_path / "K.npz")["sK"])
-    here = hashlib.sha256(f.solve(b).tobytes()).hexdigest()
-    env = {**os.environ, **{k: "1" for k in
-           ("MKL_NUM_THREADS", "OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")}}
-    there = subprocess.run([sys.executable, "-c", _SOLVE_IN_A_FRESH_PROCESS,
-                            str(tmp_path / "K.npz"), solver],
-                           env=env, capture_output=True, text=True, check=True).stdout.strip()
-    assert here == there
+    with serial_blas():
+        f.factor(np.load(tmp_path / "K.npz")["sK"])
+        here = hashlib.sha256(f.solve(b).tobytes()).hexdigest()
+    for threads in ("1", "16"):
+        env = {**os.environ, "MKL_DYNAMIC": "FALSE", "MKL_NUM_THREADS": threads,
+               "OMP_NUM_THREADS": threads, "OPENBLAS_NUM_THREADS": "1"}
+        there = subprocess.run([sys.executable, "-c", _SOLVE_IN_A_FRESH_PROCESS,
+                                str(tmp_path / "K.npz"), solver],
+                               env=env, capture_output=True, text=True, check=True).stdout.strip()
+        assert here == there, f"{threads} threads"
 
 
 def test_solver_choice(monkeypatch):
