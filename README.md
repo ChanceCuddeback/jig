@@ -596,6 +596,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py`, `fasteners.py` | `Part`, `BoltHole`, `HeatSetInsert`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `BoltHole` sizes its boss, seat and clear path from a `Fastener`: ISO socket, button, countersunk (a 90° cone, head flush with the seat) or hex head, an optional ISO 7089 washer, and the tool's diameter and reach (a hex head clears a drive socket, not just the head). `size="M6"` alone is a socket-head screw. With `stiffness` (the bolt's axial stiffness, e.g. `Fastener("M6").axial_stiffness(grip=8)`, VDI 2230) and `preload`, the bolt is a spring on the seat holding the face to the wall, and `tension()` and `clamp()` give its tension and the face's remaining clamp force, to limit against the bolt's `proof_load("8.8")` and a residual clamp. Generated shapes are cut to the domain box, so faces on its walls (mating faces) come out flat. A `HeatSetInsert` (diameter and length from the insert's datasheet) cuts its pilot hole, puts a brass inclusion in it, and either holds the part at its screw (a mount) or carries a force and moment in through it; `preload` adds the screw's tension, and `pull_out()` and `torque_out()` are the responses to limit against the insert's rating ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)). A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
+| Printing | `printing.py` | `Process(build="+z", max_overhang=45)`: Langelaar's additive manufacturing filter in the density stage. `overhangs()` measures any surface, `print_orientations()` ranks the six ways up. See "Print direction and overhang". |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
 | Run events | `events.py`, `recorder.py` | Events, listeners, the binary message encoding, run directories ([docs/icd.md](docs/icd.md)). |
 | Errors | `errors.py` | Bad input raises `jig.ModelError` (a `ValueError`) with what to change: a negative modulus or a Poisson's ratio of 0.5 or more, Param bounds that exclude the value, an unknown backend or optimizer, a region that selects no nodes, a stress response that reads no element, supports that leave the part free to move (each free slide and turn is named). Declarations check themselves when built. `jig.SolverError` is a failure on a model that passed the checks: of the solver, or a response that comes out NaN or infinite during a run. Both derive from `jig.JigError`; `jig-run` prints a `JigError` as one line, and any other exception keeps its traceback. |
@@ -852,6 +853,58 @@ limit. With heat-set inserts (`--mount inserts`) the voxel check passes
 at 0.663 and the body-fitted check fails it (0.75 to 0.89 over seven
 meshings). See
 [its README](examples/bracket_generative/README.md#printed-in-pla).
+
+### Print direction and overhang
+
+Say how the part is printed, and `generate` keeps generated material from
+overhanging ([theory §9.6](docs/theory.md#96-print-direction-and-overhang)):
+
+```python
+part = jig.Part(...,
+    material=jig.materials.PLA_FFF.oriented(raster="z", build="x"),
+    process=jig.Process(min_feature=6.25, build="+x", max_overhang=45.0))
+result = jig.generate(part)
+result.print_check.area                    # mm^2 that still overhang; patches, places
+print(jig.print_orientations(result).report())          # the six ways up, ranked
+jig.overhangs(any_shape, "+z", domain=part.domain)      # any shape, mesh or Study
+```
+
+* `build` is one of the six axis directions, from the plate up. The
+  material's layers must lie across it; a `Part` where the two disagree is
+  refused.
+* `max_overhang` is measured **from the vertical**: 0° is an upright wall, 90°
+  a flat ceiling. The density stage holds 45°, the angle of its cubic
+  voxels, whatever larger limit you give, and refuses a smaller one. Without
+  `max_overhang` nothing is constrained.
+* **The plate** is at the bottom of the design space. Everything generated
+  stands on it. Raise the domain's floor if the part should stand higher.
+* **Bosses, pads and bores stay as you wrote them.** Generated material grows
+  under a boss that would hang; where the space below must stay empty, none
+  can, and the report names the interface and the place.
+* `print_check` measures the finished surface, with 5° of tolerance, and is
+  in the report whenever `build` is set. It is **not part of `feasible`**: the roof of a
+  horizontal bore counts, and prints. Each patch has its `reach`, how far
+  it extends from its edge (half the span of a bridge), so you can judge.
+* `print_orientations` turns the material with the layers, analyses the
+  design once per axis, and ranks the six directions by overhanging area and
+  by failure index. It does not change the design.
+
+The generative bracket in PLA (`PLA_FFF_UNIDIRECTIONAL`, 300 N) on the
+`--quick` 5 mm grid, checked at 2.5 mm, without the body-fitted check:
+
+| Printed along | `max_overhang` | Mass | Failure index (≤ 0.667) | Overhang | Feasible |
+|---|---|---|---|---|---|
+| `+y`, on its side | none | 32.8 g | 0.624 | 2081 mm² | yes |
+| `+y`, on its side | 45° | 67.0 g | 0.450 | 807 mm² | yes |
+| `+y`, `symmetry=None` | none | 39.8 g | 0.639 | 2856 mm² | yes |
+| `+y`, `symmetry=None` | 45° | 70.2 g | 0.565 | 963 mm² | yes |
+| `+x`, bolt faces on the plate | none | 39.5 g | 0.717 | 586 mm² | **no** |
+| `+x`, bolt faces on the plate | 45° | 36.2 g | 0.658 | 47 mm² | yes |
+
+Turning the part did more than the limit did: on its side the arm hangs in
+the middle of its 40 mm width, and holding it up doubles the mass. Runs on
+so coarse a grid stop far from the least mass, so read differences of a few
+grams as noise.
 
 ### Symmetry
 
@@ -1172,8 +1225,16 @@ electrical conduction, and sizes a busbar with it.
   print as a solid with one set of constants. It does not model perimeters,
   sparse infill, local bond quality, creep or softening near the glass
   transition. Its axes must lie along grid axes: build orientation is not a
-  design variable yet, and there are no overhang constraints
+  design variable; `print_orientations` ranks the six
   ([theory §13.3](docs/theory.md), P7).
+* **The overhang limit is the density stage's, at 45°.** Cutting a surface
+  from voxels makes it wavy, so some area past the limit remains, in patches
+  smaller than a voxel or so (up to 3.6 mm from their edges on the 5 mm
+  bracket). The shape stage does not know the limit: on that bracket it took
+  the overhang from 807 back up to 1212 mm². A mirror plane across
+  the build direction (`symmetry="y"` with `build="+y"`) makes every layer
+  need support from both sides. Read `print_check`
+  ([theory §13.2](docs/theory.md), item 22).
 * **Heat is steady, linear conduction.** There is no radiation, no
   transient, and conductivity, expansion and stiffness do not change with
   temperature. Strength does, if the material has a table.
@@ -1209,8 +1270,8 @@ shape, and a verdict on it that can be trusted. In order:
    contact at bolted faces, threaded holes and captive nuts, supports that
    differ between load cases, and distributed coupling instead of clamped
    faces.
-3. **Printing.** Overhang limits and the build direction; the strength of
-   PLA and nylon prints by orientation.
+3. **Printing.** Overhang limits in the shape stage (the density stage has
+   them) and at other angles than 45°; the build direction as a design variable.
 4. **Tests on printed parts.** No number in jig has met a physical test yet.
 5. **Speed and finer grids.** A multigrid preconditioner for conjugate
    gradients, to reach grids a direct factor cannot fit, on ordinary

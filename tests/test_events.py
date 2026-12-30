@@ -217,6 +217,21 @@ def test_generate_with_a_shape_stage_streams_both_stages():
     np.testing.assert_allclose(fin.arrays["rho"], res.final.fields["rho"])
 
 
+def test_a_build_direction_puts_the_print_check_in_the_result(generated):
+    assert "print_check" not in generated[1][-1].data["result"]        # no build direction
+    part, seen = stress_part(), []
+    part.process = jig.Process(build="+z", max_overhang=45.0)
+    res = jig.generate(part, maxiter=2, verbose=False, on_event=seen.append, validate=False)
+    check_stream(seen, res.history)
+    process = seen[0].data["definition"]["process"]
+    assert (process["build"], process["max_overhang"]) == ("+z", 45.0)
+    got = seen[-1].data["result"]["print_check"]
+    assert set(got) == {"build", "max_overhang", "tolerance", "area", "plate_area", "patches", "islands",
+                        "unsupportable"}
+    assert all(set(p) == {"area", "center", "steepest", "reach", "island"} for p in got["patches"])
+    assert got["area"] == pytest.approx(sum(p["area"] for p in got["patches"]))
+
+
 def test_generate_with_a_body_fitted_check_streams_its_surface():
     """1.5: ``generate(validate=...)`` ends with one ``validation`` event,
     after the checks: its numbers are the result's, its arrays are the

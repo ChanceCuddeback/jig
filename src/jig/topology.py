@@ -21,6 +21,10 @@ The result is turned back into a shape: a level set of the filtered density
 (level chosen to keep the optimized amount of material), unioned with the
 exact interface solids and cut by the exact interface voids, so bolt holes
 come out round, not voxelized.
+
+With ``Process(build=..., max_overhang=...)`` one more map follows the
+projection, Langelaar's additive manufacturing filter (``printing.py``):
+the density that is analysed is the one a printer can make.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from .optimize import verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
+from .printing import OverhangFilter, PrintCheck, check_print
 from .responses import Constraint, Mass, Maximize, Minimize, StressResponse, Volume
 from .threads import serial_blas
 
@@ -107,6 +112,15 @@ class DesignMap:
         self.H = density_filter(grid, radius)
         self.HT = self.H.T.tocsr()
         self.radius = radius
+        self.support = None                  # the overhang limit, if there is one
+        p = part.process
+        if p.max_overhang is not None:
+            if p.max_overhang < 45.0:
+                raise ModelError(f"generate can hold overhangs to 45 degrees, not to "
+                                 f"{p.max_overhang:g}: its cubic voxels hold each other up at 45 degrees. "
+                                 "Use max_overhang=45 or more")
+            self.support = OverhangFilter(grid.shape, p.build, self.solid, self.void,
+                                          part.domain.symmetry)
 
     @property
     def n(self) -> int:
@@ -123,10 +137,22 @@ class DesignMap:
         xp, dxp = project(xt, beta)
         rho = np.where(self.free, xp, self.base)
         fd = self.free * dxp
+        tape = None
+        if self.support is not None:
+            rho, tape = self.support.print(rho)
 
         def chain(g):
+            if tape is not None:
+                g = self.support.pull_back(g, tape)
             return (self.HT @ (g * fd))[self.free]
         return rho, chain
+
+
+    def surface(self, z) -> np.ndarray:
+        """The field whose level set is the shape: the filtered density, and
+        with an overhang limit what of it can be printed."""
+        xt = self.filtered(z)
+        return xt if self.support is None else self.support.printable(xt)
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +225,7 @@ def _material_counter(part: Part, pts: np.ndarray, blend: float):
 
 def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.ndarray,
                      radius: float, blend: float | None = None, subsample: int = 3,
-                     level_bounds: tuple = (0.02, 0.98)):
+                     level_bounds: tuple = (0.02, 0.98), support: OverhangFilter | None = None):
     """Shape for a design, with exact interfaces.  Returns ``(shape, level)``.
 
     The shape is a level set of the filtered density x~, trilinearly
@@ -214,6 +240,10 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
     model (``sum(rho)``), measured on a ``subsample``-times finer grid.  At
     exactly 0.5, members one or two voxels thick lose their partial-voxel
     edges and the part comes out lighter and softer than what was optimized.
+
+    The empty border rounds the part's edges off where it meets the domain's
+    walls.  With an overhang limit (``support``) the plate's side has none,
+    or the foot would lift off the plate.
     """
     h = grid.h
     vol = filtered.reshape(grid.shape, order="F")
@@ -223,6 +253,8 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
         origin[a] = grid.origin[a] - (vol.shape[a] - 0.5) * h
         vol = np.concatenate([np.flip(vol, a), vol], axis=a)
     vol = np.pad(vol, 1)                                     # empty border closes the part
+    if support is not None:
+        vol = support.on_plate(vol)
     origin = tuple(origin - h)
     k = 0.5 * h if blend is None else blend
 
@@ -274,6 +306,9 @@ class GenerationResult:
     # Why the body-fitted check could not judge the shape, if it refused it:
     # a load that reaches no support (``LoadPathError``).  The shape fails.
     validation_failure: str | None = None
+    # What overhangs on ``shape``, printed along ``Process.build``; None
+    # without a build direction.  Reported, never part of ``feasible``.
+    print_check: PrintCheck | None = None
 
     @property
     def checked(self) -> dict | None:
@@ -417,6 +452,8 @@ class GenerationResult:
                                                         if k in v.unaveraged else "")
                      for k in v.responses]
             rows += [f"  {k:<22s} NOT CHECKED: {why}" for k, why in v.not_checked.items()]
+        if self.print_check is not None:
+            rows += ["", self.print_check.report()]
         return "\n".join(rows)
 
     def to_dict(self) -> dict:
@@ -428,7 +465,8 @@ class GenerationResult:
                 **({"stage": self.stage} if self.stage else {}),
                 **({"validation": self.validation_data()} if self.validation is not None else {}),
                 **({"validation_failure": self.validation_failure}
-                   if self.validation_failure else {})}
+                   if self.validation_failure else {}),
+                **({"print_check": self.print_check.to_dict()} if self.print_check is not None else {})}
 
     def validation_data(self) -> dict:
         """The body-fitted check as plain data, with ``feasible``: every
@@ -746,10 +784,15 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         ev.require_finite(steering)
         return ev
 
-    def problem_values(ev, chain=None):
+    def problem_values(ev, rho, chain=None):
         """The optimizer's f0 and g (and, with ``chain``, their gradients in z)."""
         f0 = sign * ev.responses[obj] / state["f_ref"]
-        df0 = None if chain is None else chain(sign * ev.gradients[obj] / state["f_ref"])
+        df = None if chain is None else sign * ev.gradients[obj] / state["f_ref"]
+        if dm.support is not None:           # material under the required solids (9.10)
+            state["unsupported"], d = dm.support.unsupported(rho)
+            f0 += state["unsupported"]
+            df = None if chain is None else df + d
+        df0 = None if chain is None else chain(df)
         g, dg = [], []
         for i, r, sense in internal:
             aim = targets[i], state["scales"][i]
@@ -767,7 +810,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         rho_t, _ = dm(np.asarray(z_trial, float), state["beta"])
         ev = an.run_density(rho_t, gradients=False)
         ev.require_finite(steering)
-        f0, _, g, _ = problem_values(ev)
+        f0, _, g, _ = problem_values(ev, rho_t)
         return f0, g
 
     def iterate(z, n_iters, beta_every_):
@@ -780,16 +823,17 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                 state["initial"], state["f_ref"] = ev, abs(ev.responses[obj]) or 1.0
                 state["scales"] = [reference(c.limit, ev.responses[c.response.label])
                                    for c in part.constraints]
-            f0, df0, g, dg = problem_values(ev, chain)
+            f0, df0, g, dg = problem_values(ev, rho, chain)
 
             probes_before = state["probes"]
+            unsupported = {"unsupported": state["unsupported"]} if dm.support is not None else {}
             z_new = opt.step(z, f0, df0, g, dg, trial)
             change = float(np.abs(z_new - z).max())
             z = z_new
             r = rho[dm.free]
             grey = float(np.mean(4 * r * (1 - r)))
             history.append({"iter": len(history), "beta": beta, "change": change,
-                            "grey": grey, **ev.responses})
+                            "grey": grey, **unsupported, **ev.responses})
             emit.emit("evaluation", {"index": len(history) - 1, "round": state["round"],
                                      "grid": grid, "beta": beta, "change": change, "grey": grey,
                                      "responses": ev.responses,
@@ -808,7 +852,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     def finish(z):
         rho, _ = dm(z, state["beta"])
         final = evaluate(rho, gradients=False, damping=1.0)
-        shape, level = density_to_shape(part, disc.grid, dm.filtered(z), rho, dm.radius)
+        shape, level = density_to_shape(part, disc.grid, dm.surface(z), rho, dm.radius,
+                                        support=dm.support)
         return rho, final, shape, level
 
     z, converged, message = iterate(z, maxiter, beta_every)
@@ -857,6 +902,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     result.chosen_round = best[1] if best is not None else (len(checks) - 1 if checks else None)
     result.check_tol = check_tol
     result.internal = hidden
+    if not stage:                      # the stage measures its own shape
+        result.print_check = check_print(part, shape, dm)
     if stage:
         from .refine import _refine
         result = _refine(result, backend, emit, iters=stage["iters"], voxel=stage["voxel"],

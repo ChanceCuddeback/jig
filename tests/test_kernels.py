@@ -111,3 +111,61 @@ def test_the_level_search_counts_what_the_composed_shape_holds(envelope):
         want = np.count_nonzero(topology.compose(part, field, k).evaluate(pts) <= 0)
         assert 0 < want < len(pts)
         assert topology._material_counter(part, pts, k)(field) == want
+
+
+# -- the additive manufacturing filter ------------------------------------------------------
+
+def _reference_sweep(x, kind, base, mirror_i, mirror_j, P, Q, c):
+    """Langelaar 2016, eqs. for the printed density, with NumPy arrays."""
+    xi, s = np.zeros_like(x), np.zeros_like(x)
+    for k in range(base, len(x)):
+        if k == base:
+            s[k] = 1.0
+        else:
+            p = np.pad(xi[k - 1] ** P, 1)
+            if mirror_i:
+                p[0] = p[1]
+            if mirror_j:
+                p[:, 0] = p[:, 1]
+            held = p[1:-1, 1:-1] + p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:]
+            s[k] = np.minimum(held ** (1 / Q), 1.0)
+        a, b = x[k], s[k]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            low = 0.5 * (a + b - np.sqrt((a - b) ** 2 + 4 * c * a * b)
+                         + np.where(a + b > 0, 4 * np.sqrt(c) * a * b / (a + b), 0.0))
+        xi[k] = np.where(kind[k] == 0, low, kind[k] == 1)
+        s[k][kind[k] == 2] = 0.0
+    return xi, s
+
+
+@pytest.mark.parametrize("mirrors", [(False, False), (True, False), (False, True)])
+def test_print_sweep_and_its_adjoint(mirrors):
+    x = RNG.random((6, 5, 4))
+    x[2, 3] = 0.0
+    kind = np.zeros(x.shape, np.int8)
+    kind[0], kind[3, 1, 1:3], kind[2, 2, 2] = 2, 1, 2
+    args = (kind, 1, *mirrors, 40.0, 40.0 + np.log(5) / np.log(0.5), 2.5e-5)
+    xi, s = kernels.print_sweep(x, *args)
+    want = _reference_sweep(x, *args)
+    np.testing.assert_allclose(xi, want[0], rtol=1e-12, atol=1e-15)
+    np.testing.assert_allclose(s, want[1], rtol=1e-12, atol=1e-15)
+    g = RNG.standard_normal(x.shape)
+    got = kernels.print_sweep_adjoint(g, x, xi, s, *args)
+    for v in np.argwhere(x > 0)[::7]:
+        d = np.zeros_like(x)
+        d[tuple(v)] = 1e-6
+        fd = np.sum(g * (_reference_sweep(x + d, *args)[0] - _reference_sweep(x - d, *args)[0])) / 2e-6
+        assert got[tuple(v)] == pytest.approx(fd, abs=2e-6)
+
+
+def test_exact_print_sweep():
+    x = RNG.random((5, 4, 4))
+    kind = np.zeros(x.shape, np.int8)
+    kind[2, 1, 1], kind[1, 3, 3] = 1, 2
+    xi, _ = kernels.print_sweep_exact(x, kind, 0)
+    want = np.zeros_like(x)
+    for k in range(len(x)):
+        p = np.pad(want[k - 1], 1) if k else np.ones((6, 6))
+        held = np.max([p[1:-1, 1:-1], p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:]], axis=0)
+        want[k] = np.where(kind[k] == 0, np.minimum(x[k], held), kind[k] == 1)
+    np.testing.assert_array_equal(xi, want)

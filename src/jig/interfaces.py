@@ -27,7 +27,7 @@ from .expr import Node
 from .fasteners import Fastener
 from .geometry import Shape
 from .limits import check_min_buckling_factor
-from .materials import ElasticMaterial
+from .materials import ElasticMaterial, OrthotropicMaterial
 from .responses import (Fixed, Force, Inclusion, ReactionForce, ReactionMoment, Region, RemoteLoad,
                         Spring)
 from .study import Domain, Settings, Study
@@ -535,16 +535,44 @@ class Process(Node):
     ``min_thickness`` (mm) is the thinnest member allowed.  The shape stage
     (``jig.refine``, ``generate(shape_stage=True)``) holds the generated
     surface to it, and to at least two voxels of its grid.  The density stage
-    cannot: there it only raises the filter radius to it."""
+    cannot: there it only raises the filter radius to it.
+
+    ``build`` is the direction the part is printed in, ``"+z"`` say: the way
+    the layers pile up, away from the plate.  With it, a result's
+    ``print_check`` measures what overhangs.  An ``OrthotropicMaterial``
+    must be oriented to match (``material.oriented(raster="x", build="z")``);
+    a ``Part`` whose two disagree is refused.
+
+    ``max_overhang`` (needs ``build``) also keeps overhangs out of generated
+    material (``printing.OverhangFilter``, theory §9.6).  It is the largest
+    angle between a downward-facing surface and the build direction, in
+    degrees: 0 is an upright wall, 45 the usual limit, 90 a flat ceiling.
+    The density stage works at 45 degrees, the angle of its cubic voxels: it
+    holds a limit above 45 by keeping to 45, and ``generate`` refuses one
+    below.  Required solids and voids stay as you wrote them, so a bore's
+    roof still overhangs, and the shape stage does not know the limit: see
+    ``print_check``, which is reported and is never part of ``feasible``.
+
+    Both are off by default (None)."""
 
     min_feature: float = 0.0
     min_thickness: float = 0.0
+    build: str | None = None
+    max_overhang: float | None = None
 
     def __post_init__(self):
         for name in ("min_feature", "min_thickness"):
             if not (np.isfinite(getattr(self, name)) and getattr(self, name) >= 0):
                 raise ModelError(f"Process: {name} must be a size in mm, 0 or more, "
                                  f"not {getattr(self, name)!r}")
+        if self.build is not None:
+            _axis(self.build)
+        if self.max_overhang is not None:
+            if self.build is None:
+                raise ModelError("Process: max_overhang needs the build direction, such as build='+z'")
+            if not 0 < self.max_overhang < 90:
+                raise ModelError("Process: max_overhang is an angle from the vertical between 0 and 90 "
+                                 f"degrees, not {self.max_overhang!r}")
 
 
 @dataclass(eq=False)
@@ -567,6 +595,16 @@ class Part(Node):
 
     def __post_init__(self):
         check_min_buckling_factor(self)
+        self._check_build()
+
+    def _check_build(self):
+        """The layers of a printed material lie across the build direction."""
+        build, m = self.process.build, self.material
+        if build is not None and isinstance(m, OrthotropicMaterial) and m.axes[2] != build[1]:
+            raise ModelError(
+                f"Part {self.name!r} is printed along {build} (Process.build), but {m.name} has its "
+                f"layers across {m.axes[2]}: orient it to match, material.oriented(raster=..., "
+                f"build={build[1]!r}), or change Process.build")
 
     def solids(self) -> list[Shape]:
         return [s for i in self.interfaces if (s := i.solid()) is not None]
@@ -577,6 +615,7 @@ class Part(Node):
     def to_study(self, geometry: Shape | None = None) -> Study:
         """The analysis problem.  ``geometry`` defaults to the design space;
         pass a generated shape to re-analyse it like any parametric design."""
+        self._check_build()          # a material changed since
         if geometry is None:
             geometry = self.envelope or G.box_between(self.domain.lo, self.domain.hi)
         return Study(
