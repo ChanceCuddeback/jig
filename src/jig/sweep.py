@@ -45,6 +45,7 @@ from pathlib import Path
 
 from .errors import ModelError
 from .interfaces import Part
+from .limits import over_limit
 from .responses import Maximize
 from .study import Study
 
@@ -139,10 +140,11 @@ def _value(ev, label):
 
 def judge(obj: Part | Study, result, check=None, check_voxel: float | None = None) -> dict:
     """What a point is judged on: its responses, where they were measured,
-    each constraint's violation (fraction of its limit, > 0 is over) and
-    whether the point is feasible.  A Part is judged on its body-fitted
-    check (``validate``) when it has one, else on the returned shape's
-    check; a Study with ``check`` on that ``verify``."""
+    each constraint's violation (> 0 is over; a fraction of its limit, or in
+    the response's unit if the limit is 0) and whether the point is feasible.
+    A Part is judged on its body-fitted check (``validate``) when it has one,
+    else on the returned shape's check; a Study with ``check`` on that
+    ``verify``."""
     if isinstance(obj, Part):
         tol = result.check_tol
         unread = []
@@ -164,10 +166,7 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
         values = {k: _value(ev, k) for k in ev.responses}
         judged_on = (f"verify at {check_voxel:g} mm" if check is not None
                      else f"analysis grid ({obj.domain.voxel:g} mm)")
-    violations = {}
-    for c in obj.constraints:
-        v = values[c.response.label]
-        violations[c.response.label] = ((v - c.limit) if c.sense == "<=" else (c.limit - v)) / abs(c.limit)
+    violations = {c.response.label: over_limit(c, values[c.response.label]) for c in obj.constraints}
     # A shape check that drops a load fails whatever its numbers say (the
     # body-fitted check refuses such a shape outright).
     load_path = not (isinstance(obj, Part) and result.validation is None and (

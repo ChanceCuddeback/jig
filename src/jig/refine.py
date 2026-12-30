@@ -22,14 +22,14 @@ from . import geometry as G
 from .errors import ModelError
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .expr import EvalContext, from_dict
+from .limits import normalized, normalized_gradient, over_target, reference, retarget
 from .ops import NUMPY_OPS
-from .optimize import retarget, verify, warned
+from .optimize import verify, warned
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .physics.discretize import Discretization
 from .responses import Maximize
 from .threads import serial_blas
-from .topology import (GenerationResult, _value, _violation, compose, generated_field, judge_check,
-                       split_stress)
+from .topology import GenerationResult, _value, compose, generated_field, judge_check, split_stress
 
 
 @dataclass(eq=False)
@@ -260,7 +260,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     targets = [c_.limit for c_ in part.constraints]
     history = list(result.history)
     first = len(history)
-    state = {"f_ref": None, "round": 0, "since_reinit": 0, "reinits": []}
+    state = {"f_ref": None, "scales": None, "round": 0, "since_reinit": 0, "reinits": []}
     grid = emit.grid("shape", disc.grid, "shape", sym)
 
     def targets_by_label():
@@ -279,7 +279,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     def meets_targets(ev):
         """Every constraint met on the stage's own model, within check_tol of
         its target this round."""
-        return all(_violation(replace(c_, limit=targets[i]), _value(ev, c_.response.label)) <= check_tol
+        return all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
                    for i, c_ in enumerate(part.constraints))
 
     def iterate(z, n_iters):
@@ -296,15 +296,17 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             ev, grads = evaluate(z)
             if state["f_ref"] is None:
                 state["f_ref"] = abs(ev.responses[obj]) or 1.0
+                state["scales"] = [reference(c_.limit, ev.responses[c_.response.label])
+                                   for c_ in part.constraints]
             if meets_targets(ev) and (best is None or sign * ev.responses[obj] < best[0]):
                 best = (sign * ev.responses[obj], z.copy(), len(history))
             f0 = sign * ev.responses[obj] / state["f_ref"]
             df0 = sign * grads[obj] / state["f_ref"]
             g, dg = [], []
             for i, r, sense in internal:
-                sg = 1.0 if sense == "<=" else -1.0
-                g.append(sg * (ev.responses[r.label] / targets[i] - 1.0))
-                dg.append(sg * grads[r.label] / targets[i])
+                aim = targets[i], state["scales"][i]
+                g.append(normalized(sense, ev.responses[r.label], *aim))
+                dg.append(normalized_gradient(sense, grads[r.label], *aim))
             dg = np.vstack(dg) if dg else np.zeros((0, z.size))
             z_new = opt.step(z, f0, df0, np.array(g, float), dg)
             change = float(np.abs(z_new - z).max())
@@ -352,7 +354,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             score = sign * shape_vals[obj]
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, final, shape, converged, message)
-            moved = retarget(part.constraints, model, shape_vals, targets, check_tol)
+            moved = retarget(part.constraints, model, shape_vals, targets, check_tol,
+                             state["scales"])
             if not moved or rnd == check_rounds:
                 break
             state["round"] = rnd + 1

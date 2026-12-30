@@ -31,6 +31,7 @@ from pathlib import Path
 import numpy as np
 
 from .events import as_volume
+from .limits import reference
 from .recorder import MANIFEST, RunReader, list_runs
 
 
@@ -159,14 +160,14 @@ class RunView:
         self.finished = None
         self.error: str | None = None
         self.x: list = []
-        self.series: dict = {}         # label -> list of values / limit (or / first value)
-        self.check_points: dict = {}   # label -> ([iterations], [shape value / limit])
-        self.validation_points: dict = {}  # label -> ([iterations], [value / limit])
+        self.series: dict = {}         # label -> list of values as drawn (``_drawn``)
+        self.check_points: dict = {}   # label -> ([iterations], [shape values as drawn])
+        self.validation_points: dict = {}  # label -> ([iterations], [values as drawn])
         self._dirty = set()
         self._lines: dict = {}
         self._scatters: dict = {}
         self._framed: set = set()
-        self._obj_scale = None
+        self._first: dict = {}         # label -> first value, if it is a scale (``_drawn``)
 
     # -- state -----------------------------------------------------------------
     def feed(self, ev) -> None:
@@ -182,9 +183,12 @@ class RunView:
             if "rho" in ev.arrays:     # a Recorder with fields_every > 1 thins them
                 self.fields = ev
             self.x.append(d["index"])
-            for label, scale in self._scales(d["responses"]).items():
+            for label in self._plotted():
                 v = d["responses"].get(label)
-                self.series.setdefault(label, []).append(np.nan if v is None else v / scale)
+                if label not in self._first:
+                    self._first[label] = (reference(0.0, v or 0.0) if label in self._limits()
+                                          else abs(v or 1.0))
+                self.series.setdefault(label, []).append(self._drawn(label, v))
             self._dirty |= {"model", "chart"}
         elif ev.type == "check":
             self.check = self.checks[d["round"]] = ev
@@ -192,14 +196,14 @@ class RunView:
                 v = d["shape"].get(c["label"])
                 xs, ys = self.check_points.setdefault(c["label"], ([], []))
                 xs.append(d["iterations"] - 1)
-                ys.append(np.nan if v is None else v / c["limit"])
+                ys.append(self._drawn(c["label"], v))
             self._dirty |= {"check", "chart"}
         elif ev.type == "validation":
             self.validation = ev
             for c in self.start["constraints"]:
                 v = d["responses"].get(c["label"])
                 self.validation_points[c["label"]] = ([d["iterations"] - 1],
-                                                      [np.nan if v is None else v / c["limit"]])
+                                                      [self._drawn(c["label"], v)])
             self._dirty |= {"check", "chart"}
         elif ev.type == "run.finished":
             self.finished = ev
@@ -226,16 +230,24 @@ class RunView:
             else:
                 self.feed(ev)
 
-    def _scales(self, responses: dict) -> dict:
-        """What each plotted response is divided by: its limit, or for the
-        objective its value at the first evaluation."""
-        out = {c["label"]: abs(c["limit"]) or 1.0 for c in self.start["constraints"]}
-        obj = self.start["objective"]["label"]
-        if obj not in out:
-            if self._obj_scale is None:
-                self._obj_scale = abs(responses.get(obj) or 1.0) or 1.0
-            out[obj] = self._obj_scale
-        return out
+    def _limits(self) -> dict:
+        return {c["label"]: c["limit"] for c in self.start["constraints"]}
+
+    def _plotted(self) -> list[str]:
+        """Labels in the chart: the constraints, and the objective."""
+        return list(dict.fromkeys([*self._limits(), self.start["objective"]["label"]]))
+
+    def _drawn(self, label: str, value) -> float:
+        """A response as the chart draws it: over its limit, so that every
+        limit is the line at 1 (a negative one too: both signs cancel); for
+        a limit of 0, which cannot divide, 1 + value / first value.  The
+        objective is drawn over its first value."""
+        if value is None:
+            return np.nan
+        limit = self._limits().get(label)
+        if limit:
+            return value / limit
+        return value / self._first.get(label, 1.0) + (0.0 if limit is None else 1.0)
 
     @property
     def kind(self) -> str:
@@ -430,8 +442,9 @@ class RunView:
         x = np.asarray(self.x, float)
         obj = self.start["objective"]["label"]
         for i, (label, ys) in enumerate(self.series.items()):
-            name = f"{label} / initial" if label == obj and label not in \
-                {c["label"] for c in self.start["constraints"]} else f"{label} / limit"
+            limit = self._limits().get(label)
+            name = f"{label} / initial" if limit is None else f"{label} / limit" if limit else \
+                f"1 + {label} / initial"
             y = np.asarray(ys, float)
             if label not in self._lines:
                 self._lines[label] = self.chart.line(x, y, color=PALETTE[i % len(PALETTE)],
@@ -461,7 +474,8 @@ class RunView:
                                 [np.asarray(v[1], float) for v in self.validation_points.values()] +
                                 [np.ones(1)])
             ys = ys[np.isfinite(ys)]
-            self.chart.y_range = [0, float(min(np.max(ys), 4.0)) * 1.05]
+            self.chart.y_range = [min(max(float(np.min(ys)), -4.0) * 1.05, 0.0),
+                                  float(min(np.max(ys), 4.0)) * 1.05]
 
     def _status(self) -> str:
         s = self.start

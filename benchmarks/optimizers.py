@@ -49,6 +49,7 @@ import numpy as np
 
 import jig
 from jig import geometry as G
+from jig.limits import violation
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import Report, markdown_table  # noqa: E402
@@ -131,10 +132,6 @@ def variants(case: str, quick: bool) -> list[tuple[str, float | None]]:
 # Metrics, from a recorded run
 # ---------------------------------------------------------------------------
 
-def _violation(value, limit, sense) -> float:
-    return (value - limit) / abs(limit) if sense == "<=" else (limit - value) / abs(limit)
-
-
 def run_metrics(path: Path) -> dict:
     """Every metric of one run, read from its run folder (``docs/icd.md``)."""
     return metrics_from_events(jig.RunReader(path).events())
@@ -159,7 +156,7 @@ def metrics_from_events(events) -> dict:
     if checks and chosen is not None:
         c = checks[chosen]
         row["shape_obj"] = c["shape"][obj]
-        row["shape_viol"] = max(_violation(c["shape"][k["label"]], k["limit"], k["sense"])
+        row["shape_viol"] = max(violation(c["shape"][k["label"]], k["limit"], k["sense"])
                                 for k in cons)
         row["feasible"] = c["feasible"]
     row["model_obj"] = (result.get("final_responses") or {}).get(obj)
@@ -171,7 +168,7 @@ def metrics_from_events(events) -> dict:
 
     def viol(e):
         t = targets[e["round"]]
-        return {k: _violation(e["responses"][k], t[k], sense[k]) for k in t}
+        return {k: violation(e["responses"][k], t[k], sense[k]) for k in t}
 
     # Round 0 past its first 10 iterations.  Later rounds start away from
     # their targets by design (a check has just re-aimed them) and need more

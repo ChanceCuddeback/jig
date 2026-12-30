@@ -190,7 +190,7 @@ parametric design at its current values.
 | `targets` | object | label → target the analysis grid aimed at in this round |
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
-| `feasible` | boolean | Every constraint met on the check grid within `check_tol` and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
+| `feasible` | boolean | Every constraint met on the check grid within `check_tol` (a fraction of the limit's magnitude, or for a limit of 0 an amount in the response's unit) and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
 | `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 | `warnings` | array of strings, *opt.* | (1.8) As for `evaluation` (§4.5). `feasible` does not depend on them, so consumers SHOULD show them beside it |

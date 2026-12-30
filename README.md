@@ -535,7 +535,8 @@ point, is only meaningful within one material here.
   error is in their row) run again; `rerun=True` or `--rerun` runs every
   point.
 * **Output.** `out/summary.csv` and `out/sweep.json` have one row per point:
-  the judged responses, each constraint's violation, whether the point is
+  the judged responses, each constraint's violation (a fraction of its
+  limit, or in the response's unit for a limit of 0), whether the point is
   feasible, what it was judged on (the body-fitted check with `validate`,
   else the shape check, or the density model or analysis grid without
   `check_voxel`), its status and time.
@@ -577,11 +578,12 @@ For `generate`, the window has three panels:
   part is judged on. When the run ends with a body-fitted check (the
   default) it shows that instead: the surface of the tetrahedral mesh, coloured
   by the same field at its nodes, with the voxel check's verdict beneath.
-* **Right:** each constraint over the iterations as value / limit, and the
-  objective as value / initial value. Dots mark the shape checks, diamonds
-  the body-fitted check. The gap
-  between a dot and its line is the gap between the density model and the
-  shape that check-and-correct closes ([theory §12](docs/theory.md)).
+* **Right:** each constraint over the iterations as value / limit (for a
+  limit of 0, 1 + value / initial value, so its limit is the line at 1
+  too), and the objective as value / initial value. Dots mark the shape
+  checks, diamonds the body-fitted check. The gap between a dot and its line
+  is the gap between the density model and the shape that check-and-correct
+  closes ([theory §12](docs/theory.md)).
 
 The surfaces are coloured by one field of the run: `von_mises`,
 `failure_index` (when the study has a `MaxFailureIndex`), `temperature`, or a
@@ -626,7 +628,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py`, `coolant.py` and `loads.py`. See "Adding a physics". |
 | Flow models | `physics/surface.py`, `correlations.py`, `coolant.py`, `nozzle.py`, `loads.py` | The area of the part's own surface, and what acts on it: films, pressure, coolant channels, a nozzle's gas. See "Flow models". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
-| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` builds a `Constraint`. Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
+| Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` (or `>=`) builds a `Constraint`; the limit can have any sign or be 0. Violations and `check_tol` are fractions of the limit, or for a limit of 0 amounts in the response's unit (0.02 is 0.02 N for a clamp force). Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). `inclusions` holds fixed bodies of a stiffer material, bonded in: `Inclusion("insert", shape, jig.materials.BRASS_C36000)` for a heat-set insert. They take the part's elasticity scaled to their modulus, and are left out of its mass and stress ([theory §5.5](docs/theory.md#55-inclusions)). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |

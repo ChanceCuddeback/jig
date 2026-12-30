@@ -11,8 +11,9 @@ it sees each step, in the variables ``z`` (one per free voxel), is
                 lo <= z <= hi
 
 with ``f0`` normalized to about 1 at the start and every ``g_i`` written as
-``value / target - 1`` (sign flipped for ``>=``), so 0 is the limit.  See
-``docs/theory.md`` §10.
+``value / target - 1`` (sign flipped for ``>=``, and again for a negative
+target; ``limits.normalized`` also covers zero targets), so 0 is the limit.
+See ``docs/theory.md`` §10.
 
 Hooks, in the order ``generate`` calls them:
 

@@ -531,6 +531,13 @@ class MaxTemperature(Response):
 
 @dataclass(eq=False)
 class Constraint(Node):
+    """``response <= limit`` or ``response >= limit``.  The limit can have any
+    sign, or be zero (``BoltHole.clamp() >= 0``).  Violations and
+    ``check_tol`` are fractions of the limit's magnitude; a zero limit has
+    none to take, so there they are amounts in the response's ``unit``:
+    ``check_tol=0.02`` lets a clamp force fall 0.02 N below zero.  Where that
+    is too strict or too loose, limit the response to a small margin."""
+
     response: Response
     sense: str
     limit: float

@@ -38,7 +38,8 @@ from . import spline
 from .backends import AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
-from .optimize import retarget, verify, warned
+from .limits import normalized, normalized_gradient, over_limit, over_note, reference, retarget
+from .optimize import verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
 from .physics.fem import VoxelGrid
@@ -363,10 +364,9 @@ class GenerationResult:
             for c in p.constraints:
                 lab = c.response.label
                 v = values[lab]
-                over = _violation(c, v)
+                over = over_limit(c, v)
                 tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
-                note = (f"  ({100 * over:.1f}% over, within the {100 * self.check_tol:g}% tolerance)"
-                        if tag == "OK*" else "")
+                note = f"  ({over_note(c, over, self.check_tol)})" if tag == "OK*" else ""
                 if self.validation is not None and lab in self.validation.not_checked:
                     note += ("  (voxel check; " if self.checks else "  (density model; ") + \
                         f"not checked body-fitted: {self.validation.not_checked[lab]})"
@@ -425,7 +425,7 @@ class GenerationResult:
         design is not feasible."""
         out = self.validation.to_dict()
         values, skipped = self.judged()[0], self.validation.not_checked
-        out["feasible"] = all(_violation(c, values[c.response.label]) <= self.check_tol
+        out["feasible"] = all(over_limit(c, values[c.response.label]) <= self.check_tol
                               and (bool(self.checks) or c.response.label not in skipped)
                               for c in self.part.constraints)
         return out
@@ -464,10 +464,6 @@ def validation_size(validate, part: Part, volume: float | None = None) -> float 
     raise ModelError(f"validate must be True or a positive element size in mm, not {validate!r}")
 
 
-def _violation(c, v) -> float:
-    return (v - c.limit) / abs(c.limit) if c.sense == "<=" else (c.limit - v) / abs(c.limit)
-
-
 def _initial_fraction(part, an, dm) -> float:
     """Start from the density that meets a mass/volume budget, if there is one."""
     for c in part.constraints:
@@ -495,7 +491,7 @@ def judge_check(constraints, ev: Evaluation, check_tol: float) -> dict:
     shape_vals = {k: _value(ev, k) for k in ev.responses}
     unsupported = ev.discretization.unsupported_loads(ev.fields["rho"])
     feasible = unsupported == 0 and all(
-        _violation(c, shape_vals[c.response.label]) <= check_tol for c in constraints)
+        over_limit(c, shape_vals[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
             **warned(ev)}
 
@@ -601,8 +597,9 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     **Checking on the real shape.**  The density model is coarse and reads
     stress low (thin members, smeared surfaces).  With ``check_voxel`` the
     generated *shape* is re-analysed on that (finer) grid after the run.
-    Any constraint it violates by more than ``check_tol`` is tightened in
-    the density model by the measured ratio, and the optimization continues
+    Any constraint it violates by more than ``check_tol`` (a fraction of its
+    limit; for a limit of 0, an amount in the response's unit) is tightened
+    in the density model by the measured gap, and the optimization continues
     from where it was for ``refine_iters`` iterations; up to
     ``check_rounds`` times.  The constraints you wrote are never changed:
     only the internal targets the density model aims at.
@@ -699,7 +696,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     targets = [c.limit for c in part.constraints]   # what the density model aims at
     z = np.full(dm.n, _initial_fraction(part, an, dm) if init is None else init)
     history: list[dict] = []
-    state = {"initial": None, "f_ref": None, "beta": 1.0, "round": 0, "probes": 0}
+    state = {"initial": None, "f_ref": None, "scales": None, "beta": 1.0, "round": 0, "probes": 0}
 
     emit.start("generate", {
         "name": part.name, "backend": an.backend.name,
@@ -741,10 +738,10 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         df0 = None if chain is None else chain(sign * ev.gradients[obj] / state["f_ref"])
         g, dg = [], []
         for i, r, sense in internal:
-            lab, lim, sg = r.label, targets[i], (1.0 if sense == "<=" else -1.0)
-            g.append(sg * (ev.responses[lab] / lim - 1.0))
+            aim = targets[i], state["scales"][i]
+            g.append(normalized(sense, ev.responses[r.label], *aim))
             if chain is not None:
-                dg.append(chain(sg * ev.gradients[lab] / lim))
+                dg.append(chain(normalized_gradient(sense, ev.gradients[r.label], *aim)))
         g = np.array(g, dtype=float)
         dg = np.vstack(dg) if dg else np.zeros((0, dm.n))
         return f0, df0, g, dg
@@ -767,6 +764,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
             ev = evaluate(rho)
             if state["initial"] is None:
                 state["initial"], state["f_ref"] = ev, abs(ev.responses[obj]) or 1.0
+                state["scales"] = [reference(c.limit, ev.responses[c.response.label])
+                                   for c in part.constraints]
             f0, df0, g, dg = problem_values(ev, chain)
 
             probes_before = state["probes"]
@@ -822,8 +821,9 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, rho, final, shape, level, converged, message)
 
-            # Re-aim the density model's targets from the model/shape ratio.
-            moved = retarget(part.constraints, model, shape_vals, targets, check_tol)
+            # Re-aim the density model's targets from the model/shape gap.
+            moved = retarget(part.constraints, model, shape_vals, targets, check_tol,
+                             state["scales"])
             if not moved or rnd == check_rounds:
                 break
             state["round"] = rnd + 1

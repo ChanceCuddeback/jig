@@ -117,6 +117,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\kappa_e \in \{0,1\}$ | Stress mask: whether element $e$ counts in a stress response |
 | $g_i,\ \bar g_i$ | Constraint response $i$ and its limit |
 | $\hat g_i$ | Internal target the density model aims at (§12) |
+| $\sigma_i,\ v_i,\ \bar s_i$ | Constraint $i$'s sense ($+1$ for $\le$, $-1$ for $\ge$), its violation (§12.2) and its scale (10.0) |
 | $\lambda$ | Adjoint vector |
 | $\tau$ | Iso-level at which a density field is cut into a shape |
 | $h_m$ | Sampling spacing of a realized mesh (`resolution`, §11.1) |
@@ -2346,8 +2347,33 @@ This is the Method of Moving Asymptotes (Svanberg 1987), in the 2007
 formulation, for problem (2.2). The problem is normalized as:
 
 - **objective:** $f_0 = \pm f / |f(\boldsymbol\rho^{(0)})|$ (sign $-$ for `Maximize`);
-- **constraints:** $f_i = \sigma_i\big(g_i/\hat g_i - 1\big)$, with
-  $\sigma_i = +1$ for $\le$ and $-1$ for $\ge$.
+- **constraints:** with $\sigma_i = +1$ for $\le$ and $-1$ for $\ge$,
+
+$$
+f_i =
+\begin{cases}
+\sigma_i \operatorname{sgn}(\hat g_i)\,\big(g_i/\hat g_i - 1\big) & |\hat g_i| \ge 10^{-3}\,\bar s_i\\[1mm]
+\sigma_i\,(g_i - \hat g_i)/\bar s_i & \text{otherwise}
+\end{cases}
+\qquad
+\bar s_i =
+\begin{cases}
+|\bar g_i| & \bar g_i \ne 0\\
+|g_i^{(0)}| & \bar g_i = 0,\ |g_i^{(0)}| > 10^{-6}\\
+1 & \text{otherwise.}
+\end{cases}
+\tag{10.0}
+$$
+
+$f_i \le 0$ where the target is met, whatever its sign. Dividing by a
+negative $\hat g_i$ turns the inequality round, which
+$\operatorname{sgn}(\hat g_i)$ undoes, so a sag $\le 0.1$ mm and an upward
+motion $\ge -0.1$ mm are the same $f_i$. A target of zero, or one that §12
+has re-aimed to next to nothing, is no scale: the constraint is then
+measured against $\bar s_i$, the limit's own magnitude or, for a zero
+limit, the response's first value in the run, $g_i^{(0)}$ (so that a clamp
+force in kN is not normalized by 1 N). The $10^{-6}$, in the response's
+unit, keeps a first value that is only round-off from becoming the scale.
 
 At iterate $\mathbf x^{(t)}$, each function is replaced by the convex,
 separable approximation
@@ -2400,7 +2426,8 @@ For feasible problems, $\mathbf y \to 0$.
 
 Problem (2.1) is solved with SciPy's SLSQP, on variables scaled to
 $[0,1]$ by their bounds. The objective is normalized by its initial value,
-and constraints take the form $1 - g_i/\bar g_i \ge 0$. Stress constraints
+and constraints take the form $-f_i \ge 0$ with $f_i$ from (10.0), which is
+$1 - g_i/\bar g_i \ge 0$ for a positive upper limit. Stress constraints
 run in `rounds`: $c$ is recalibrated with $\gamma = 1$ between rounds, so
 that within a round the constraint function is fixed and smooth, as SLSQP's
 line search assumes.
@@ -2835,12 +2862,13 @@ is not differentiated either (§8.4, P4).
 **Optimization.** MMA (§10.1) on $\boldsymbol\varphi$ with bounds
 $|\varphi_{\mathbf m}| \le 4h_s$ (a coefficient farther from the surface
 does not move it) and a move limit of $0.05h_s$ per step, normalized as in
-`generate`: objective over its first value, constraint $i$ as
-$g_i/\hat g_i - 1$, stress constraints split into regions (§8.6) with $c$
-recalibrated every step with damping $1/2$. A region that could hold
-material but holds none at a full recalibration has $\sigma^\star = 0$, so
-$c = 0$ and its constraint pulls on nothing; $c$ restarts from 1 at the first
-step that finds material to read there. The stage returns the best
+`generate`: objective over its first value, constraint $i$ as in (10.0)
+(with $g_i^{(0)}$ the stage's own first value), stress constraints split
+into regions (§8.6) with $c$ recalibrated every step with damping $1/2$. A
+region that could hold material but holds none at a full recalibration has
+$\sigma^\star = 0$, so $c = 0$ and its constraint pulls on nothing; $c$
+restarts from 1 at the first step that finds material to read there. The
+stage returns the best
 iterate that meets its targets $\hat g_i$ within `check_tol` on its own
 model, or the last one. Then the check and correct of §12 runs on the
 spline shape, continuing the stage for 20 steps per round.
@@ -3104,7 +3132,9 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    gives $g^A_i$ with the recovered stress peak (8.5).
 2. Record the round. Mark it feasible if every constraint has violation
    $v_i = \sigma_i(g^A_i - \bar g_i)/|\bar g_i| \le t_{\text{check}}$
-   and every load reaches a support. **Load path:** the elements at least
+   and every load reaches a support. A zero limit has no fraction to take:
+   there $v_i = \sigma_i\,g^A_i$, and $t_{\text{check}}$ is an amount in the
+   response's unit (0.02 N for a clamp force). **Load path:** the elements at least
    5% full (the threshold that anchors a stress reading, §8.7) are joined
    when they share a node; a loaded node must lie in a piece that holds a
    `Fixed` or `Spring` node. The symmetry plane's normal constraint does
@@ -3113,8 +3143,9 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    Model A cannot see a missing load path itself: its void stiffness
    $E_{\min}$ and partly full elements still carry load, so a part in two
    pieces can read finite, even small, responses.
-3. Re-aim each target, holding $\mu_i$ fixed at its measured value. The
-   target becomes the model value that would put the shape on its limit:
+3. Re-aim each target. Where $\bar g_i$, $g_i^A$ and $g_i^B$ are nonzero
+   and of one sign, hold $\mu_i$ fixed at its measured value. The target
+   becomes the model value that would put the shape on its limit:
    $$
    \hat g_i \leftarrow
    \begin{cases}
@@ -3124,7 +3155,27 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    \end{cases}
    \tag{12.2}
    $$
-   "Near-binding" means $g_i^B \ge 0.8\hat g_i$ for $\le$ constraints.
+   Otherwise $\mu_i$ means nothing (for $g_i \ge 500$ with $g_i^B = 510$ and
+   $g_i^A = -100$, the ratio would aim at $-2550$ and loosen a violated
+   limit), and the difference $g_i^A - g_i^B$ is held fixed instead:
+   $$
+   \hat g_i \leftarrow
+   \begin{cases}
+   g_i^B + (\bar g_i - g_i^A) & v_i > t_{\text{check}}\\[1mm]
+   g_i^B + \tfrac12(\bar g_i - g_i^A) & v_i < -0.10 \text{ and } g_i \text{ near-binding}\\[1mm]
+   \hat g_i & \text{otherwise}
+   \end{cases}
+   \tag{12.3}
+   $$
+   (1110 in the example). Either way a violated constraint's target lands on
+   the strict side of the model's value,
+   $\sigma_i(\hat g_i - g_i^B) < 0$. For a zero limit the 10% slack is
+   $0.10\,\bar s_i$, with $\bar s_i$ from (10.0).
+
+   "Near-binding" means the model is close to its target: for $\le$,
+   $g_i^B \ge 0.8\hat g_i$, and for $\ge$, $g_i^B \le 1.25\hat g_i$. For
+   $\hat g_i < 0$ the two factors change places, and where $\hat g_i$
+   vanishes as in (10.0) it means $\sigma_i(\hat g_i - g_i^B) \le 0.2\,\bar s_i$.
 4. If no target moved, or this was the last round, stop. Otherwise reset the
    MMA history and run `refine_iters` (60) more iterations at the current
    $\beta$.
@@ -3136,7 +3187,8 @@ parametric designs (§10.2); both call `retarget`.
 ### 12.3 Interpretation and assumptions
 
 (12.2) is a fixed-point iteration on the targets. It converges if $\mu_i$
-varies slowly as the design changes between rounds. It is a secant-free,
+varies slowly as the design changes between rounds ((12.3), if the
+difference does). It is a secant-free,
 ratio-based correction, close in spirit to the global-local stress
 correction schemes of the literature, but the
 optimizer never sees $\partial\mu/\partial\boldsymbol\rho$. Consequences:
@@ -3287,6 +3339,15 @@ Other tests cover:
   clamp of 5 kN exactly. Pulled off the wall by 1 kN, tension minus clamp is
   1 kN to $10^{-9}$, with $\Phi = 0.059$, rising to $0.136$ for a bolt 4
   times stiffer.
+- **Limits of any sign** ((10.0), (12.2), (12.3), `tests/test_limits.py`): a
+  40 mm aluminium cantilever, as light as a sag $\le 0.10$ mm allows, comes
+  out 7.00 mm thick at $h = 2$ mm, and the same to the last digit with the
+  limit written as an upward motion $\ge -0.10$ mm. Least volume in
+  `generate` ($h = 2.5$ mm) and the shape stage agree in the same way.
+  With `clamp()` $\ge 0$, a bolted block under least compliance stops
+  widening at a clamp force of 0 N to $10^{-5}$ N, and a generated bolted
+  cantilever keeps +0.5 N in the density model, against −40 N with a limit
+  it never meets (−500 N).
 - **Generated shapes stay inside $D$** (§11): cut at $\tau = 0.3$, a field
   full to the walls has no material past any wall.
 - **Plain element:** against Timoshenko beam theory.
@@ -3783,7 +3844,8 @@ was a strict `xfail` and now passes.
 | $F_{\text{pre}}$, screw and face regions (§9.1) | `HeatSetInsert.preload`, `.screw`, `.face`, `.pull_out()`, `.torque_out()` | `interfaces.py` |
 | $\mathbf H,\ r$ | `density_filter(grid, radius)` | `topology.py` |
 | $\beta,\ \eta$ | `state["beta"]`, `project(x, beta, eta)` | `topology.py` |
-| $\hat g_i$; (12.2) | `targets`; `retarget` | `generate`, `optimize` (`optimize.py`) |
+| $\hat g_i$; (12.2), (12.3) | `targets`; `retarget` | `generate`, `refine`, `optimize`; `limits.py` |
+| (10.0): $f_i$ and its gradient, $\bar s_i$; $v_i$ | `normalized`, `normalized_gradient`, `reference`; `over_limit` | `limits.py` |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |
 | $\tau,\ \phi_{\text{gen}}$; (11.1b) | `level`, `_shape_at_level`; `redistance_samples` | `density_to_shape`; `spline.py` |
 | $K_r$, $R_j$ | `stress_regions`, `regional_boxes`, `split_stress` | `topology.py` |
