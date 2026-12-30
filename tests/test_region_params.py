@@ -7,6 +7,8 @@ to 38), with 200 N on a tip region built from L, read a deflection of
 0.0112 mm at L = 35, the load still at 20; with the region at 35 it reads
 0.0538 mm (2.5 mm grid)."""
 
+import dataclasses
+
 import pytest
 
 import jig
@@ -148,3 +150,37 @@ def test_optimize_runs_with_an_unbounded_param_in_a_region():
     study.geometry = G.box_between((0, 0, 0), (p, 10, t))
     res = jig.optimize(study, rounds=1, maxiter=2, check_voxel=5.0, check_rounds=0, verbose=False)
     assert res.values["L"] == 20.0 and res.checks
+
+
+# -- conditions of other physics, and the body-fitted check --------------------------
+
+def heated(sink_at=0.0, **study):
+    """A 20 x 10 x 10 mm bar, 1 W in at the right end, the left end's sink a
+    region built from ``sink_at``."""
+    ends = [jig.Region(n, G.box_between((x, -1, -1), (x + 0.1, 11, 11)))
+            for n, x in (("sink", sink_at), ("source", 19.95))]
+    length = study.pop("length", 20.0)
+    return jig.Study(geometry=G.box_between((0, 0, 0), (length, 10, 10)),
+                     material=dataclasses.replace(AL, thermal=jig.Thermal(conductivity=167.0,
+                                                                          expansion=23.6e-6)),
+                     domain=jig.Domain((0, 0, 0), (20, 10, 10), voxel=2.5), supports=[], loads=[],
+                     conditions=[jig.FixedTemperature(ends[0], 20.0), jig.HeatSource(ends[1], 1.0)],
+                     objective=jig.Minimize(jig.Mass()), monitor=[jig.MaxTemperature()], **study)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_design_variable_in_a_condition_is_refused(backend):
+    """Heat sources, sinks, films and pressures are placed once, as loads are."""
+    x = jig.Param("x", 0.0, (0.0, 5.0))
+    with pytest.raises(jig.ModelError, match="Param 'x'.*FixedTemperature 'sink'"):
+        heated(x).evaluate(backend=backend)
+    same = heated(jig.Param("x", 0.0)).evaluate(backend=backend)
+    assert same.responses == heated().evaluate(backend=backend).responses
+
+
+def test_the_body_fitted_check_refuses_to_move_a_region():
+    s = heated(jig.Param("x", 0.0))
+    with pytest.raises(jig.ModelError, match="'x' to 5"):
+        jig.validate(s, {"x": 5.0}, size=5.0)
+    with pytest.raises(jig.ModelError, match="Param 'x'"):
+        jig.validate(heated(jig.Param("x", 0.0, (0.0, 5.0))), {}, size=5.0)

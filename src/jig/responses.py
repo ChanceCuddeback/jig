@@ -37,7 +37,7 @@ class Region(Node):
     Params without bounds, where it suits every value the bounds allow.
     Running with another value of such a Param is refused too; build the
     study with that value instead.  The same holds for
-    ``StressResponse.within`` and ``Inclusion.shape``."""
+    ``StressResponse.within``, ``Inclusion.shape`` and every condition."""
 
     name: str
     selector: Shape

@@ -55,8 +55,10 @@ def load_case_names(loads, conditions=()) -> list[str]:
 
 def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
     """The Params that place what the discretization evaluates once: support,
-    load and response regions, ``within`` shapes and inclusions.  Name ->
-    (the value they are placed with, the places that use it).
+    load and response regions, ``within`` shapes, inclusions, and the
+    conditions and settings of every physics (heat sources, films,
+    pressures).  Name -> (the value they are placed with, the places that
+    use it).
 
     Refuses a design variable there: the geometry would move and the region
     stay behind, silently.  Moving it along is no option either: a region
@@ -66,6 +68,9 @@ def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
     where += [(f"load region {ld.region.name!r}", ld.region) for ld in study.loads]
     where += [(f"response {r.label!r}", r) for r in study.responses()]
     where += [(f"inclusion {i.name!r}", i.shape) for i in study.inclusions]
+    where += [(f"{c.kind} {region.name!r}" if (region := getattr(c, "region", None)) else c.kind, c)
+              for c in study.conditions]
+    where += [(f"physics {p.kind}", p) for p in study.physics]
     design = {p.name: p for p in study.design_params()}
     values = study.initial_values()
     used: dict[str, tuple[float, list[str]]] = {}
@@ -82,8 +87,8 @@ def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
     if moving:
         lines = "; ".join(f"Param {n!r} (bounds {tuple(p.bounds)}) places {', '.join(used[n][1])}"
                           for n, p in moving.items())
-        raise ModelError(f"{lines}.  Support, load and response regions, within shapes and "
-                         "inclusions are fixed on the grid before the design moves, so they would "
+        raise ModelError(f"{lines}.  Support, load and response regions, within shapes, inclusions "
+                         "and conditions are fixed on the grid before the design moves, so they would "
                          "stay behind when a Param with bounds changes.  Place them with a plain "
                          "number or an unbounded Param of another name, where they suit every "
                          "value the bounds allow")
@@ -91,6 +96,18 @@ def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
         raise ModelError(f"two values for one name: {'; '.join(clashes)}.  Params are matched by "
                          "name: use one Param object, or give them different names")
     return used
+
+
+def check_placed(placing: dict[str, tuple[float, list[str]]], values: dict) -> None:
+    """Refuse ``values`` that change a Param of ``placing_params``: what it
+    placed stays where it was when the analysis was prepared."""
+    moved = [f"Param {n!r} to {float(values[n]):g}, but {', '.join(places)} was placed with {v:g}"
+             for n, (v, places) in placing.items() if n in values and float(values[n]) != v]
+    if moved:
+        raise ModelError(f"the values set {'; '.join(moved)}.  Regions, within shapes, inclusions "
+                         "and conditions are fixed on the grid when the analysis is prepared and "
+                         "do not follow.  Build the study with the new value as the Param's "
+                         "own (Param(name, value)), or place them with a plain number")
 
 
 def remote_nodal_forces(pts: np.ndarray, point, force, moment) -> np.ndarray:

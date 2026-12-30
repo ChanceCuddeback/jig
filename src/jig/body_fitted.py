@@ -650,10 +650,11 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     body-fitted reading, is left out, and ``Validation.not_checked`` says
     why for each response: it is never reported as if it had been checked."""
     from .physics.base import add_states, study_physics
-    from .physics.discretize import past_domain
+    from .physics.discretize import check_placed, past_domain, placing_params
     from .physics.sparse import pardiso_start
     t0 = time.perf_counter()
     values = study.initial_values() | dict(values or {})
+    check_placed(placing_params(study), values)
     h_m = surface_resolution or 0.5 * size
     shape = cut_to_domain(solid(study), values, study.domain, size)
     verts, tris = surface_mesh(shape, values, study.domain, h_m)

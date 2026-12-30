@@ -1151,7 +1151,8 @@ README has the details.
   to a voxel) also grabs void nodes, and load put on those does not reach
   the part. Keep load regions on the part's surface.
 * **Regions do not move with the design.** Their nodes are picked once, when
-  the analysis is prepared; so are `within` shapes and inclusions. A `Param`
+  the analysis is prepared; so are `within` shapes, inclusions and the
+  conditions of every physics (heat sources, films, pressures). A `Param`
   with bounds in one raises `ModelError`, since the part would move and the
   load stay behind. Place them with plain numbers or unbounded `Param`s,
   where they suit every value the bounds allow. `evaluate` and `verify`

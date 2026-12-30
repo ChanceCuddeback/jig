@@ -23,8 +23,8 @@ jig's code, so they could hold results from before these fixes.
   An 85.7 g block now carves down to 10.9 g on the density model at 4 mm.
   A stress response that reads no element at all raises `ModelError`, and a
   NaN or infinite response that an optimizer reads raises `SolverError`.
-* **Regions refuse design variables.** Regions, `within` shapes and
-  inclusions are placed once, so a `Param` with bounds in one moved the part
+* **Regions refuse design variables.** Regions, `within` shapes, inclusions
+  and conditions (heat sources, films, pressures) are placed once, so a `Param` with bounds in one moved the part
   and left the load behind. That now raises `ModelError`, as does giving
   another value to an unbounded `Param` that places one. Studies that relied
   on it need plain numbers there.

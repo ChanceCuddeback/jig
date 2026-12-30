@@ -240,16 +240,10 @@ class Analysis(ABC):
         """Every Param's value for a run.  Refuses to change one that places a
         region, ``within`` shape or inclusion: those stay where they were when
         the analysis was prepared."""
+        from ..physics.discretize import check_placed
         vals = self.study.initial_values()
         vals.update(values or {})
-        moved = [f"Param {n!r} to {float(vals[n]):g}, but {', '.join(places)} was placed with {v:g}"
-                 for n, (v, places) in self.discretization.placing_params.items()
-                 if n in vals and float(vals[n]) != v]
-        if moved:
-            raise ModelError(f"the values set {'; '.join(moved)}.  Regions, within shapes and "
-                             "inclusions are fixed on the grid when the analysis is prepared and "
-                             "do not follow.  Build the study with the new value as the Param's "
-                             "own (Param(name, value)), or place them with a plain number")
+        check_placed(self.discretization.placing_params, vals)
         return vals
 
 
