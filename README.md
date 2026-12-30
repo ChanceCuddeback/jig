@@ -72,7 +72,7 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 `.python-version`; uv downloads it if needed.
 
 ```bash
-uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, pytest-cov, matplotlib)
+uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, pytest-cov, pytest-xdist, matplotlib)
 uv sync --extra jax                          # + the JAX analysis backend
 uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
@@ -85,7 +85,8 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 836 tests (one opens a window: skipped by default), about 15-45 min
+uv run pytest                                                    # 839 tests (one opens a window: skipped by default)
+uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 9 min on 2 cores, 6 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -96,9 +97,9 @@ tests, time per file and what changed since the previous report, plus
 `profile.pstats`. Arguments after `--` go to pytest. It exits with pytest's
 code.
 
-`uv run pytest -m smoke` runs a quick subset (about 15 s: the model,
+`uv run pytest -m smoke` runs a quick subset (about 1.5 min with `-n 2`: the model,
 solvers, meshers and events; the files are listed in `tests/conftest.py`),
-and `--cov` adds coverage. GitHub Actions runs the smoke tests on pushes to
+and `--cov` adds coverage. GitHub Actions, on x86-64 and ARM Linux, runs the smoke tests on pushes to
 `dev` and on pull requests, and the full suite with coverage, then builds
 the sdist and wheel, on pushes to `main`
 ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)). The coverage
@@ -1228,12 +1229,15 @@ README has the details.
   so **shape checks start at `single`** (`verify`, and the checks inside
   `optimize` and `generate`; models of 100k unknowns or more). Optimization
   analyses start at `double`: they send tens to hundreds of adjoint
-  right-hand sides per solve, which `double` takes in one batched call,
-  while `single` must take them one at a time, because MKL's reproducible
-  mode covers single-precision solves of one right-hand side only (batched,
-  they differ in the last bits with the thread count). On 10 `generate`
-  iterations of the motor mount at 5 mm that made `single` twice as slow,
-  38 s against 20 s. Checks solve one right-hand side per load case.
+  right-hand sides per solve, each one solve in `double` and 2-4 in
+  `single`. Checks solve one right-hand side per load case. Both modes take
+  the right-hand sides one at a time: MKL's reproducible mode does not cover
+  several at once, which differ in the last bits with the thread count.
+  Batched, `double` was reproducible on some CPUs only, but faster: on 4
+  cores, 12 `generate` iterations of the 2.5 mm generative bracket take
+  8 to 11 s instead of 6 to 9 s, and of the motor mount at 5 mm (four load
+  cases) 9 to 12 s instead of 4 to 7 s. PARDISO times elsewhere in this file
+  are from before that change.
   Three runs of each check, on each mode:
 
   | Shape check | Unknowns | `double` | `single` (default) |

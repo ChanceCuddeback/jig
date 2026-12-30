@@ -100,7 +100,7 @@ def chamber(h=2.0, throat=5.0, exit_=8.0, axis="x", sym=None, conditions=None):
 
 
 def test_the_flow_is_read_off_the_shape():
-    an = chamber(1.0).analysis("numpy")
+    an = chamber(2.0).analysis("numpy")
     ev = an.run(gradients=False)
     heat = next(s for s in an.solvers if "temperature" in s.shapes())
     flow = heat.films[0][1].flow
@@ -118,7 +118,7 @@ def test_the_flow_is_read_off_the_shape():
 
 def test_the_hot_gas_is_hottest_at_the_throat():
     """The heat flux peaks at the throat, and all of it leaves through the outside."""
-    an = chamber(1.0).analysis("numpy")
+    an = chamber(2.0).analysis("numpy")
     ev = an.run(gradients=False)
     heat = next(s for s in an.solvers if "temperature" in s.shapes())
     T = heat.at_cells(ev.states["temperature"][0])
@@ -178,7 +178,7 @@ def test_body_fitted_nozzle():
     """The gas pushes as its pressure integrated over the exact contour, and
     the wall is as hot as on the grid.  (Where the throat has a sharp
     corner the peak scatters by about 2% between meshings.)"""
-    study = chamber(1.0)
+    study = chamber(1.25)
     grid = study.evaluate(gradients=False, backend="numpy")
     v = jig.validate(study, size=3.0)
     assert not v.not_checked

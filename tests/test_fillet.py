@@ -220,12 +220,12 @@ def test_the_analysis_reads_a_filleted_joint_at_its_volume():
     """The fill takes |grad phi| = 1, which the polynomial blend broke: an L
     of two boxes read up to 4.9% light (theory §13.2 item 13)."""
     for r in (4.0, 8.0):
-        s = G.union(G.box_between((3, 3, 3), (9, 23, 40)), G.box_between((3, 3, 34), (40, 23, 40)), blend=r)
-        clamp = jig.Region("clamp", G.box_between((2, 2, 2), (10, 24, 4)))
-        tip = jig.Region("tip", G.box_between((39, 2, 33), (41, 24, 41)))
+        s = G.union(G.box_between((3, 3, 3), (9, 7, 40)), G.box_between((3, 3, 34), (40, 7, 40)), blend=r)
+        clamp = jig.Region("clamp", G.box_between((2, 2, 2), (10, 8, 4)))
+        tip = jig.Region("tip", G.box_between((39, 2, 33), (41, 8, 41)))
         study = jig.Study(name="L", geometry=s, material=jig.materials.ALSI10MG_AM,
-                          domain=jig.Domain(lo=(0, 0, 0), hi=(43, 26, 43), voxel=1.0),
+                          domain=jig.Domain(lo=(0, 0, 0), hi=(43, 10, 43), voxel=1.0),
                           supports=[jig.Fixed(clamp)], loads=[jig.Force(tip, (0, 0, -10.0))],
                           objective=jig.Minimize(jig.Volume()), constraints=[])
-        exact = 37 * 37 * 20 - 31 * 31 * 20 + (1 - np.pi / 4) * r * r * 20
-        assert study.evaluate().responses["volume"] == pytest.approx(exact, rel=0.004)
+        exact = (37 * 37 - 31 * 31 + (1 - np.pi / 4) * r * r) * 4
+        assert study.evaluate(gradients=False).responses["volume"] == pytest.approx(exact, rel=0.004)

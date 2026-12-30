@@ -397,7 +397,7 @@ def test_stress_constrained_generation_saves_material_when_resolved():
     part.objective = jig.Minimize(jig.Volume())
     limit = 60.0
     part.constraints = [jig.MaxVonMises(ignore_near_bcs=1.25) <= limit]
-    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=0.833,
+    res = jig.generate(part, maxiter=100, beta_every=20, check_voxel=0.833,
                       check_rounds=2, verbose=False, validate=False)
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < 0.85 * res.initial.responses["volume"]

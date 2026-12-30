@@ -73,7 +73,7 @@ and branch over the same repository.
 * `main` moves only when the user promotes `dev` to it. GitHub
   (`origin`, `ChanceCuddeback/jig`) runs the full suite and builds the
   wheel on every push to `main`, and only the smoke tests
-  (`uv run pytest -m smoke`, about 15 s) on pushes to `dev` and on pull
+  (`uv run pytest -m smoke`, a few minutes) on pushes to `dev` and on pull
   requests: `.github/workflows/ci.yml`.
 
 ## Finish

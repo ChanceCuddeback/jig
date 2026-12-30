@@ -182,7 +182,8 @@ def test_jax_host_solves_never_overlap(monkeypatch):
 
     monkeypatch.setattr(LinearElastic, "solve_rhs", tracked(LinearElastic.solve_rhs))
     monkeypatch.setattr(LinearElastic, "factorize", tracked(LinearElastic.factorize))
-    st = beam(("left", "right"), None, reactions(LEFT) + [jig.ReactionForce(RIGHT, (0, 0, -1))])
+    # (Each response's gradient takes JAX some 300 MB here: two of LEFT's six.)
+    st = beam(("left", "right"), None, reactions(LEFT)[2:4] + [jig.ReactionForce(RIGHT, (0, 0, -1))])
     x0 = {"t1": 6.0137, "t2": 7.9863}
     b = st.analysis(jig.JaxBackend(solver="direct")).run(x0)
     assert seen["max"] == 1, seen

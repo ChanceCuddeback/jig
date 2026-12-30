@@ -81,7 +81,6 @@ def test_nafems_le1_elliptic_membrane():
 
 
 def test_nafems_le10_thick_plate():
-    coarse, fine = le10(3), le10(6)
-    assert fine / -5.38 - 1 == pytest.approx(-0.0233, abs=0.002)       # measured -2.33%
-    assert abs(fine / -5.38 - 1) < 0.03
+    coarse, fine = le10(2), le10(4)
+    assert fine / -5.38 - 1 == pytest.approx(-0.0362, abs=0.002)       # measured -3.62%
     assert abs(fine + 5.38) < abs(coarse + 5.38)                        # converging

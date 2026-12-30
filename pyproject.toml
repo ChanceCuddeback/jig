@@ -38,6 +38,7 @@ dev = [
     "pytest>=8",
     "matplotlib>=3.7",
     "pytest-cov>=7.1.0",
+    "pytest-xdist>=3.8",
 ]
 
 [build-system]

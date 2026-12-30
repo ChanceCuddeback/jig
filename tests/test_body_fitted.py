@@ -183,10 +183,9 @@ def test_an_inclusion_is_stiff_and_not_part_of_the_part():
 
 
 def test_four_point_bending_meets_beam_theory():
-    """The voxel model's beam (test_validation.py, held to 5% there), five
-    2 mm tetrahedra through the depth: deflection within 0.5% (measured
-    -0.03% and -0.12%), the averaged surface stress within 0.5% (+0.06%,
-    +0.01%), the mass exact.  Line supports and loads inside the part,
+    """The voxel model's beam (test_validation.py, held to 5% there) on
+    3 mm tetrahedra: deflection and averaged surface stress within 0.5%, the
+    mass exact.  Line supports and loads inside the part,
     which no mesh node lies on, take the nearest nodes and the nodes within
     half an element.  (Before the boundary nodes were snapped to the beam's
     edges, the bevelled edges read the stress +1.7% at 2 mm and +4.0% at
@@ -201,15 +200,16 @@ def test_four_point_bending_meets_beam_theory():
     holds the midspan section instead, which by symmetry neither moves in x
     nor turns: it carries about 0.2 N and stops both motions on any mesh.
     (Held rigidly there, the nodes it catches 0.2 mm off the plane raised
-    the stress +2.4 to +6.4%.)  Over 30 meshes: deflection -0.03 to -0.13%,
-    stress -0.04 to +0.12%."""
+    the stress +2.4 to +6.4%.)  Over 16 meshes: deflection -0.15 to +0.04%,
+    stress -0.01 to +0.16% (at 2 mm, over 30: -0.13 to -0.03%, -0.04 to
+    +0.12%)."""
     for offset in (0.0, 0.45):
         study, sigma, w = four_point(1.25, offset)
         midspan = jig.Region("midspan", G.box_between((L / 2 - 0.1, -1, -1), (L / 2 + 0.1, 99, 99)))
         study = dataclasses.replace(
             study, supports=[s for s in study.supports if s.region.name != "axis"]
             + [jig.Spring(midspan, (1000.0, 0, 0))])
-        v = jig.validate(study, size=2.0)
+        v = jig.validate(study, size=3.0)
         assert v.responses["mid_deflection"] == pytest.approx(w, rel=0.005)
         assert v.responses["zone_stress"] == pytest.approx(sigma, rel=0.005)
         assert v.responses["mass"] == pytest.approx(L * B * D * MAT.density * 1e-9, rel=1e-5)
@@ -219,10 +219,9 @@ def test_plate_with_hole_with_a_symmetry_plane():
     """symmetry='y' describes the whole plate; the check meshes all of it and
     holds only the rigid modes the plane removed, which then carry no load
     (0.012 N of the 1000 N).  The averaged peak at the hole is within 5% of
-    Heywood's Kt (-2.4% at 2 mm, about four elements round a quarter of the
-    hole)."""
+    Heywood's Kt (-2.2 to +2.3% over 10 meshes at 3 mm)."""
     study, ref = plate_with_hole(1.25)
-    v = jig.validate(study, size=2.0)
+    v = jig.validate(study, size=3.0)
     assert v.responses["stress"] == pytest.approx(ref, rel=0.05)
     assert v.mesh_info["symmetry_reaction"] < 1e-3 * PF
 

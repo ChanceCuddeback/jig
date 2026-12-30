@@ -49,6 +49,19 @@ jig's code, so they could hold results from before these fixes.
   bounds are not finite, a `Displacement` whose direction is not a nonzero
   3-vector, and a `Cylinder` or `Cone` axis other than x, y or z. A
   `Capsule` whose ends meet is a sphere, where it was NaN.
+* **PARDISO runs repeat on any number of threads again.** Several right-hand
+  sides at once (an optimization step's adjoints) gave different last bits
+  on 1 thread and on several, on some CPUs, so a run could end in a
+  different design on another machine. They are now solved one at a time,
+  which gave the same bits on 1 to 32 threads on Intel and AMD CPUs.
+  Optimizing with PARDISO is slower for it: `generate` took 20-45% longer on
+  the 2.5 mm generative bracket and about twice as long on the motor mount
+  at 5 mm (four load cases). It can also end in a slightly different design
+  than before. Shape checks above 100k unknowns are as before.
+* **`jig-install-calculix` works again** on Linux and macOS. On 18 December
+  2026 micromamba's release files were replaced under the same version, and
+  their checksums no longer matched jig's. jig now downloads the original
+  files from conda-forge's mirror; its checksums are unchanged.
 * `viz.render_comparison` shows ≥ limits as such, not as ≤.
 
 Studies and parts that none of this concerns give bitwise the same
@@ -56,6 +69,11 @@ designs.
 
 ### New and changed
 
+* **The tests run on a small machine**: 2 cores and 8 GB, about 9 minutes
+  with `uv run pytest -n 2 --dist loadfile` (pytest-xdist is new in the dev
+  group). The heaviest use coarser grids or meshes with the same tolerances,
+  except NAFEMS LE10, which now stops at 28,611 unknowns (−3.62%). CI also
+  runs on ARM Linux.
 * **Faster `generate`.** On the 2.5 mm generative bracket (380 iterations,
   four checks at 1 mm) the optimization and its checks took 660 s instead of
   972 s, one run each on a machine busy with other jobs. The body-fitted check
