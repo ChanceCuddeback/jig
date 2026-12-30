@@ -687,8 +687,8 @@ C3D10) with their boundary nodes on the true surface and its sharp edges,
 consistent loads, and averaged nodal stress. It reads the same study as
 the voxel model (supports, loads, inclusions, every response) and returns
 a `Validation`. That is an `Evaluation` with the mesh, the per-node
-fields, and the unaveraged peak beside each averaged one. Theory manual
-§11.3.
+fields, the unaveraged peak beside each averaged one, and the buckling
+factor of each load case. Theory manual §11.3 and §11.4.
 
 ```python
 v = jig.validate(study, size=1.0)
@@ -745,6 +745,27 @@ result = jig.generate(part, check_voxel=1.0)          # 2.5 mm voxels: checked a
 print(result.report())       # "Constraints, on the body-fitted check at 1.25 mm (10-node tetrahedra):"
 result.validated             # its responses, keyed by label
 ```
+
+**It checks buckling.** For every load case the body-fitted check finds the
+factor on the load at which the part buckles, linear and elastic, with the
+print's directional stiffness
+([theory §11.4](docs/theory.md#114-buckling)). Below 1 the part collapses
+under its load, and the design fails whatever its limits say. Ask for more
+with `min_buckling_factor`, on a `Part` or a `Study`:
+
+```python
+part = jig.Part(..., min_buckling_factor=3.0)
+result.validation.buckling   # {load case: factor}; inf: no mode below 1000 times the load
+```
+
+The factor takes the whole load case together, thermal stress too. It is
+within +0.8% of Euler's load for a column two elements thick, and matches
+CalculiX's `*BUCKLE` on the same mesh. On the generative bracket (`--quick`)
+it is 17.1 in AlSi10Mg at 3 kN and 3.18 for the PLA design at 300 N, and
+took 1.7 s of a 61 s check. The optimizer does not see it: if it fails,
+thicken the members (`Process.min_thickness`) or tighten the deflection
+limit. A part that has to keep a factor above 1 is not called feasible
+without this check.
 
 **A shape must carry its loads to its supports.** The body-fitted check
 refuses a shape with a loaded piece that touches no support; `generate`
@@ -810,8 +831,8 @@ part = jig.Part(..., material=PRINT.oriented(raster="x", build="z"),
 `strength` is the tensile strength. `compressive_strength`, as magnitudes,
 lets the index tell tension from compression; printed polymers are usually
 stronger in compression. Leave it out and tension and compression share
-`strength`, which reads compression conservatively. jig does not model
-buckling, so a thin compressed member can fail below `compressive_strength`.
+`strength`, which reads compression conservatively. A thin compressed member
+can buckle below `compressive_strength`; the body-fitted check looks for that.
 
 The four-point bending beam above, in an
 orthotropic material with every constant distinct, is as accurate as the
@@ -1162,9 +1183,15 @@ electrical conduction, and sizes a busbar with it.
 * **The peak stress on a heated or pressurised curved surface scatters** from
   grid to grid, because it is read in voxels that hold little material. Judge
   such a peak on the body-fitted check.
-* **There is no buckling, fatigue, vibration or plasticity.** Reports say
-  so under every verdict (`[NOT CHECKED]`). A slender member in compression
-  can buckle well below its stress limit: check it by hand.
+* **There is no fatigue, vibration or plasticity.** Reports say so under
+  every verdict (`[NOT CHECKED]`).
+* **Buckling is checked only on the body-fitted mesh**, and no optimizer is
+  steered by it. Results without that check (`optimize`,
+  `validate=False`) say `[NOT CHECKED] buckling`: a slender member in
+  compression can buckle well below its stress limit. The factor is a
+  perfect elastic part's, so it reads high for a real one, which is bent and
+  creeps; ask for more than 1
+  ([theory §11.4](docs/theory.md#114-buckling)).
 * **Thermal stress converges slowly where the temperature varies**, at
   first order on the voxel grid (table in "Heat and thermal stress"). The
   body-fitted check does not have this error.
@@ -1176,7 +1203,8 @@ jig is for **printed, bolted brackets**: state what the part must do, get a
 shape, and a verdict on it that can be trusted. In order:
 
 1. **A trustworthy verdict.** Peak stress at concave fillets on the voxel
-   grid (it reads up to 20% high there), then a linear buckling check.
+   grid (it reads up to 20% high there). The body-fitted check has a linear
+   buckling factor; the optimizers do not see it yet.
 2. **Joints.** Bolt slip, bearing under the head, the joint opening; then
    contact at bolted faces, threaded holes and captive nuts, supports that
    differ between load cases, and distributed coupling instead of clamped

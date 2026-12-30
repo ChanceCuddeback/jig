@@ -26,6 +26,7 @@ from . import geometry as G
 from .expr import Node
 from .fasteners import Fastener
 from .geometry import Shape
+from .limits import check_min_buckling_factor
 from .materials import ElasticMaterial
 from .responses import (Fixed, Force, Inclusion, ReactionForce, ReactionMoment, Region, RemoteLoad,
                         Spring)
@@ -562,6 +563,10 @@ class Part(Node):
     name: str = "part"
     conditions: list = field(default_factory=list)   # as Study.conditions, beside the interfaces' own
     physics: list = field(default_factory=list)      # as Study.physics
+    min_buckling_factor: float = 1.0                 # as Study.min_buckling_factor
+
+    def __post_init__(self):
+        check_min_buckling_factor(self)
 
     def solids(self) -> list[Shape]:
         return [s for i in self.interfaces if (s := i.solid()) is not None]
@@ -582,4 +587,4 @@ class Part(Node):
             settings=self.settings, name=self.name, monitor=list(self.monitor),
             inclusions=[c for i in self.interfaces for c in i.inclusions()],
             conditions=[c for i in self.interfaces for c in i.conditions()] + list(self.conditions),
-            physics=list(self.physics))
+            physics=list(self.physics), min_buckling_factor=self.min_buckling_factor)

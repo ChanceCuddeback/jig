@@ -264,4 +264,5 @@ Treat the PLA result as a demonstration. The PLA card is **provisional**:
 its strengths are placeholders until checked against Song et al. (2017) or
 coupons from your printer (see `materials.py`). It has no compressive
 strengths, so compression is read against the tensile ones, which is
-conservative; jig does not model buckling of thin compressed members.
+conservative; the body-fitted check looks for buckling of thin compressed
+members and the report gives the factor.

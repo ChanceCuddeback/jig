@@ -28,7 +28,7 @@ from .errors import ModelError
 from .backends import Analysis, AnalysisBackend, Evaluation
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
-                     over_note, reference, retarget)
+                     over_note, reference, retarget, unread_buckling_note)
 from .responses import Maximize
 from .study import Study
 from .threads import serial_blas
@@ -63,10 +63,13 @@ class OptResult:
     def feasible(self, tol: float | None = None) -> bool:
         """Every constraint met within ``tol`` (default ``check_tol``; a
         fraction of the limit, or in the response's unit if the limit is 0):
-        on the check grid if there was a check, else on the optimization grid."""
+        on the check grid if there was a check, else on the optimization grid.
+        False for a study with a ``min_buckling_factor`` above 1, which no voxel
+        grid checks: ask ``jig.validate``."""
         tol = self.check_tol if tol is None else tol
         resp = self.checked or self.final.responses
-        return all(over_limit(c, resp[c.response.label]) <= tol for c in self.study.constraints)
+        return self.study.min_buckling_factor <= 1 and all(
+            over_limit(c, resp[c.response.label]) <= tol for c in self.study.constraints)
 
     def report(self) -> str:
         s = self.study
@@ -91,6 +94,8 @@ class OptResult:
             rows.append(f"  [{tag}] {c.response.label} = {v:.4g} {c.sense} {c.limit:g}{note}")
         rows += [f"  OUTSIDE ITS RANGE: {w}" for w in (
             self.checks[self.chosen_round].get("warnings", []) if self.checks else self.final.warnings)]
+        rows += unread_buckling_note(s, "it takes the body-fitted check, "
+                                     "jig.validate(study, result.values)")
         rows += not_modelled_note(self.final)
         for row in self.checks:
             rows.append(f"  check {row['round']} after {row['iterations']} evaluations"

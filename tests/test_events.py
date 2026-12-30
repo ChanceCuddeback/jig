@@ -234,6 +234,10 @@ def test_generate_with_a_body_fitted_check_streams_its_surface():
     assert v.data["size"] == 2.0 and v.data["iterations"] == len(res.history)
     assert v.data["responses"] == pytest.approx(res.validated)
     assert set(v.data["unaveraged"]) == {"s"}
+    # 1.12: the buckling factor of the only load case, and what then is left unlooked at.
+    assert v.data["buckling"] == {"min": 1.0, "factors": E.jsonable(res.validation.buckling)}
+    assert set(v.data["buckling"]["factors"]) == {""}
+    assert seen[-1].data["result"]["not_modelled"] == ["fatigue", "vibration"]
     assert v.data["mesh"]["elements"] == res.validation.mesh.n_elements
     x, tri, vm = v.arrays["vertices"], v.arrays["triangles"], v.arrays["von_mises"]
     assert x.dtype == np.float64 and x.shape[1] == 3 and tri.dtype == np.uint32
@@ -279,6 +283,7 @@ def test_a_heat_study_streams_temperature_and_no_stress():
     assert all(e.data["unsupported_loads"] == 0 for e in by["check"])
     (v,) = by["validation"]
     assert set(v.arrays) == {"vertices", "triangles", "temperature"}
+    assert "buckling" not in v.data
     assert "not_checked" not in v.data and v.data["feasible"] == res.validation_data()["feasible"]
     assert len(v.arrays["temperature"]) == len(v.arrays["vertices"])
     T = v.arrays["temperature"]

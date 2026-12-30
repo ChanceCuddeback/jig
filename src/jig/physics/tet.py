@@ -324,6 +324,10 @@ class TetElastic:
             self._factor.solve(rhs[0])[None]
         return u[0] if F.ndim == 1 else u
 
+    def solve_free(self, r: np.ndarray) -> np.ndarray:
+        """``K^-1 r`` on the free DOFs, (free.size,), springs included."""
+        return self._factor.solve(r)
+
     def apply(self, u: np.ndarray) -> np.ndarray:
         """``K u`` (ndof,) of the elements alone (no springs), all DOFs; the
         element matrices are formed again block by block rather than kept."""

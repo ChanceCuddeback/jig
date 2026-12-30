@@ -200,11 +200,14 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
     load_path = not (isinstance(obj, Part) and result.validation is None and (
         result.validation_failure
         or (result.checks and result.checks[result.chosen_round].get("unsupported_loads"))))
+    # Only the body-fitted check sees buckling; a factor asked for needs it.
+    validation = result.validation if isinstance(obj, Part) else None
+    stands = validation.buckling_met(tol) if validation is not None else obj.min_buckling_factor <= 1
     objective = obj.objective.response.label
     return {"objective": {"label": objective, "value": values[objective],
                           "sense": "max" if isinstance(obj.objective, Maximize) else "min"},
             "responses": values, "violations": violations,
-            "feasible": load_path and all(v <= tol and k not in unread
+            "feasible": load_path and stands and all(v <= tol and k not in unread
                                           for k, v in violations.items()),
             "judged_on": judged_on}
 

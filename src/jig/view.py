@@ -434,6 +434,12 @@ class RunView:
         verdict = "meets the limits" if d["feasible"] else "VIOLATES a limit"
         rows = [f"Body-fitted check of the returned shape ({d['size']:g} mm, "
                 f"{m['elements']:,} tetrahedra): {verdict}"] + self._response_lines(d["responses"])
+        for case, f in d.get("buckling", {}).get("factors", {}).items():
+            if f is not None:
+                rows.append(f"buckling factor{f' [{case}]' if case else ''} {f:.4g} "
+                            f"(>= {d['buckling']['min']:g})")
+        rows += [f"buckling{f' [{case}]' if case else ''}: NOT CHECKED"
+                 for case in d.get("buckling", {}).get("not_checked", {})]
         if m.get("loose_pieces"):
             rows.append(f"LOOSE: {m['loose_pieces']} piece(s), {m['loose_volume']:.4g} mm^3 "
                         "touch no support (held still)")

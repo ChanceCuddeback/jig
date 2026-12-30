@@ -38,15 +38,20 @@ voxel model that optimized it (docs/design/body-fitted-check.md):
    The peak of the unaveraged element values is reported beside it; their
    spread shows whether the mesh resolves the stress.
 
-6. **Other physics.**  Each physics of the study is solved in turn by the
+6. **Buckling** (``physics/buckling.py``, theory manual §11.4): the least
+   factor on each load case's stress at which the part buckles, always
+   computed for a loaded part (``Validation.buckling``).  Below 1, or below
+   the study's ``min_buckling_factor``, the design fails.
+
+7. **Other physics.**  Each physics of the study is solved in turn by the
    model its ``prepare_body_fitted`` returns, on the same mesh.  Heat
    conduction has one (``TetHeat``), and its temperature strains the
    elastic model.  What has no body-fitted model is listed in
    ``Validation.not_checked``.
 
 The study describes the whole part even with ``symmetry``; the whole part
-is meshed and analysed, held against the rigid modes the symmetry plane
-removed (``_symmetry_holds``).
+is meshed and analysed, held against the rigid modes that only the symmetry
+plane removed (``_symmetry_holds``), so that it can buckle out of the plane.
 """
 
 from __future__ import annotations
@@ -57,8 +62,8 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .backends.base import Evaluation
-from .errors import LoadPathError, ModelError
-from .limits import not_modelled_note
+from .errors import LoadPathError, ModelError, SolverError
+from .limits import not_modelled_note, violation
 from .physics.fem import VON_MISES
 from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
                           face_loads, face_points, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
@@ -88,6 +93,34 @@ class Validation(Evaluation):
     timings: dict = field(default_factory=dict)
     #: label -> why this check has no value for the response
     not_checked: dict = field(default_factory=dict)
+    #: load case -> its buckling factor (``inf``: no mode below
+    #: ``buckling.FACTOR_MAX``), or -> why there is none
+    buckling: dict = field(default_factory=dict)
+    buckling_unchecked: dict = field(default_factory=dict)
+    min_buckling_factor: float = 1.0        # the study's
+
+    def buckling_met(self, tol: float = 0.0) -> bool:
+        """Every load case was checked for buckling and keeps the least factor
+        asked for, within ``tol`` (a fraction of it), and in any case 1:
+        below that the part collapses under its load."""
+        return not self.buckling_unchecked and all(self._buckling_ok(f, tol) for f in self.buckling.values())
+
+    def _buckling_ok(self, factor: float, tol: float) -> bool:
+        return factor >= 1 and violation(factor, self.min_buckling_factor, ">=") <= tol
+
+    def buckling_rows(self, tol: float = 0.0) -> list[str]:
+        """The factors as a report's lines, one per load case."""
+        from .physics.buckling import FACTOR_MAX
+        rows = []
+        for case, f in self.buckling.items():
+            tag = "VIOLATED" if not self._buckling_ok(f, tol) else \
+                "OK " if f >= self.min_buckling_factor else "OK*"
+            value = f"{f:.4g}" if np.isfinite(f) else f"none below {FACTOR_MAX:g}"
+            rows.append(f"  [{tag}] buckling_factor{f'[{case}]' if case else ''} = {value} "
+                        f">= {self.min_buckling_factor:g}"
+                        + ("  (buckles below its load)" if f < 1 else ""))
+        return rows + [f"  [NOT CHECKED] buckling_factor{f'[{case}]' if case else ''}: {why}"
+                       for case, why in self.buckling_unchecked.items()]
 
     def summary(self) -> str:
         lines = [f"  {k:<28s} {v:12.5g}" + (f"   (unaveraged {self.unaveraged[k]:.5g})"
@@ -95,7 +128,7 @@ class Validation(Evaluation):
                  for k, v in self.responses.items()]
         lines += [f"  OUTSIDE ITS RANGE: {w}" for w in self.warnings]
         lines += [f"  {k:<28s}   NOT CHECKED: {why}" for k, why in self.not_checked.items()]
-        lines += not_modelled_note(self)
+        lines += self.buckling_rows() + not_modelled_note(self)
         i = self.mesh_info
         lines.append(f"  mesh: {i['elements']} tetrahedra, {i['unknowns']} unknowns, "
                      f"size {i['size']:g} mm; surface within {i['surface_error_max']:.3g} mm")
@@ -133,6 +166,11 @@ class Validation(Evaluation):
         return {"size": self.mesh_info["size"], "responses": dict(self.responses),
                 "unaveraged": dict(self.unaveraged), "mesh": dict(self.mesh_info),
                 **({"not_checked": dict(self.not_checked)} if self.not_checked else {}),
+                **({"buckling": {
+                    "min": self.min_buckling_factor,
+                    "factors": {k: f if np.isfinite(f) else None for k, f in self.buckling.items()},
+                    **({"not_checked": dict(self.buckling_unchecked)} if self.buckling_unchecked else {})}}
+                   if self.buckling or self.buckling_unchecked else {}),
                 "seconds": float(sum(self.timings.values()))}
 
 
@@ -474,8 +512,9 @@ class TetElasticity:
                 continue
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
-        self.plane_dofs = _symmetry_holds(study, mesh, mm.size)
-        fixed = np.unique(np.concatenate(fixed + [self.plane_dofs]))
+        fixed = np.unique(np.concatenate(fixed))
+        self.plane_dofs = _symmetry_holds(study, mesh, mm.size, np.union1d(fixed, np.flatnonzero(springs)))
+        fixed = np.union1d(fixed, self.plane_dofs)
         F = np.zeros((len(mm.cases), ndof))
         for ld in study.loads:
             k = mm.cases.index(ld.case)
@@ -541,6 +580,18 @@ class TetElasticity:
             mm.nodal["failure_index"] = np.max([measure.value(s) / f for s, f in zip(
                 at_nodes, _strength_left(index, mm, states))], 0)
         return {"displacement": u}
+
+    def buckling(self, u: np.ndarray) -> tuple[dict, dict]:
+        """``(factors, unchecked)`` by load case, for the displacements ``u``:
+        the factor scales all the stress of the case, thermal stress too."""
+        from .physics.buckling import critical_factor
+        factors, unchecked = {}, {}
+        for case, uc, thermal in zip(self.mm.cases, u, self.thermal):
+            try:
+                factors[case] = critical_factor(self.model, self.model.gauss_stress(uc, thermal))
+            except SolverError as e:
+                unchecked[case] = str(e)
+        return factors, unchecked
 
     def symmetry_reaction(self) -> float:
         if not self.plane_dofs.size:
@@ -686,6 +737,14 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                          f"({', '.join(p.kind for p in physics)})")
     t3 = time.perf_counter()
 
+    elastic = mm.solvers.get("displacement")
+    buckling, unchecked = {}, {}
+    if isinstance(elastic, TetElasticity):
+        buckling, unchecked = elastic.buckling(mm.states["displacement"])
+    elif elastic is not None:
+        unchecked = {c: f"{type(elastic).__name__} has no buckling model" for c in mm.cases}
+    tb = time.perf_counter()
+
     responses, not_checked = {}, {}
     for r in study.responses():
         why = next((missing[s] for s in r.reads if s in missing), None)
@@ -697,7 +756,6 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     t4 = time.perf_counter()
 
     surf_err = np.abs(shape.evaluate(mesh.nodes[np.unique(faces)], values))
-    elastic = mm.solvers.get("displacement")
     main = elastic if isinstance(elastic, TetElasticity) else solvers[0]
     loose = max((getattr(s, "loose_volume", np.zeros(0)) for s in solvers), key=np.sum)
     model = getattr(main, "model", None)
@@ -707,6 +765,7 @@ def validate(study, values: dict | None = None, size: float = 1.0,
         warnings=past_domain(study.geometry, values, study.domain, size)
         + [w for s in solvers for w in getattr(s, "warnings", list)()],
         mesh=mesh, unaveraged=mm.unaveraged, nodal=mm.nodal, not_checked=not_checked,
+        buckling=buckling, buckling_unchecked=unchecked, min_buckling_factor=study.min_buckling_factor,
         mesh_info={"size": size, "surface_resolution": h_m, "elements": mesh.n_elements,
                    "nodes": mesh.n_nodes,
                    "unknowns": int(model.free.size) if model is not None else 0,
@@ -716,7 +775,8 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                    if isinstance(elastic, TetElasticity) else 0.0,
                    "loose_pieces": int(loose.size), "loose_volume": float(loose.sum()),
                    "solver": model.solver if model is not None else ""},
-        timings={"surface": t1 - t0, "mesh": t2 - t1, "solve": t3 - t2, "responses": t4 - t3})
+        timings={"surface": t1 - t0, "mesh": t2 - t1, "solve": t3 - t2, "buckling": tb - t3,
+                 "responses": t4 - tb})
 
 
 # -- responses on the mesh ----------------------------------------------------------------
@@ -888,14 +948,16 @@ def _loose_pieces(mesh: TetMesh, held: np.ndarray, loaded: np.ndarray,
     return loose, np.array([vol[el_label == p].sum() for p in pieces])
 
 
-def _symmetry_holds(study, mesh: TetMesh, size: float) -> np.ndarray:
+def _symmetry_holds(study, mesh: TetMesh, size: float, held: np.ndarray) -> np.ndarray:
     """With ``symmetry``, the half model holds the plane's normal
     displacement, which removes the rigid translation along the normal and
     the two rotations about axes in the plane.  The whole part analysed here
-    is held against those three modes only, at three spread nodes near the
-    plane; the loads and supports are symmetric (the voxel model checks
-    that), so their reactions are zero up to the mesh's own asymmetry
-    (``mesh_info['symmetry_reaction']``)."""
+    is held against those of the three that its supports (``held``: their
+    DOFs) leave free, at up to three spread nodes near the plane.  A pin for
+    a motion the supports stop too would brace the part against buckling out
+    of the plane.  The loads and supports are symmetric (the voxel model
+    checks that), so the pins' reactions are zero up to the mesh's own
+    asymmetry (``mesh_info['symmetry_reaction']``)."""
     sym = study.domain.symmetry
     if not sym:
         return np.zeros(0, int)
@@ -911,7 +973,22 @@ def _symmetry_holds(study, mesh: TetMesh, size: float) -> np.ndarray:
     t = (x[p2] - x[p1]) / max(np.linalg.norm(x[p2] - x[p1]), 1e-300)
     off = (x - x[p1]) - np.outer((x - x[p1]) @ t, t)
     p3 = np.argmax(np.linalg.norm(off, axis=1))
-    return 3 * near[[p1, p2, p3]] + a
+    pins = np.zeros(0, int)
+    for pin in 3 * near[[p1, p2, p3]] + a:
+        if _rigid_rank(mesh.nodes, np.r_[held, pins, pin]) > _rigid_rank(mesh.nodes, np.r_[held, pins]):
+            pins = np.r_[pins, pin]
+    return pins
+
+
+def _rigid_rank(nodes: np.ndarray, dofs: np.ndarray) -> int:
+    """How many of the six rigid motions holding ``dofs`` (3 node + axis) stops."""
+    if not dofs.size:
+        return 0
+    dofs = np.asarray(dofs, int)
+    x = nodes - nodes.mean(0)
+    r = x[dofs // 3] / np.abs(x).max()
+    e = np.eye(3)[dofs % 3]
+    return int(np.linalg.matrix_rank(np.hstack([e, np.cross(r, e)]), tol=1e-6 * np.sqrt(dofs.size)))
 
 
 def _cases(r, cases: list, one: bool = False) -> list[int]:

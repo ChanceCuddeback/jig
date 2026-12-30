@@ -39,7 +39,7 @@ from typing import TextIO
 import numpy as np
 
 SCHEMA = "jig.events"
-SCHEMA_VERSION = "1.11"
+SCHEMA_VERSION = "1.12"
 
 #: Every event type of schema 1.x.  Consumers must ignore types they do not know.
 EVENT_TYPES = ("run.started", "grid", "round.started", "evaluation", "check", "validation",
@@ -366,6 +366,10 @@ class ConsoleListener:
                              for c in cons)
             self._print(f"body-fitted check at {d['size']:g} mm ({m['elements']} tetrahedra, "
                         f"{_g(d['seconds'], '.0f')} s): {desc}")
+            for case, f in d.get("buckling", {}).get("factors", {}).items():
+                if f is not None:
+                    self._print(f"  buckling factor {f:.4g}{f' in {case}' if case else ''} "
+                                f"(limit {d['buckling']['min']:g})")
         elif ev.type == "note":
             self._print(d["text"])
 

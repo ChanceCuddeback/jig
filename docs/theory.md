@@ -124,6 +124,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $h_t,\ \delta_w,\ \vartheta_f$ | Body-fitted check (§11.3): target tetrahedron edge (`size`), fTetWild's envelope, feature angle |
 | $L_1..L_4$; $N_a$ | Volume coordinates of a tetrahedron; its quadratic shape functions (11.12) |
 | $\bar{\boldsymbol\sigma}_a,\ E_a$ | Averaged nodal stress at node $a$, and the elements sharing it (11.16) |
+| $\mathbf K_\sigma,\ \lambda_b,\ \mu_b$ | Geometric stiffness of a case's stress, its buckling factor and $1/\lambda_b$ (§11.4) |
 | $B_3,\ h_s,\ \varphi_{\mathbf m}$ | Shape stage (§11.2): cubic B-spline, coefficient spacing, coefficient at node $\mathbf m$ |
 | $\mathbf B_s$ | The spline's basis at the sub-cell centres, (11.11) |
 | $\phi'_{ek}$ | Derivative of the composed SDF with respect to the spline at sample $(e,k)$ (11.9) |
@@ -1628,7 +1629,7 @@ biaxial tests would fix $F_{kl}$, and few exist for printed polymers. The
 criterion is fitted to uniaxial and shear strengths only, so under
 combined stress it is an interpolation. Compressive strength is the
 material's, not a buckling load: thin compressed members can buckle first
-(§13.2). There is no damage, creep or temperature. Strength is a
+(§11.4). There is no damage, creep or temperature. Strength is a
 material constant, not a function of the local layer quality.
 
 ### 8.2 Relaxation and mask
@@ -2761,8 +2762,10 @@ which is positive at the corners, where the consistent share of a 6-node
 triangle is zero. With `symmetry`, the whole part is meshed. The half
 model's plane condition removed the translation along the normal and the
 two rotations about axes in the plane. The whole part is held against
-those three modes only, by the normal displacement of three spread nodes
-nearest the plane. The loads are symmetric, so these holds carry nothing
+those of the three that its supports and springs leave free, by the normal
+displacement of up to three spread nodes nearest the plane, and usually
+that is none. More would brace it against buckling out of the plane
+(§11.4). The loads are symmetric, so these holds carry nothing
 but the mesh's own asymmetry (`mesh_info["symmetry_reaction"]`).
 
 **Loose pieces.** A generated shape can hold islands that touch no support.
@@ -2827,6 +2830,114 @@ response no reading there. Such a response is listed in
 `Validation.not_checked` with the reason, and never given a value.
 `generate` then judges it on the last voxel check. Without one, the design
 is not called feasible.
+
+### 11.4 Buckling
+
+Stress says nothing about stability: a slender member in compression leaves
+its line at a load its strength would carry many times over. The
+body-fitted check therefore also solves, for every load case, the linear
+(eigenvalue) buckling problem on the mesh of §11.3, whatever the study
+asks. The voxel models do not.
+
+**Model.** Let $\boldsymbol\sigma$ be the solved stress of a case, thermal
+stress included. A further displacement $\mathbf v$ strains the part by the
+linear strain and by the quadratic part of Green's strain,
+$\tfrac12\nabla\mathbf v^{\mathsf T}\nabla\mathbf v$, on which
+$\boldsymbol\sigma$ does work. If the stress is scaled by $\lambda_b$, the
+second variation of the energy is
+$\mathbf v^{\mathsf T}(\mathbf K + \lambda_b\mathbf K_\sigma)\mathbf v$, with
+
+$$
+(\mathbf K_\sigma)_{ai,bj} = \delta_{ij}\int_\Omega
+\nabla N_a\cdot\boldsymbol\sigma\,\nabla N_b\,\mathrm dV,
+\tag{11.17}
+$$
+
+and the part can leave its equilibrium at the least positive $\lambda_b$ of
+
+$$
+(\mathbf K + \lambda_b\,\mathbf K_\sigma)\,\mathbf v = \mathbf 0 .
+\tag{11.18}
+$$
+
+All nine products of displacement gradients are kept, so nothing is assumed
+about which way a member bends or twists. (11.17) uses the stress at the
+4 points of (11.13) and is the same for the three components, so only an
+$N_n\times N_n$ matrix is assembled. $\mathbf K$ is that of the static
+solution: orthotropic, with inclusions, held DOFs and springs. Inclusions
+are stressed too, and count.
+
+**Solution.** With $\mu_b = 1/\lambda_b$, (11.18) is
+$-\mathbf K_\sigma\mathbf v = \mu_b\mathbf K\mathbf v$. $\mathbf K$ is
+positive definite, so every $\mu_b$ is real, and the answer is the largest,
+the end of the spectrum. $\mathbf K_\sigma$ is indefinite: modes of the
+reversed load have $\mu_b < 0$, at the other end, and cannot be taken for
+it. Lanczos's method (1950) in the inner product of $\mathbf K$, with full
+reorthogonalization, finds that end with one solve per step on the factor
+the static solution already made: 10 and 14 steps on the two brackets of
+§13.1. It keeps $\mathbf z_j = \mathbf K\mathbf v_j$ beside each basis
+vector, so $\mathbf K$ itself is not needed. With $\vartheta$ the largest
+Ritz value and $r$ its residual, it stops when
+
+$$
+\vartheta > \mu_0,\ r \le 10^{-5}\vartheta
+\ \Rightarrow\ \lambda_b = 1/\vartheta;
+\qquad
+\vartheta + r \le \mu_0 \text{ after at least 30 steps}
+\ \Rightarrow\ \lambda_b = \infty,
+\tag{11.19}
+$$
+
+with $\mu_0 = 1/1000$. An infinite factor therefore means that no mode was
+found below 1000 times the load. That is the answer for a part in tension,
+where the $\mu_b$ pile up at zero. The 30 steps are there because an early
+$\vartheta$ can still be far below the top of the spectrum. If neither holds after
+150 steps, the case is **not checked**, which fails the verdict. The start
+vector is random, so that it has a part of every mode, symmetric or not, and
+seeded, so that a mesh gives the same factor each time. The second rule is
+an estimate, not a bound: a Ritz value has an eigenvalue within $r$, but it
+does not exclude a larger one.
+
+**Symmetry.** The lowest mode of a symmetric part is often antisymmetric:
+it leaves the plane of symmetry. The whole part is meshed (§11.3), so one
+solve has both kinds. The pins of §11.3 must not brace it, so only the
+rigid motions that the supports leave free are pinned. A column thin across
+the plane read 4 times its factor with all three pins.
+
+**Verdict.** The factor must be at least `min_buckling_factor` of the
+`Part` or `Study`, within `check_tol`, and never below 1. The default is
+1: the part does not collapse under its load. It is a condition on the
+result, not a constraint the optimizers see. Where no body-fitted check
+ran, buckling stays among what was not checked, and a design that asks for
+more than 1 is not called feasible.
+
+**What the factor scales, and where it errs.**
+
+- *Everything in the case scales together*, thermal stress as well as loads.
+  The states that are stable, in the plane of (load, thermal) multipliers,
+  form a convex set, because $\mathbf K + a\mathbf K_F + b\mathbf K_\Theta$ is
+  linear in both. So where the thermal stress alone is stable,
+  $\lambda_b > 1$ exactly when the load can grow at all with the
+  temperature held. Above 1, the factor on the load alone is higher than
+  $\lambda_b$ if the thermal stress promotes the mode ($\lambda_b$ errs low)
+  and lower if it resists it ($\lambda_b$ errs high).
+- *A bolt's preload* is not in the model (§9.1), so neither is its effect here.
+  An insert's preload is a force of the case and scales with it.
+- *Loads keep their direction and place.* A pressure that turns with the
+  surface is not modelled: for a long tube under outside pressure the factor
+  is then $4EI/R^3$ where it should be $3EI/R^3$ (Bodner 1958), a third high. A `RemoteLoad`
+  is a fixed traction on its region; the lever arm that grows as the region
+  turns is left out, so a load standing off the part along the push reads
+  high, and one hanging off it low.
+- *Bolted faces are bonded and springs linear* (§9.1). A face that would
+  lift as the part buckles is held down: high.
+- *It is a perfect, elastic part.* Real ones are bent, yield as they bow, and
+  a polymer creeps under a load that stays, so its modulus falls with time.
+  The factor is an upper limit of the collapse load, for thin curved walls by
+  a large margin. That is the reason to ask for a factor well above 1.
+- *Discretization* errs high: the elements are stiff, +2.2% with one
+  through a column and +0.8% with two (§13.1). The Lanczos value errs high to
+  second order in $r$.
 
 ---
 
@@ -3128,6 +3239,32 @@ in 1 of 30 runs a single node, which leaves the beam free to turn about z
 (refused, as on the voxel model), and in 2 of 30 nodes at two heights,
 which clamp the end (deflection −1.4 to −1.7%).
 
+**Buckling** (§11.4, `tests/test_buckling.py`). The least positive factor
+is that of the dense eigenproblem to $10^{-4}$ in compression, under a
+skew load and in tension with bending, and CalculiX 2.24's `*BUCKLE` to
+$10^{-6}$ on curved elements, isotropic and anisotropic. (With springs
+CalculiX differs: its factor for a stiffness $k$ is ours for $2k$, and ours
+for $k$ is the one the closed form gives.) Euler's load is corrected for
+shear, $P = P_E/(1 + P_E/(\kappa G A))$:
+
+| Case | Mesh | Error | Reference |
+|---|---|---|---|
+| Fixed-free square column, $L/d = 17$ | 1, 2, 4 elements through | +2.2, +0.8, +0.5% | Euler |
+| Fixed-free, $E_1 = 9000$ along it; 3000 with the rasters across | 2 through | +0.2%; +0.3% | Euler on the axial modulus |
+| Clamped, a lateral spring at the tip | 2 through | +0.2% | $\tan kL = kL - (kL)^3EI/(k_sL^3)$ |
+| Deep strip, tip force, $L/d$ = 12, 24, 48, $\nu = 0$ | 6 along $d$, 1 through | +5.2, +3.1, +2.1% | $4.013\sqrt{EI_zGJ}/L^2$, for a long thin strip (Timoshenko & Gere 1961) |
+| PLA column through `validate`, `symmetry="y"`, thin across the plane | $h_t = 2$ mm | +0.6% | Euler; whole model −0.02% apart |
+
+A bar clamped at both ends and heated buckles on its thermal stress within
+2% of $4\pi^2EI/L^2$, and a bar in tension has no factor, also at a load far
+past the one at which it would buckle if reversed. On the generative
+bracket (`--quick`, `clamped`, $h_t$ = 2.5 mm) the factor is 17.1 in AlSi10Mg at
+3 kN. The PLA design at 300 N has 3.18; there $\mathbf K +
+0.99\lambda_b\mathbf K_\sigma$ has no negative pivot and $\mathbf K +
+1.01\lambda_b\mathbf K_\sigma$ one, so no lower mode was missed (Sylvester's
+law of inertia). The factor cost 1.7 s of a 61 s check (140,754 unknowns,
+SuperLU) and 1.1 s of 42 s (92,130), and did not raise the peak memory.
+
 **Heat conduction and thermal stress** (`tests/test_heat.py`, `tests/test_tet.py`)
 on a 40 × 8 × 8 mm bar of $E = 70$ GPa, $\nu = 0.3$,
 $\boldsymbol\alpha_T = 23\times10^{-6}$/K, $k = 167$ W/(m K), on the voxel
@@ -3211,14 +3348,18 @@ central differences.
 6. **The filter at a symmetry plane** truncates and renormalizes rather than
    mirroring. This is a small bias in $\tilde\rho$ next to the plane.
 7. **Linear statics; load cases share their supports.** There is no
-   buckling, contact or fatigue. A part held differently in different
+   contact or fatigue, and buckling is checked only on the body-fitted mesh,
+   for a perfect elastic part (§11.4). A part held differently in different
    cases needs separate studies (§3.7). Anisotropy is limited to orthotropy along the grid axes (§3.1),
    with homogenized constants: no perimeters, infill pattern or local
    bond quality.
 8. **The failure index knows material strength, not stability** (§8.1).
    A compressive strength $X_k^{\text{c}}$ above $X_k$ lets compressed
    members carry more, but a thin compressed strut or wall can buckle well
-   below it, and jig has no buckling response; its reports say so. Without
+   below it. The body-fitted check finds that (§11.4), but no optimizer is
+   steered by it: a design that fails has to be changed by you, with a
+   thicker `min_thickness` or a tighter deflection limit. Results without that check
+   say that buckling was not checked. Without
    `compressive_strength` the index is symmetric, which reads compression
    conservatively for a print.
 9. **Analysis is not sign-off.** Confirm results with a body-fitted solver.
@@ -3425,6 +3566,8 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Chained adjoint (7.8) | `NumpyAnalysis._pull_back` | textbook (reverse-mode differentiation) | Standard | Finite differences, `test_heat.py`, `test_custom_physics.py` |
 | Surface area from the fill (5.7) | `SurfaceMeasure` | none | jig's own. Codes of the finite-cell kind integrate over a reconstructed surface | Areas of known shapes, closed surfaces and transposes, `test_surface.py` |
 | Pressure and films on it (§3.9) | `SurfaceLoadSolver`, `HeatSolver._films` | textbook, on the area above | Adapted: one point per sub-cell, beside the surface | Thick tube against Lamé and cylindrical conduction |
+| Linear buckling (11.17), (11.18) | `geometric_stiffness`, `critical_factor` | Zienkiewicz, Taylor & Zhu 2013 | Standard: initial-stress stiffness of the full quadratic strain, dead loads | Euler, lateral-torsional and dense references and CalculiX `*BUCKLE`, `test_buckling.py` |
+| Its eigen-solver (11.19) | `buckling._largest` | Lanczos 1950 | Adapted: standard Lanczos with full reorthogonalization in $\mathbf K$'s inner product; the rule for "no mode" is jig's own | Dense eigenvalues, `test_buckling.py` |
 | Strength against temperature (8.6) | `Thermal.strength_factor` | none | jig's own: one fraction for every direction | `test_heat.py` |
 
 **The departure the conformance tests found, and its fix.** Dual
@@ -3519,7 +3662,8 @@ was a strict `xfail` and now passes.
 | (11.14)–(11.15): consistent and remote loads, HRZ springs | `face_loads`, `TRI_L`, `TRI_W`; `_remote_traction`; `_area_weights(hrz=True)` | `physics/tet.py`, `body_fitted.py` |
 | Symmetry holds | `_symmetry_holds` | `body_fitted.py` |
 | (11.16): $\mathbf G^{-1}$, $\bar{\boldsymbol\sigma}_a$; reported peaks | `_GAUSS_TO_CORNER`, `nodal_average`; `Validation.peaks`, `.unaveraged` | `physics/tet.py`, `body_fitted.py` |
-| CalculiX reference model | `write_inp`, `read_dat`, `solve`, `ensure_ccx` | `calculix.py` |
+| $\mathbf K_\sigma$ (11.17); $\lambda_b$, $\mu_b$, $\mu_0$, $\vartheta$, $r$ (11.18), (11.19) | `geometric_stiffness`; `critical_factor`, `_largest`, `FACTOR_MAX`, `TOL`, `MIN_STEPS`, `MAX_STEPS`; `Validation.buckling`, `.buckling_unchecked`, `.buckling_met`; `Part.min_buckling_factor`, `Study.min_buckling_factor` | `physics/buckling.py`, `body_fitted.py`, `limits.py` |
+| CalculiX reference model | `write_inp`, `read_dat`, `solve`, `solve_buckling`, `ensure_ccx` | `calculix.py` |
 | $A_{ek}$, $\mathbf A_{ek}$, $\Delta_{\mathbf c}$, $\hat\alpha$ (5.7) | `SurfaceMeasure.area`, `.vector`, `._differences`, `.solid`; transposes `area_vjp`, `vector_vjp` | `physics/surface.py` |
 | $\mathbf C_\Gamma$, $\mathbf q_\Gamma$; (7.9b) | `HeatSolver._films`, `.loads`; `._films_vjp`, `.pull` | `physics/heat.py` |
 | $\mathbf f_\Gamma$ (3.10), (7.9a) | `SurfaceLoadSolver.solve`, `.vjp`; `Pressure`, `AeroPressure`, `Profile` | `physics/loads.py` |
@@ -3535,6 +3679,7 @@ was a strict `xfail` and now passes.
 - Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
 - Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
+- Bodner, S. R. (1958). On the conservativeness of various distributed force systems. *J. Aeronaut. Sci.* 25, 132–133.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
 - Bruggi, M. (2008). On an alternative approach to stress constraints relaxation in topology optimization. *Struct. Multidisc. Optim.* 36, 125–141.
 - Bruns, T. E., Tortorelli, D. A. (2001). Topology optimization of non-linear elastic structures and compliant mechanisms. *Comput. Methods Appl. Mech. Eng.* 190, 3443–3459.
@@ -3550,6 +3695,7 @@ was a strict `xfail` and now passes.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
+- Lanczos, C. (1950). An iteration method for the solution of the eigenvalue problem of linear differential and integral operators. *J. Res. Natl. Bur. Stand.* 45, 255–282.
 - Le, C., Norato, J., Bruns, T., Ha, C., Tortorelli, D. (2010). Stress-based topology optimization for continua. *Struct. Multidisc. Optim.* 41, 605–620.
 - Lewiner, T., Lopes, H., Vieira, A. W., Tavares, G. (2003). Efficient implementation of marching cubes' cases with topological guarantees. *J. Graphics Tools* 8, 1–15.
 - Liu, K., Tovar, A. (2014). An efficient 3D topology optimization code written in Matlab. *Struct. Multidisc. Optim.* 50, 1175–1196.
@@ -3570,6 +3716,7 @@ was a strict `xfail` and now passes.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.
 - Svanberg, K. (1987). The method of moving asymptotes: a new method for structural optimization. *Int. J. Numer. Methods Eng.* 24, 359–373.
 - Svanberg, K. (2007). MMA and GCMMA: two methods for nonlinear optimization. Technical note, KTH Stockholm.
+- Timoshenko, S. P., Gere, J. M. (1961). *Theory of Elastic Stability*, 2nd ed. McGraw-Hill, New York.
 - Tsai, S. W., Hahn, H. T. (1980). *Introduction to Composite Materials.* Technomic, Westport.
 - Tsai, S. W., Wu, E. M. (1971). A general theory of strength for anisotropic materials. *J. Compos. Mater.* 5, 58–80.
 - Unser, M. (1999). Splines: a perfect fit for signal and image processing. *IEEE Signal Process. Mag.* 16(6), 22–38.

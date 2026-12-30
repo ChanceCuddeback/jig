@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from .errors import ModelError
 from .expr import Node, Param
 from .geometry import Shape
+from .limits import check_min_buckling_factor
 from .materials import ElasticMaterial
 from .responses import Response
 from .threads import serial_blas
@@ -107,6 +108,12 @@ class Study(Node):
     # Physics to configure or add (jig.Physics); those the supports, loads,
     # conditions and responses imply are added with their defaults.
     physics: list = field(default_factory=list)
+    # The least buckling factor each load case must keep, >= 1.  Only the
+    # body-fitted check (jig.validate) computes it; no optimizer is steered by it.
+    min_buckling_factor: float = 1.0
+
+    def __post_init__(self):
+        check_min_buckling_factor(self)
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:

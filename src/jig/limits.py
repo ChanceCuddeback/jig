@@ -16,27 +16,51 @@ from __future__ import annotations
 
 import numpy as np
 
+from .errors import ModelError
+
 # A target this small next to the constraint's scale is no scale itself.
 VANISHING = 1e-3
 # A first value this small (mm, N, N*mm, ...) is round-off, not a scale.
 _ROUND_OFF = 1e-6
 
 
-#: Ways a part can fail that no model in jig looks at, whatever the
-#: constraints say.  Every verdict on a loaded part names them.
+#: Ways a part can fail that jig has no model of, whatever the constraints
+#: say.  Every verdict on a loaded part names them.  Buckling has one, in the
+#: body-fitted check only: a verdict that rests on it leaves buckling out.
 NOT_MODELLED = ("buckling", "fatigue", "vibration")
 
 
 def not_modelled(ev) -> list[str]:
-    """``NOT_MODELLED`` if ``ev`` analysed a loaded part, else nothing (a
-    study of heat alone passes no judgement on strength)."""
-    return list(NOT_MODELLED) if "displacement" in ev.states else []
+    """``NOT_MODELLED`` if ``ev`` analysed a loaded part, less buckling where
+    ``ev`` checked it in every load case, else nothing (a study of heat alone
+    passes no judgement on strength)."""
+    checked = getattr(ev, "buckling", None) and not ev.buckling_unchecked
+    return [n for n in NOT_MODELLED if not (checked and n == "buckling")] if "displacement" in ev.states else []
 
 
 def not_modelled_note(ev) -> list[str]:
     """That as a report's line: at most one."""
-    return [f"  [NOT CHECKED] {', '.join(names)}: jig has no model of them.  A slender member in "
-            "compression can buckle well below its stress limit"] if (names := not_modelled(ev)) else []
+    names = not_modelled(ev)
+    if not names:
+        return []
+    if "buckling" not in names:
+        return [f"  [NOT CHECKED] {', '.join(names)}: jig has no model of them"]
+    return [f"  [NOT CHECKED] {', '.join(names)}: nothing here looked at them.  A slender member in "
+            "compression can buckle well below its stress limit; jig.validate checks that"]
+
+
+def check_min_buckling_factor(owner) -> None:
+    """Refuse a ``min_buckling_factor`` that is no limit."""
+    if not owner.min_buckling_factor >= 1:
+        raise ModelError(f"{owner.kind}: min_buckling_factor must be at least 1, not "
+                         f"{owner.min_buckling_factor}: below 1 the part collapses under its load")
+
+
+def unread_buckling_note(owner, how: str) -> list[str]:
+    """Where no body-fitted check ran: that the factor ``owner`` (a Study or
+    Part) asks for was not looked at, as a report's line.  ``how`` to get it."""
+    k = owner.min_buckling_factor
+    return [f"  [NOT CHECKED] buckling_factor >= {k:g}: {how}"] if k > 1 else []
 
 
 def violation(value: float, limit: float, sense: str) -> float:

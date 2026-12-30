@@ -227,14 +227,15 @@ def _lines(values, per=8, fmt="{:.13e}"):
 def write_inp(path: Path, nodes: np.ndarray, tets: np.ndarray, D: np.ndarray,
               fixed: np.ndarray, loads: np.ndarray, springs: np.ndarray | None = None,
               element_D: np.ndarray | None = None, expansion=None,
-              temperature: np.ndarray | None = None, stress_free: float = 0.0) -> None:
+              temperature: np.ndarray | None = None, stress_free: float = 0.0, modes: int = 0) -> None:
     """A CalculiX input deck: C3D10 elements, the anisotropic elasticity
     ``D`` (6, 6, jig's Voigt order, MPa), held DOFs ``fixed`` (``3 * node +
     axis``), one static step per row of ``loads`` (C, ndof), and ``springs``
     (ndof,) N/mm to the ground.  ``element_D`` (E,) indexes a list of
     materials when ``D`` is (M, 6, 6).  ``temperature`` (N,) strains the
     part by ``expansion`` (3,) or (M, 3), 1/K along x, y and z, from
-    ``stress_free``."""
+    ``stress_free``.  ``modes``: linear buckling steps for that many modes
+    instead of static ones."""
     D = np.asarray(D, float)
     mats = D[None] if D.ndim == 2 else D
     which = np.zeros(len(tets), int) if element_D is None else np.asarray(element_D, int)
@@ -270,7 +271,7 @@ def write_inp(path: Path, nodes: np.ndarray, tets: np.ndarray, D: np.ndarray,
             out += [f"*ELEMENT, TYPE=SPRING1, ELSET=SP{d}", f"{len(tets) + d + 1}, {d // 3 + 1}",
                     f"*SPRING, ELSET=SP{d}", f"{d % 3 + 1}", f"{k[d]:.13e}"]
     for c, F in enumerate(loads):
-        out += ["*STEP", "*STATIC", "*CLOAD, OP=NEW"]
+        out += ["*STEP", *(["*BUCKLE", f"{modes}, 1e-8"] if modes else ["*STATIC"]), "*CLOAD, OP=NEW"]
         out += [f"{d // 3 + 1}, {d % 3 + 1}, {F[d]:.13e}" for d in np.flatnonzero(F)]
         if temperature is not None:
             out += ["*TEMPERATURE"] + [f"{i + 1}, {t:.13e}" for i, t in enumerate(temperature)]
@@ -304,6 +305,21 @@ def read_dat(path: Path, n_nodes: int, n_elements: int):
             e, g = int(parts[0]) - 1, int(parts[1]) - 1
             steps_s[-1][e, g] = np.array([float(v) for v in parts[2:8]])[_CCX_STRESS_TO_JIG]
     return np.array([u.ravel() for u in steps_u]), np.array(steps_s)
+
+
+def solve_buckling(nodes, tets, D, fixed, load, modes: int = 4,
+                   workdir: Path | None = None) -> list[float]:
+    """The linear buckling factors ``ccx`` finds (``*BUCKLE``) for one load
+    (ndof,), those nearest zero, of either sign.  Arguments as ``write_inp``;
+    no springs, whose stiffness CalculiX 2.24 counts twice in this step."""
+    with tempfile.TemporaryDirectory(prefix="jig-ccx-") as tmp:
+        at = Path(workdir or tmp)
+        write_inp(at / "buckle.inp", nodes, tets, D, fixed, load, modes=modes)
+        run_ccx("buckle", at)
+        text = (at / "buckle.dat").read_text()
+    table = text.split("F A C T O R", 1)[1].split("displacements", 1)[0]
+    rows = [line.split() for line in table.splitlines()]
+    return [float(r[1]) for r in rows if len(r) == 2 and r[0].isdigit()]
 
 
 def solve_heat(nodes, tets, k, fixed, held, power, workdir: Path) -> np.ndarray:
