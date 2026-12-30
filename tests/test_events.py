@@ -252,7 +252,7 @@ def test_generate_with_a_body_fitted_check_streams_its_surface():
     # 1.12: the buckling factor of the only load case, and what then is left unlooked at.
     assert v.data["buckling"] == {"min": 1.0, "factors": E.jsonable(res.validation.buckling)}
     assert set(v.data["buckling"]["factors"]) == {""}
-    assert seen[-1].data["result"]["not_modelled"] == ["fatigue", "vibration"]
+    assert seen[-1].data["result"]["not_modelled"] == ["creep", "fatigue", "vibration"]
     assert v.data["mesh"]["elements"] == res.validation.mesh.n_elements
     x, tri, vm = v.arrays["vertices"], v.arrays["triangles"], v.arrays["von_mises"]
     assert x.dtype == np.float64 and x.shape[1] == 3 and tri.dtype == np.uint32

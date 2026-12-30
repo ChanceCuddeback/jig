@@ -133,7 +133,7 @@ def test_a_verdict_names_what_no_model_looked_at():
     buckling load.  Heat alone passes no judgement on strength."""
     from test_events import heat_part
     res = jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=1, backend="numpy", verbose=False)
-    assert "[NOT CHECKED] buckling, fatigue, vibration" in res.report()
-    assert res.to_dict()["not_modelled"] == ["buckling", "fatigue", "vibration"]
+    assert "[NOT CHECKED] buckling, creep, fatigue, vibration" in res.report()
+    assert res.to_dict()["not_modelled"] == ["buckling", "creep", "fatigue", "vibration"]
     hot = jig.generate(heat_part(), maxiter=2, backend="numpy", verbose=False, validate=False)
     assert "buckling" not in hot.report() and hot.to_dict()["not_modelled"] == []

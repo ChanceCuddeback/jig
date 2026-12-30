@@ -205,7 +205,7 @@ def test_each_load_case_has_its_factor():
     assert v.buckling["push"] == pytest.approx(2 * v.buckling["twice"], rel=1e-4)
     text = v.summary()
     assert "buckling_factor[push]" in text and "none below 1000" in text
-    assert "[NOT CHECKED] fatigue, vibration" in text
+    assert "[NOT CHECKED] creep, fatigue, vibration" in text
     d = v.to_dict()["buckling"]
     assert d["factors"]["pull"] is None and d["factors"]["push"] == v.buckling["push"] and d["min"] == 1.0
 
@@ -230,7 +230,7 @@ def test_an_unconverged_solve_is_not_checked(monkeypatch):
     monkeypatch.setattr(buckling, "MAX_STEPS", 2)
     v = jig.validate(column(), size=3.0)
     assert not v.buckling and "did not converge" in v.buckling_unchecked[""]
-    assert "[NOT CHECKED] buckling, fatigue, vibration" in v.summary()
+    assert "[NOT CHECKED] buckling, creep, fatigue, vibration" in v.summary()
     assert not v.buckling_met()
     assert v.to_dict()["buckling"]["not_checked"] == v.buckling_unchecked
 
@@ -277,9 +277,9 @@ def test_a_factor_asked_for_and_not_checked_is_not_met(generated):
     for minimum, met in ((1.0, True), (3.0, False)):
         res = dataclasses.replace(judged(generated, {}, minimum), validation=None, checks=[])
         assert judge(res.part, res)["feasible"] is met
-        assert "[NOT CHECKED] buckling, fatigue, vibration" in res.report()
+        assert "[NOT CHECKED] buckling, creep, fatigue, vibration" in res.report()
         assert ("buckling_factor >= 3" in res.report()) is not met
-        assert res.to_dict()["not_modelled"] == ["buckling", "fatigue", "vibration"]
+        assert res.to_dict()["not_modelled"] == ["buckling", "creep", "fatigue", "vibration"]
 
 
 def test_optimize_does_not_claim_a_buckling_factor():

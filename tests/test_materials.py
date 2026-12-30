@@ -295,3 +295,20 @@ def test_orthotropic_half_model_matches_the_full_model(material):
             assert a.responses[k] == pytest.approx(b.responses[k], rel=1e-6), (axes, k)
         for k in ("max_failure_index", "vm_all"):   # the aggregate counts samples; the peak not
             assert a.peaks[k] == pytest.approx(b.peaks[k], rel=1e-6), (axes, k)
+
+
+def test_a_part_makes_all_its_checks_at_once():
+    """Print direction, preload and buckling limit, each refused by ``Part``."""
+    pla = jig.materials.PLA_FFF.oriented(raster="y", build="x")
+    bolt = jig.BoltHole("b", at=(0, 10, 10), axis="-x", size="M6", preload=1000.0)
+
+    def part(material=pla, preload=1000.0, **kw):
+        return jig.Part(jig.Domain((0, 0, 0), (20, 20, 20), 2.0), material,
+                        [dataclasses.replace(bolt, preload=preload)], jig.Minimize(jig.Mass()), **kw)
+    part(process=jig.Process(build="+x"))
+    with pytest.raises(jig.ModelError, match="layers across x"):
+        part(process=jig.Process(build="+z"))
+    with pytest.raises(jig.ModelError, match="crush"):
+        part(preload=5000.0)
+    with pytest.raises(jig.ModelError, match="min_buckling_factor"):
+        part(min_buckling_factor=0.5)

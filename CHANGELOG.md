@@ -6,6 +6,35 @@
 
 * Material cards for prints, from makers' data sheets: `PLA_FFF`, `NYLON_FFF`
   (PA6/66, dry) and `NYLON_FFF_WET` (water-soaked).
+* **The body-fitted check finds the buckling factor** of every load case
+  (`Validation.buckling`): linear, on the 10-node tetrahedra, with the
+  material's directional stiffness. A part that buckles below its load fails
+  the verdict; `min_buckling_factor` on a `Part` or `Study` asks for more. A
+  column that passed its stress limit at 12,000 N reads 0.427. Reports list
+  buckling as not checked only where no body-fitted check found it. The
+  optimizers do not see the factor.
+* **Bolted-joint checks.** `jig.Joint(bolts).checks(material)` and
+  `BoltHole.checks(material)` return constraints against crushing under the
+  head or washer, the bolt's proof stress, the face opening and the joint
+  slipping. Slip is judged for the bolts of a face together. Defaults to
+  replace with your own: friction 0.2, and half of the preload left after
+  creep. `slips=True` checks the bolt's shank and the hole's wall instead.
+  The PLA generative bracket on bolts slips by these checks at its 600 N of
+  preload (quick size).
+* A `Part` refuses a bolt preload that crushes its material: 5 kN on an M6
+  socket head is 113 MPa, and PLA takes 82.9.
+* **Print direction and overhang limits.** `Process(build="+z",
+  max_overhang=45)` keeps generated material from overhanging, with
+  Langelaar's additive manufacturing filter after the projection. Bosses and
+  pads get material under them where that is possible; the report names those
+  that cannot. `result.print_check` and `jig.overhangs()` measure what
+  overhangs on any finished surface; this is reported and is not part of
+  `feasible`. `jig.print_orientations()` ranks the six build directions by
+  overhang and failure index. A part whose printed material is oriented
+  against `Process.build` is refused. The limit is 45° and applies to the
+  density stage only: the shape stage can add overhang back. Without
+  `max_overhang`, designs are unchanged.
+* Reports name creep among what is not checked. Event schema 1.12.
 
 ### Removed
 
@@ -22,6 +51,10 @@ what follows; studies that use it do not load any more.
 * The PicoGK backend, which was never run.
 
 ### Wrong answers fixed
+
+* **The body-fitted check no longer braces a symmetric part.** It pinned
+  three nodes to the mirror plane even where the supports already held the
+  part. It now pins only the motions they leave free.
 
 Cases where a run finished normally with a wrong answer, and sweeps.
 Existing sweep directories run again in full: their points were not keyed on

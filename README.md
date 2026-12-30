@@ -595,6 +595,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). `inclusions` holds fixed bodies of a stiffer material, bonded in: `Inclusion("insert", shape, jig.materials.BRASS_C36000)` for a heat-set insert. They take the part's elasticity scaled to their modulus, and are left out of its mass and stress ([theory §5.5](docs/theory.md#55-inclusions)). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py`, `fasteners.py` | `Part`, `BoltHole`, `HeatSetInsert`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `BoltHole` sizes its boss, seat and clear path from a `Fastener`: ISO socket, button, countersunk (a 90° cone, head flush with the seat) or hex head, an optional ISO 7089 washer, and the tool's diameter and reach (a hex head clears a drive socket, not just the head). `size="M6"` alone is a socket-head screw. With `stiffness` (the bolt's axial stiffness, e.g. `Fastener("M6").axial_stiffness(grip=8)`, VDI 2230) and `preload`, the bolt is a spring on the seat holding the face to the wall, and `tension()` and `clamp()` give its tension and the face's remaining clamp force, to limit against the bolt's `proof_load("8.8")` and a residual clamp. Generated shapes are cut to the domain box, so faces on its walls (mating faces) come out flat. A `HeatSetInsert` (diameter and length from the insert's datasheet) cuts its pilot hole, puts a brass inclusion in it, and either holds the part at its screw (a mount) or carries a force and moment in through it; `preload` adds the screw's tension, and `pull_out()` and `torque_out()` are the responses to limit against the insert's rating ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)). A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
+| Joints | `joints.py` | `Joint(bolts).checks(material)` and `bolt.checks(material)`: crushing under the head, the bolt's proof stress, opening and slip, as constraints on `BoltStress`, `PreloadNeeded` and the clamp force. See "Bolted joints". |
 | Generation | `topology.py`, `optimizers.py`, `mma.py` | Density filter, projection with continuation, density-to-shape conversion. Drives any backend through `Analysis.run_density`. The optimizer is pluggable: `generate(part, optimizer=...)` with `"mma"` (the default), `"gcmma"` (MMA with conservative inner iterations, several analyses per step) or `"oc"` (optimality criteria: least compliance under one volume or mass limit only), or an `Optimizer` instance such as `jig.GCMMAOptimizer(max_inner=5)`. [Theory §10](docs/theory.md#10-optimizers) describes each. The protocol in `optimizers.py` has hooks for problems an optimizer cannot solve (`supports`), extra analyses within a step (`probe`), and changes of β or targets (`phase`); `@register_optimizer` adds one. |
 | Printing | `printing.py` | `Process(build="+z", max_overhang=45)`: Langelaar's additive manufacturing filter in the density stage. `overhangs()` measures any surface, `print_orientations()` ranks the six ways up. See "Print direction and overhang". |
 | Sweeps | `sweep.py`, `run.py` | `jig.sweep` and `jig-run --sweep`: a part or study at many points, one process per run, cached by content (see "Sweeps"). |
@@ -967,6 +968,48 @@ The run events' `von_mises` field is then the element-wise largest over the
 cases ([docs/icd.md](docs/icd.md) §5.3). The maths is in
 [theory §3.7](docs/theory.md#37-load-cases).
 
+### Bolted joints
+
+A bracket can be strong enough and still come off the wall: the plastic
+crushes under the bolt's head, creeps until the bolt is loose, and slips.
+`Joint.checks` returns the limits that prevent it, for your `constraints`
+(or put each one's `.response` in `monitor` to read it only):
+
+```python
+PLA = jig.materials.PLA_FFF
+k = jig.Fastener("M6").axial_stiffness(grip=8)
+bolts = [jig.BoltHole(f"bolt_{i}", at=(0, y, z), axis="-x", size="M6", stiffness=k, preload=1200)
+         for i, (y, z) in enumerate([(8, 12), (32, 12), (8, 68), (32, 68)])]
+constraints = [..., *jig.Joint(bolts).checks(PLA)]
+```
+
+| Response | Limit | Fails when |
+|---|---|---|
+| `bearing[bolt]`, MPa | compressive strength along the bolt / `safety` | the head or washer crushes the part |
+| `bolt_stress[bolt]`, MPa | proof stress of `grade` / `safety` | the bolt stretches |
+| `clamp_left[bolt]`, N | a third of the preload left, for `safety` 1.5 | the face lifts off the wall |
+| `preload_needed[joint]`, N per bolt | preload left / `safety` | the joint slips |
+
+* **`preload_left=0.5`**: plastic creeps, so the bolt loosens. Half is what
+  screws in unfilled PA6 kept after 100 h at 20 °C; at 80 °C it was a quarter
+  (Tome 2000). For PLA it is an assumption. Measure yours, or retighten.
+* **`friction=0.2`** is an assumption, below what was measured for PLA and
+  PA6 on dry steel. **`safety=1.5`** and **`grade="8.8"`** are the other defaults.
+* Slip is judged for the bolts together. `bolt.checks(PLA)` judges one bolt
+  alone, which is stricter. `slips=True` lets the joint slip onto the bolts'
+  shanks and checks those and the holes instead.
+* A preload that crushes the part is refused at once, before any analysis:
+  5 kN on an M6 socket head is 113 MPa, and PLA takes 82.9. Under safety
+  1.5 an M6 head on `PLA_FFF` allows 2449 N, and with a washer
+  (`Fastener("M6", washer=True)`) 4359 N. On `NYLON_FFF_WET` with the bolt
+  along the build direction it is 404 N, and 720 N with a washer.
+* With several load cases, name them: `checks(PLA, case=["down", "side"])`.
+
+The formulas, their sources and where each errs are in
+[theory §9.1](docs/theory.md#91-interfaces-and-passive-elements). Metal
+sleeves (compression limiters), which take the preload past the plastic,
+are not modelled yet.
+
 ### Heat and thermal stress
 
 Thermal conditions on a study switch on steady heat conduction. If the
@@ -1129,6 +1172,10 @@ electrical conduction, and sizes a busbar with it.
   a positive total does not rule out an edge of the face lifting (prying).
   The preload's own squeeze of the boss is not analysed
   ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)).
+* **The joint checks rest on two numbers you should replace**: friction 0.2
+  and half of the preload left after creep (see "Bolted joints"). They are
+  hand formulas on the reactions: no prying, no contact, mean pressure
+  under the head. Near opening the bolt's tension reads low.
 * **Gradients at exact ties.** Where round-number dimensions line the
   geometry up with the grid, some sub-cell centres sit exactly on a medial
   surface of the SDF (equidistant from two faces), where the SDF itself has
@@ -1244,7 +1291,7 @@ electrical conduction, and sizes a busbar with it.
 * **The peak stress on a heated or pressurised curved surface scatters** from
   grid to grid, because it is read in voxels that hold little material. Judge
   such a peak on the body-fitted check.
-* **There is no fatigue, vibration or plasticity.** Reports say so under
+* **There is no creep, fatigue, vibration or plasticity.** Reports say so under
   every verdict (`[NOT CHECKED]`).
 * **Buckling is checked only on the body-fitted mesh**, and no optimizer is
   steered by it. Results without that check (`optimize`,
@@ -1266,8 +1313,9 @@ shape, and a verdict on it that can be trusted. In order:
 1. **A trustworthy verdict.** Peak stress at concave fillets on the voxel
    grid (it reads up to 20% high there). The body-fitted check has a linear
    buckling factor; the optimizers do not see it yet.
-2. **Joints.** Bolt slip, bearing under the head, the joint opening; then
-   contact at bolted faces, threaded holes and captive nuts, supports that
+2. **Joints.** Slip, crushing under the head and opening are checked by hand
+   formulas ("Bolted joints"). Next: contact at bolted faces, metal sleeves,
+   threaded holes and captive nuts, supports that
    differ between load cases, and distributed coupling instead of clamped
    faces.
 3. **Printing.** Overhang limits in the shape stage (the density stage has

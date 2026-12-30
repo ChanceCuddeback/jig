@@ -27,7 +27,7 @@ _ROUND_OFF = 1e-6
 #: Ways a part can fail that jig has no model of, whatever the constraints
 #: say.  Every verdict on a loaded part names them.  Buckling has one, in the
 #: body-fitted check only: a verdict that rests on it leaves buckling out.
-NOT_MODELLED = ("buckling", "fatigue", "vibration")
+NOT_MODELLED = ("buckling", "creep", "fatigue", "vibration")
 
 
 def not_modelled(ev) -> list[str]:
