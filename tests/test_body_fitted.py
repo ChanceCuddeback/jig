@@ -12,7 +12,7 @@ import pytest
 
 import jig
 import jig.geometry as G
-from test_validation import L, B, D, P, MAT, E, PF, PT, PW, HOLE_D, four_point, plate_with_hole
+from test_validation import L, B, D, MAT, E, PF, four_point, plate_with_hole
 
 # A bar along x, off the grid planes.
 O, BL, BA = 0.3, 10.0, 4.0

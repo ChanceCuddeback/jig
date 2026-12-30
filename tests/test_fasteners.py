@@ -6,10 +6,8 @@ import pytest
 
 import jig
 from jig import geometry as G
-from jig.expr import EvalContext
 from jig.topology import density_to_shape
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 
 def inside(shape, pts) -> list[bool]:
@@ -30,18 +28,6 @@ def test_cone_radius_runs_linearly_from_r1_to_r2():
 def test_cone_on_another_axis_and_reversed():
     c = G.Cone((10, 0, 0), r1=5.0, r2=1.0, height=4.0, axis="x")  # wide end at x = 8
     assert inside(c, [[8.1, 4.5, 0], [11.9, 4.5, 0], [11.9, 0.5, 0]]) == [True, False, True]
-
-
-@needs_jax
-def test_cone_agrees_on_numpy_and_jax():
-    from jig.backends.jax_backend import JaxOps
-    import jax.numpy as jnp
-
-    c = G.Cone((1, 2, 3), r1=1.5, r2=4.0, height=5.0, axis="y")
-    pts = np.random.default_rng(0).uniform(-6, 8, (200, 3))
-    a = c.evaluate(pts)
-    b = c.sdf(EvalContext({}, ops=JaxOps()), tuple(jnp.asarray(pts[:, i]) for i in range(3)))
-    np.testing.assert_allclose(np.asarray(b), a, atol=1e-6)
 
 
 # -- Fastener -------------------------------------------------------------------

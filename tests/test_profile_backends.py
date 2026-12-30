@@ -13,8 +13,6 @@ import profile_backends as pb  # noqa: E402
 
 @pytest.mark.parametrize("name", list(pb.BACKENDS))
 def test_bench_times_every_phase(name):
-    if name != "numpy" and not jig.JaxBackend.is_available():
-        pytest.skip("jax not installed")
     r = pb.bench(name, voxel=8.0, repeats=1)
     assert set(r["seconds"]) == set(pb.PHASES)
     assert all(s > 0 for s in r["seconds"].values())

@@ -129,7 +129,7 @@ def main():
     ap.add_argument("--cases", default="all", choices=["all", "vertical"],
                     help="all four load cases (default) | vertical alone")
     ap.add_argument("--backend", default="auto",
-                    help="auto (numpy + PARDISO, else jax-cg, else numpy) | numpy | jax | jax-cg")
+                    help="analysis backend (default: auto)")
     ap.add_argument("--out", default=None, help="output directory (default: out/<cases> next to this script)")
     ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()

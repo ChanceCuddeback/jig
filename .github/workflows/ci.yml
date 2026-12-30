@@ -51,9 +51,9 @@ jobs:
       - if: env.FULL == 'true'
         uses: pyvista/setup-headless-display-action@v4
 
-      # On x86-64 the JAX backend and PARDISO both install, so no test is
-      # skipped for a missing extra.  On ARM the PARDISO extra is empty.
-      - run: uv sync --locked --extra jax --extra pardiso
+      # On x86-64 PARDISO installs, so no test is skipped for a missing
+      # extra.  On ARM the extra is empty.
+      - run: uv sync --locked --extra pardiso
 
       # CalculiX (conda-forge, through jig's pinned micromamba), which the
       # body-fitted check's tests compare against.  Keyed on the installer,

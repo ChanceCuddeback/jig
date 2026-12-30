@@ -1,23 +1,21 @@
-"""Time the analysis backends against each other on the wall-bracket study.
+"""Time the analysis backend on the wall-bracket study, phase by phase.
 
-    uv sync --extra jax
-    uv run benchmarks/profile_backends.py                 # all backends, default grids
+    uv run benchmarks/profile_backends.py                 # default grids
     uv run benchmarks/profile_backends.py --voxels 8 5     # pick grid sizes (mm)
-    uv run benchmarks/profile_backends.py --profile jax    # cProfile hotspots of one backend
+    uv run benchmarks/profile_backends.py --profile numpy  # cProfile hotspots
     uv run benchmarks/profile_backends.py --json out.json  # keep the numbers
 
 For each backend and grid it measures what an optimization loop pays:
 
 ``prepare``      discretize the study (grid, supports, loads) and build the analysis;
-``first``        first run with gradients, which includes JAX's tracing and compilation;
+``first``        first run with gradients, which includes the solver's analysis phase;
 ``shape``        a warm run with gradients, as ``jig.optimize`` makes each iteration;
 ``shape-nograd`` a warm run without gradients, as a line search or ``verify`` makes;
-``density``      a warm ``run_density`` with gradients, as ``jig.generate`` makes;
-                 its first call (another compilation on JAX) is left out.
+``density``      a warm ``run_density`` with gradients, as ``jig.generate`` makes.
 
 Warm times are the median of ``--repeats`` runs.  Every repeat moves the
-design slightly, so a backend that caches its factorization by design (the
-JAX direct solver does) still solves each time, as it would in a real loop.
+design slightly, as a real loop does.  A backend of your own can be added to
+``BACKENDS`` to compare.
 """
 
 from __future__ import annotations
@@ -43,14 +41,8 @@ from bracket import build_study  # noqa: E402
 
 BACKENDS = {
     "numpy": lambda: jig.NumpyBackend(),
-    "jax": lambda: jig.JaxBackend(solver="direct"),
-    "jax-cg": lambda: jig.JaxBackend(solver="cg"),
 }
 PHASES = ("prepare", "first", "shape", "shape-nograd", "density")
-
-
-def _available(name: str) -> bool:
-    return name == "numpy" or jig.JaxBackend.is_available()
 
 
 def _designs(study, n: int):
@@ -150,7 +142,7 @@ def profile(name: str, voxel: float, repeats: int, top: int, mode: str) -> str:
     st = pstats.Stats(pr, stream=buf).strip_dirs()
     buf.write(f"--- {name}, {mode}, voxel {voxel} mm, {repeats} warm runs: by own time ---\n")
     st.sort_stats("tottime").print_stats(top)
-    buf.write(f"--- by cumulative time ---\n")
+    buf.write("--- by cumulative time ---\n")
     st.sort_stats("cumulative").print_stats(top)
     return buf.getvalue()
 
@@ -205,18 +197,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     if args.profile:
-        if not _available(args.profile):
-            sys.exit(f"{args.profile} is not installed (try: uv sync --extra jax)")
         print(profile(args.profile, args.voxels[0], args.repeats, args.top, args.mode))
         return
 
-    names = [b for b in args.backends if _available(b)]
-    skipped = sorted(set(args.backends) - set(names))
+    names = args.backends
     print(f"{platform.processor() or platform.machine()}, {os.cpu_count()} cores, "
-          f"Python {platform.python_version()}, NumPy {np.__version__}"
-          + (f", JAX {__import__('jax').__version__}" if jig.JaxBackend.is_available() else ""))
-    if skipped:
-        print(f"skipped (not installed): {', '.join(skipped)}")
+          f"Python {platform.python_version()}, NumPy {np.__version__}")
     rows = []
     for voxel in args.voxels:
         for name in names:

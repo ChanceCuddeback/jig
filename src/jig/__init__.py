@@ -2,9 +2,8 @@
 
     model  = geometry graph of Params (pure data, JSON-serializable)
     study  = model + material + supports + loads + objective + constraints
-    optimize(study, backend="auto" | "numpy" | "jax" | "jax-cg")
-                                               -> exact gradients, constrained optimum
-    realize(..., backend="mesh" | "picogk")    -> watertight mesh or PicoGK voxels
+    optimize(study, backend="auto" | "numpy")  -> exact gradients, constrained optimum
+    realize(...)     -> watertight mesh
 
     part = interfaces + material + objective + constraints (no geometry)
     generate(part)   -> topology-optimized shape that meets the requirements
@@ -17,7 +16,7 @@
 """
 
 from . import events, geometry, materials
-from .backends import (AnalysisBackend, Evaluation, JaxBackend, NumpyBackend, RealizationBackend,
+from .backends import (AnalysisBackend, Evaluation, NumpyBackend, RealizationBackend,
                        available_backends, default_analysis_backend, get_analysis_backend,
                        get_realization_backend, realize)
 from .errors import JigError, LoadPathError, ModelError, SolverError
@@ -35,14 +34,10 @@ from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass
                         Inclusion, MaxFailureIndex, MaxTemperature, MaxVonMises, MeanTemperature, Minimize, Reaction, ReactionForce,
                         ReactionMoment, Region, RemoteLoad, Response, Spring, StressResponse, Volume)
 from .physics.base import Condition, Physics, PhysicsSolver
-from .physics.coolant import (ConjugateHeat, CoolantChannel, CoolantOutletTemperature, CoolantPressureDrop,
-                              Fluid)
 from .physics.elasticity import Elasticity
 from .physics.heat import Convection, FixedTemperature, HeatConduction, HeatSource
 from .physics.linear import LinearVoxelSolver
 from .physics.loads import AeroPressure, Pressure, Profile, SurfaceLoads
-from .physics.nozzle import Gas, Nozzle, NozzleHeat, NozzlePressure, Thrust
-from .physics.contour import NozzleContour
 from .physics.surface import SurfaceField, SurfaceFilm, SurfacePressure
 from .study import Domain, Settings, Study
 from .topology import GenerationResult, generate
@@ -61,12 +56,10 @@ __all__ = [
     "Response", "StressResponse", "MeanTemperature", "MaxTemperature",
     "Thermal", "FixedTemperature", "HeatSource", "Convection",
     "Pressure", "AeroPressure", "Profile", "SurfaceLoads",
-    "Fluid", "CoolantChannel", "ConjugateHeat", "CoolantOutletTemperature", "CoolantPressureDrop",
-    "Gas", "Nozzle", "NozzleHeat", "NozzlePressure", "NozzleContour", "Thrust",
     "SurfaceFilm", "SurfacePressure", "SurfaceField",
     "Physics", "PhysicsSolver", "LinearVoxelSolver", "Condition", "Elasticity", "HeatConduction",
     "Minimize", "Maximize", "Constraint", "optimize", "verify", "OptResult", "realize",
-    "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend", "JaxBackend",
+    "Evaluation", "AnalysisBackend", "RealizationBackend", "NumpyBackend",
     "available_backends", "default_analysis_backend", "get_analysis_backend",
     "get_realization_backend", "Part", "Interface", "BoltHole", "Fastener", "HeatSetInsert", "LoadPad", "KeepOut", "KeepIn", "Process",
     "generate", "GenerationResult", "refine", "sweep", "SweepResult", "validate", "Validation",

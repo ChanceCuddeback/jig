@@ -14,7 +14,6 @@ STLs of the initial and optimized designs, and plots.
 Run:  uv run examples/bracket/bracket.py                   (1.5 mm grid, checked and corrected at 1 mm: 10 to 30 minutes
                                                             with PARDISO)
       uv run examples/bracket/bracket.py --quick           (coarse grid, under a minute)
-      uv run examples/bracket/bracket.py --backend jax-cg  (same study on the JAX CG backend)
       uv run examples/bracket/bracket.py --record runs     (also record the run; watch it with
                                                             `uv run jig-view runs`)
 """
@@ -96,7 +95,7 @@ def main():
     ap.add_argument("--quick", action="store_true", help="coarse grid, few iterations")
     ap.add_argument("--out", default=Path(__file__).parent / "out")
     ap.add_argument("--backend", default="auto",
-                    help="analysis backend: auto (numpy + PARDISO, else jax-cg, else numpy) | numpy | jax | jax-cg")
+                    help="analysis backend (default: auto)")
     ap.add_argument("--record", metavar="DIR", help="record the run's events to DIR/<run id>")
     args = ap.parse_args()
     out = Path(args.out)

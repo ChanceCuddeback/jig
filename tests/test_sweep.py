@@ -94,7 +94,7 @@ def test_point_key_follows_content_options_and_backend():
     a, b = cantilever(), cantilever()
     assert point_key(a, {"move": 0.1}, "numpy") == point_key(b, {"move": 0.1}, "numpy")
     assert point_key(a, {"move": 0.1}, "numpy") != point_key(a, {"move": 0.2}, "numpy")
-    assert point_key(a, {}, "numpy") != point_key(a, {}, "jax")
+    assert point_key(a, {}, "numpy") != point_key(a, {}, "other")
     assert point_key(a, {}, "numpy") != point_key(cantilever(900.0), {}, "numpy")
 
 

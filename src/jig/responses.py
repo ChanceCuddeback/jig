@@ -1,8 +1,7 @@
 """Physical responses (objectives / constraints).
 
 Responses are declarations only.  How each one is computed and
-differentiated lives in the analysis backends (``backends/numpy_backend.py``,
-``backends/jax_backend.py``).
+differentiated lives in the analysis backend (``backends/numpy_backend.py``).
 
 Writing ``Mass() <= 0.2`` or ``MaxVonMises() <= 120`` creates a declarative
 ``Constraint`` node.

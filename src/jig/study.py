@@ -137,9 +137,8 @@ class Study(Node):
 
     # -- evaluation --------------------------------------------------------------
     def analysis(self, backend="auto", **options) -> "Analysis":
-        """Discretize for an analysis backend (name or instance; ``"auto"``
-        is ``numpy`` with PARDISO, else ``jax-cg``, else ``numpy``: see
-        ``default_analysis_backend``)."""
+        """Discretize for an analysis backend (name or instance; ``"auto"``:
+        see ``default_analysis_backend``)."""
         from .backends import get_analysis_backend
         return get_analysis_backend(backend, **options).prepare(self)
 

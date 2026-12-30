@@ -16,8 +16,6 @@ from jig import geometry as G
 
 AL, STEEL = jig.materials.AL6061_T6, jig.Material("steel", E=200e3, nu=0.3, density=7850,
                                                   yield_strength=250)
-BACKENDS = ["numpy", pytest.param("jax", marks=pytest.mark.skipif(
-    not jig.JaxBackend.is_available(), reason="jax not installed"))]
 PLACES = ["support", "load", "displacement", "reaction", "within", "inclusion"]
 NAMED = {"support": "support region 'root'", "load": "load region 'tip'",
          "displacement": "response 'sag'", "reaction": "response 'pull'",
@@ -57,12 +55,11 @@ def placed(place, p):
 
 # -- bounded Params ---------------------------------------------------------------
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("place", PLACES)
-def test_a_design_variable_cannot_place_what_is_fixed_on_the_grid(backend, place):
+def test_a_design_variable_cannot_place_what_is_fixed_on_the_grid(place):
     L = bounded()
     with pytest.raises(jig.ModelError, match=f"Param 'L'.*{NAMED[place]}.*unbounded Param"):
-        arm(L, **{place: placed(place, L)}).analysis(backend)
+        arm(L, **{place: placed(place, L)}).analysis("numpy")
 
 
 def test_the_objective_is_checked_too():
@@ -114,15 +111,13 @@ def unbounded_arm(length=20.0):
     return arm(p, **{k: placed(k, p) for k in PLACES})
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_an_unbounded_param_equals_the_plain_number(backend):
-    a, b = (s.evaluate(gradients=False, backend=backend) for s in (unbounded_arm(), arm()))
+def test_an_unbounded_param_equals_the_plain_number():
+    a, b = (s.evaluate(gradients=False, backend="numpy") for s in (unbounded_arm(), arm()))
     assert a.responses == b.responses and a.peaks == b.peaks
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_moving_a_regions_param_through_values_is_refused(backend):
-    an = unbounded_arm().analysis(backend)
+def test_moving_a_regions_param_through_values_is_refused():
+    an = unbounded_arm().analysis("numpy")
     with pytest.raises(jig.ModelError, match="'L' to 35.*load region 'tip'.*20"):
         an.run({"L": 35.0}, gradients=False)
     same = an.run({"L": 20}, gradients=False)        # the same value, as an int
@@ -168,14 +163,13 @@ def heated(sink_at=0.0, **study):
                      objective=jig.Minimize(jig.Mass()), monitor=[jig.MaxTemperature()], **study)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_a_design_variable_in_a_condition_is_refused(backend):
+def test_a_design_variable_in_a_condition_is_refused():
     """Heat sources, sinks, films and pressures are placed once, as loads are."""
     x = jig.Param("x", 0.0, (0.0, 5.0))
     with pytest.raises(jig.ModelError, match="Param 'x'.*FixedTemperature 'sink'"):
-        heated(x).evaluate(backend=backend)
-    same = heated(jig.Param("x", 0.0)).evaluate(backend=backend)
-    assert same.responses == heated().evaluate(backend=backend).responses
+        heated(x).evaluate(backend="numpy")
+    same = heated(jig.Param("x", 0.0)).evaluate(backend="numpy")
+    assert same.responses == heated().evaluate(backend="numpy").responses
 
 
 def test_the_body_fitted_check_refuses_to_move_a_region():

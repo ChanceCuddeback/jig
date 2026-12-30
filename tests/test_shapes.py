@@ -5,10 +5,8 @@ import pytest
 
 import jig
 from jig import geometry as G
-from jig.backends import JaxBackend
 from jig.expr import EvalContext
 
-needs_jax = pytest.mark.skipif(not JaxBackend.is_available(), reason="JAX not installed")
 PTS = np.random.default_rng(0).uniform(-12, 12, (4000, 3))
 
 
@@ -84,13 +82,6 @@ def test_gradients_on_both_backends(name):
     # all but the few points a kink (a medial surface) passes over
     assert (np.abs(got - fd) > 1e-4).mean() < 2e-3
     assert jig.from_dict(shape.to_dict()).to_dict() == shape.to_dict()
-    if JaxBackend.is_available():
-        import jax
-        from jig.backends.jax_backend import JaxOps
-        jax.config.update("jax_enable_x64", True)
-        f = jax.jit(lambda v: shape.sdf(EvalContext({"p": v}, [], JaxOps()), tuple(PTS.T)))
-        np.testing.assert_allclose(f(at["p"]), shape.evaluate(PTS, at), atol=1e-9)
-        np.testing.assert_allclose(jax.jacfwd(f)(at["p"]), got, atol=1e-6)
 
 
 def test_refusals():

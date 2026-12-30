@@ -16,7 +16,6 @@ import pytest
 import jig
 from jig import geometry as G
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 AL = jig.materials.AL6061_T6
 
 
@@ -120,20 +119,6 @@ def test_density_gradients_match_finite_differences():
             rm[e] -= 1e-6
             fd = (an.run_density(rp, False).responses[lab] - an.run_density(rm, False).responses[lab]) / 2e-6
             assert g[e] == pytest.approx(fd, rel=1e-4), (lab, e)
-
-
-@needs_jax
-@pytest.mark.parametrize("solver", ["direct", "cg"])
-def test_jax_matches_numpy(solver):
-    st = gradient_beam()
-    a, b = st.analysis("numpy"), st.analysis(jig.JaxBackend(solver=solver))
-    rho = np.random.default_rng(4).uniform(0.3, 1.0, a.discretization.grid.n_elements)
-    rtol = 1e-8 if solver == "direct" else 1e-5
-    for ea, eb in [(a.run(), b.run()), (a.run_density(rho), b.run_density(rho))]:
-        for k, v in ea.responses.items():
-            assert eb.responses[k] == pytest.approx(v, rel=rtol), k
-            np.testing.assert_allclose(eb.gradients[k], ea.gradients[k], rtol=100 * rtol,
-                                       atol=1e-9 * np.abs(ea.gradients[k]).max())
 
 
 # -- declarations --------------------------------------------------------------------

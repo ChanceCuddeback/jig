@@ -8,9 +8,7 @@ import pytest
 
 import jig
 from jig import geometry as G
-from jig.backends import JaxBackend
 
-needs_jax = pytest.mark.skipif(not JaxBackend.is_available(), reason="JAX not installed")
 
 E, NU, ALPHA, K = 70_000.0, 0.3, 23e-6, 167.0
 MAT = jig.Material("test alloy", E, NU, 2700.0, 200.0, thermal=jig.Thermal(K, ALPHA))
@@ -218,41 +216,6 @@ def test_density_gradients_match_finite_differences(kw):
                                       abs=1e-7 * abs(ev.responses[label])), label
 
 
-@needs_jax
-@pytest.mark.parametrize("kw", VARIANTS, ids=IDS)
-def test_jax_matches_numpy(kw):
-    """Elasticity runs natively in JAX, conduction and its responses on the
-    host: values, peaks, fields and gradients agree on every path."""
-    study = bracket(**kw)
-    a, b = study.analysis("numpy"), study.analysis("jax")
-    d = a.discretization
-    rho = 0.5 + 0.3 * np.sin(0.37 * d.centers[:, 0] + 0.2 * d.centers[:, 1])
-    phi = study.geometry.evaluate(d.sub_points)
-    for run in (lambda an: an.run(), lambda an: an.run_density(rho), lambda an: an.run_sdf(phi, study.geometry)):
-        ea, eb = run(a), run(b)
-        assert set(ea.fields) == set(eb.fields) == {"rho", "von_mises", "failure_index", "temperature"}
-        for label in ea.responses:
-            assert eb.responses[label] == pytest.approx(ea.responses[label], rel=1e-7), label
-            np.testing.assert_allclose(eb.gradients[label], ea.gradients[label], rtol=1e-5,
-                                       atol=1e-7 * np.abs(ea.gradients[label]).max(), err_msg=label)
-        for label in ea.peaks:
-            assert eb.peaks[label] == pytest.approx(ea.peaks[label], rel=1e-7), label
-        for name in ea.fields:
-            np.testing.assert_allclose(eb.fields[name], ea.fields[name], err_msg=name,
-                                       atol=1e-7 * np.abs(ea.fields[name]).max())
-        for name in ea.states:
-            np.testing.assert_allclose(eb.states[name], ea.states[name], atol=1e-7 * np.abs(ea.states[name]).max())
-
-
-@needs_jax
-def test_iterative_jax_solver_takes_the_thermal_load():
-    study = bracket()
-    a, b = study.evaluate(backend="numpy"), study.evaluate(backend="jax-cg")
-    for label in a.responses:
-        assert b.responses[label] == pytest.approx(a.responses[label], rel=1e-5), label
-        np.testing.assert_allclose(b.gradients[label], a.gradients[label], rtol=1e-4, err_msg=label)
-
-
 # -- symmetry, cases, calibration -----------------------------------------------------------------
 
 def test_symmetry_matches_the_full_part():
@@ -420,9 +383,8 @@ def test_the_failure_index_is_over_the_strength_left():
         jig.Thermal(1.0, strength=((100.0, 1.0), (50.0, 0.5)))
 
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
 @pytest.mark.parametrize("ortho", [False, True])
-def test_gradients_with_falling_strength(backend, ortho):
+def test_gradients_with_falling_strength(ortho):
     from test_surface import check_gradients
     b = jig.Param("b", 8.0, bounds=(6.0, 9.5))
     study, far = softening_bar(((20.0, 1.0), (300.0, 0.3)))
@@ -434,8 +396,8 @@ def test_gradients_with_falling_strength(backend, ortho):
             "ortho", E=(4000.0, 2500.0, 1500.0), nu=(0.35, 0.3, 0.4), G=(1200.0, 250.0, 600.0), density=1250.0,
             strength=(40.0, 25.0, 15.0), shear_strength=(20.0, 10.0, 12.0), compressive_strength=(50., 40., 30.),
             thermal=jig.Thermal((20.0, 7.0, 3.0), (1e-5, 2e-5, 3e-5), strength=((20.0, 1.0), (900.0, 0.3))))
-    check_gradients(study.analysis(backend), rel=3e-3)
-    an = study.analysis(backend)
+    check_gradients(study.analysis("numpy"), rel=3e-3)
+    an = study.analysis("numpy")
     rng = np.random.default_rng(1)
     rho = rng.uniform(0.3, 0.9, an.discretization.grid.n_elements)
     v = rng.standard_normal(rho.size)

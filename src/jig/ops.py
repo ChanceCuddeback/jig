@@ -1,15 +1,11 @@
 """Array-operation namespaces that geometry and expressions are written against.
 
-Geometry nodes never call NumPy or JAX directly.  They call ``ctx.ops.<fn>``,
-where ``ctx.ops`` is chosen by the analysis backend:
+Geometry nodes never call NumPy on values with gradients.  They call
+``ctx.ops.<fn>``, where ``ctx.ops`` is chosen by the analysis backend.  jig's
+is ``NumpyOps``: values are ``ad.Dual`` (NumPy + forward-mode gradients).
 
-* ``NumpyOps``: values are ``ad.Dual`` (NumPy + forward-mode gradients).
-* ``JaxOps`` (in ``backends/jax_backend.py``): values are JAX arrays, and
-  JAX's own transformations supply gradients.
-
-Arithmetic (``+ - * / **``) works on both value types directly, so only the
-functions below need an implementation.  Adding a backend means writing one
-more ``Ops`` subclass; no geometry code changes.
+Arithmetic (``+ - * / **``) works on the values directly, so only the
+functions below need an implementation.
 """
 
 from __future__ import annotations
@@ -39,12 +35,8 @@ class Ops:
 
     def param(self, value, slot: int | None, n_slots: int):
         """A parameter value.  ``slot`` is its index among the differentiated
-        parameters (None if it is held fixed); backends that differentiate by
-        tracing (JAX) can ignore both."""
+        parameters (None if it is held fixed)."""
         raise NotImplementedError
-
-    #: The array module (``numpy`` or ``jax.numpy``), for what carries no gradient.
-    xp = np
 
     def value(self, x):
         """``x`` as a plain array without its gradient: what decides a sign or

@@ -6,24 +6,18 @@ computed.  Two kinds of backend plug in underneath:
 ``AnalysisBackend``
     Turns a Study into numbers: discretize once (``prepare``), then
     ``run(values)`` returns every response and its gradient with respect to
-    every design parameter.  Implementations: ``numpy`` (forward-mode dual
-    numbers + hand-written adjoints) and ``jax`` (``jax.jacrev`` through the
-    geometry, density, FEM and responses).
+    every design parameter.  jig's own is ``numpy``: forward-mode dual
+    numbers and hand-written adjoints.
 
 ``RealizationBackend``
     Turns a shape plus parameter values into a manufacturable part (mesh,
-    voxels) at high resolution, with no gradients.  Implementations: ``mesh``
-    (marching cubes, always available) and ``picogk`` (PicoPie).
+    voxels) at high resolution, with no gradients.  jig's own is ``mesh``
+    (marching cubes).
 
 The optimizer and verification code only see these interfaces, so a study
-runs unchanged on any backend::
-
-    jig.optimize(study, backend="jax")
-    jig.realize(study.geometry, values, study.domain, backend="picogk")
-
-A backend is registered with ``@register_analysis`` / ``@register_realization``
-and looked up by name.  ``is_available()`` lets optional dependencies (JAX,
-PicoPie) stay optional.
+runs unchanged on any backend.  A backend is registered with
+``@register_analysis`` / ``@register_realization`` and looked up by name;
+``is_available()`` lets one with optional dependencies say so.
 """
 
 from __future__ import annotations
@@ -335,27 +329,10 @@ def register_realization(cls: type[RealizationBackend]) -> type[RealizationBacke
     return cls
 
 
-# Named presets of a registered backend: name -> (backend, constructor options).
-_ANALYSIS_PRESETS: dict[str, tuple[str, dict]] = {"jax-cg": ("jax", {"solver": "cg"})}
-
-
 def default_analysis_backend() -> str:
-    """The backend ``"auto"`` stands for: ``$JIG_BACKEND`` if set; otherwise
-    ``"numpy"`` when PARDISO is installed (the ``pardiso`` extra); otherwise
-    ``"jax-cg"`` when JAX is installed; otherwise ``"numpy"`` (SuperLU).
-
-    The direct solve with PARDISO is the fastest on every grid measured on
-    the example bracket (``benchmarks/profile_backends.py``).  Without it,
-    matrix-free CG reaches grids that SuperLU's factor does not fit in
-    memory."""
-    env = os.environ.get("JIG_BACKEND")
-    if env:
-        return env
-    from ..physics.sparse import pardiso_available
-    if pardiso_available():
-        return "numpy"
-    jax_cls = _ANALYSIS.get("jax")
-    return "jax-cg" if jax_cls is not None and jax_cls.is_available() else "numpy"
+    """The backend ``"auto"`` stands for: ``$JIG_BACKEND`` if set, else
+    ``"numpy"``."""
+    return os.environ.get("JIG_BACKEND") or "numpy"
 
 
 def _resolve(spec, registry, kind, **options):
@@ -366,22 +343,17 @@ def _resolve(spec, registry, kind, **options):
     if registry is _ANALYSIS:
         if spec is None or spec == "auto":
             spec = default_analysis_backend()
-        if spec in _ANALYSIS_PRESETS:
-            spec, preset = _ANALYSIS_PRESETS[spec]
-            options = {**preset, **options}
     if spec not in registry:
-        known = sorted(registry) + (sorted(_ANALYSIS_PRESETS) + ["auto"] if registry is _ANALYSIS else [])
+        known = sorted(registry) + (["auto"] if registry is _ANALYSIS else [])
         raise ModelError(f"unknown {kind} backend {spec!r}; known: {known}")
     cls = registry[spec]
     if not cls.is_available():
-        raise ImportError(f"{kind} backend {spec!r} is not installed "
-                          f"(try: uv sync --extra {spec})")
+        raise ImportError(f"{kind} backend {spec!r} is missing a package it needs")
     return cls(**options)
 
 
 def get_analysis_backend(spec: "str | AnalysisBackend | None" = "auto", **options) -> AnalysisBackend:
-    """Backend instance from a name (``"numpy"``, ``"jax"``, ``"jax-cg"``,
-    ``"auto"``: see ``default_analysis_backend``) or an instance."""
+    """Backend instance from a name (``"numpy"``, ``"auto"``: see ``default_analysis_backend``) or an instance."""
     return _resolve(spec, _ANALYSIS, "analysis", **options)
 
 

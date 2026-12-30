@@ -415,8 +415,7 @@ def sweep(build: Callable[..., Part | Study], over: Mapping[str, Sequence] | Seq
     them) and one NumPy BLAS thread (``jig.threads`` says why).  Every
     point runs in a worker, even with ``workers=1``, so a sweep never
     changes this process's state.  Lower ``workers`` for fine
-    grids, whose factorizations need gigabytes each.  The JAX backends size
-    their own thread pools and ignore ``threads``.
+    grids, whose factorizations need gigabytes each.
 
     On Windows and macOS workers are started by importing the calling
     script again, so a script that calls ``sweep`` must do so under

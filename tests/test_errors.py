@@ -115,7 +115,7 @@ def test_jig_run_prints_a_model_error_as_one_line(tmp_path, capsys):
     err = capsys.readouterr().err
     assert code == 1
     assert err.strip() == ("jig-run: unknown analysis backend 'nmpy'; "
-                           "known: ['jax', 'numpy', 'jax-cg', 'auto']")
+                           "known: ['numpy', 'auto']")
 
 
 # -- shapes that reach past the domain -----------------------------------------------
@@ -132,11 +132,9 @@ def bar(shape, voxel=2.0, **domain):
                      objective=jig.Minimize(jig.Mass()), constraints=[jig.MaxVonMises() <= 100.0])
 
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=pytest.mark.skipif(
-    not jig.available_backends()["analysis"]["jax"], reason="JAX not installed"))])
-def test_a_shape_past_the_domain_is_reported(backend):
+def test_a_shape_past_the_domain_is_reported():
     """It is cut at the domain's faces, so the run says where and how far."""
-    ev = bar(G.union(BAR, POST)).evaluate(backend=backend, gradients=False)
+    ev = bar(G.union(BAR, POST)).evaluate(backend="numpy", gradients=False)
     assert len(ev.warnings) == 1 and ev.warnings[0] in ev.summary()
     assert "z hi by at least 3 mm (near x, y = 20, 4)" in ev.warnings[0]
     assert not any(f"{face} by" in ev.warnings[0] for face in ("x lo", "x hi", "y lo", "y hi", "z lo"))
@@ -174,9 +172,7 @@ def test_input_that_gave_nan_is_refused(make, says):
         make()
 
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=pytest.mark.skipif(
-    not jig.JaxBackend.is_available(), reason="jax not installed"))])
-def test_a_capsule_of_no_length_is_a_sphere(backend):
+def test_a_capsule_of_no_length_is_a_sphere():
     """A strut whose ends an optimizer brings together, gradients included."""
     y = jig.Param("y", 5.0, (0.0, 10.0))
     strut = G.Capsule((5, 5, 5), (5, y, 5), 3.0)
@@ -187,5 +183,5 @@ def test_a_capsule_of_no_length_is_a_sphere(backend):
                      supports=[jig.Fixed(jig.Region("floor", G.box_between((0, 0, -1), (10, 10, 0.1))))],
                      loads=[jig.Force(jig.Region("top", G.Sphere((5, 5, 7.5), 1.0)), (0, 0, -10.0))],
                      objective=jig.Minimize(jig.Mass()), monitor=[jig.Compliance()])
-    ev = part.evaluate(backend=backend)
+    ev = part.evaluate(backend="numpy")
     assert all(np.isfinite(g).all() for g in ev.gradients.values())

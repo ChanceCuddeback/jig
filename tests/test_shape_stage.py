@@ -20,7 +20,6 @@ from jig.topology import generated_field
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_generative import small_part  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 RNG = np.random.default_rng(7)
 
 
@@ -139,20 +138,6 @@ def test_the_analysis_does_not_see_the_slope_of_a_level_set():
         assert b[k] == pytest.approx(a[k], rel=0.01), k
 
 
-@needs_jax
-def test_bspline_field_on_jax_matches_numpy():
-    import jax.numpy as jnp
-    from jig.backends.jax_backend import JaxOps
-    from jig.expr import EvalContext
-    import jax
-    jax.config.update("jax_enable_x64", True)        # as JaxBackend.prepare does
-    origin, cs = spline.coefficient_grid((0, 0, 0), (12, 10, 10), 2.0)
-    field = G.BSplineField(origin, 2.0, RNG.normal(size=cs))
-    p = RNG.uniform(-3, 15, size=(300, 3))
-    got = field.sdf(EvalContext({}, [], JaxOps()), tuple(jnp.asarray(p[:, i]) for i in range(3)))
-    np.testing.assert_allclose(np.asarray(got), field.evaluate(p), atol=1e-12)
-
-
 # -- analysis of a sampled SDF -------------------------------------------------------
 
 def _part(symmetry=None):
@@ -171,13 +156,12 @@ def _part(symmetry=None):
 BEAM = G.Difference(G.box_between((-5, 2, 2), (45, 8, 8.3)), G.Cylinder((20, 5, 5), 1.7, 20, "y"))
 
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
-def test_run_sdf_is_run_on_the_same_shape(backend):
+def test_run_sdf_is_run_on_the_same_shape():
     """Given the composed SDF at the samples, run_sdf is the ordinary
     finite-cell analysis of that shape: same responses, same peaks."""
     part = _part()
     shape = jig.topology.compose(part, BEAM, 1.0)
-    an = part.to_study(shape).analysis(backend)
+    an = part.to_study(shape).analysis("numpy")
     a = an.run(gradients=False)
     b = an.run_sdf(shape.evaluate(an.discretization.sub_points), shape, gradients=False)
     assert b.wrt == "sdf"
@@ -199,12 +183,11 @@ def _spline_shape(backend, symmetry):
     return ss, ss.design(c) + 0.05 * RNG.normal(size=ss.design(c).size)
 
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
 @pytest.mark.parametrize("symmetry", [None, "y"])
-def test_coefficient_gradients_match_finite_differences(backend, symmetry):
+def test_coefficient_gradients_match_finite_differences(symmetry):
     """(2)-(3) of the design note through the interfaces, every response kind,
     at a generic design (random perturbation, random direction)."""
-    ss, z = _spline_shape(backend, symmetry)
+    ss, z = _spline_shape("numpy", symmetry)
     ev, grads = ss.evaluate(z)
     v = RNG.normal(size=z.size)
     eps = 1e-4
@@ -214,17 +197,6 @@ def test_coefficient_gradients_match_finite_differences(backend, symmetry):
         fd = (up.responses[k] - down.responses[k]) / (2 * eps)
         tol = 1e-3 if "von_mises" in k or "failure" in k else 1e-5
         assert grads[k] @ v == pytest.approx(fd, rel=tol), k
-
-
-@needs_jax
-def test_coefficient_gradients_agree_between_backends():
-    a, z = _spline_shape("numpy", None)
-    b, _ = _spline_shape("jax", None)
-    ea, ga = a.evaluate(z)
-    eb, gb = b.evaluate(z)
-    for k in ea.responses:
-        assert eb.responses[k] == pytest.approx(ea.responses[k], rel=1e-9)
-        np.testing.assert_allclose(gb[k], ga[k], rtol=1e-6, atol=1e-9 * np.abs(ga[k]).max())
 
 
 def test_held_weights_drop_only_the_stress_weight_term():

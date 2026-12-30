@@ -27,7 +27,7 @@ part = jig.Part(
     constraints=[jig.MaxVonMises(ignore_near_bcs=10/3) <= 133, tip_deflection <= 0.6],
     process=jig.Process(min_feature=6.25),
 )
-result = jig.generate(part, check_voxel=1.0)     # backend "auto": numpy + PARDISO if installed, else jax-cg
+result = jig.generate(part, check_voxel=1.0)
 print(result.report())                           # limits as checked on the shape
 jig.realize(result.shape, {}, part.domain).save_stl("bracket.stl")
 ```
@@ -50,7 +50,7 @@ study = jig.Study(
     objective=jig.Minimize(jig.Mass()),
     constraints=[jig.MaxVonMises() <= 133, tip_deflection <= 0.6],
 )
-result = jig.optimize(study, check_voxel=1.0)     # backend "auto": numpy + PARDISO if installed, else jax-cg
+result = jig.optimize(study, check_voxel=1.0)
 print(result.report())                            # limits as checked at 1 mm, tightened if it read over
 jig.realize(study.geometry, result.values, study.domain).save_stl("bracket.stl")
 ```
@@ -73,20 +73,17 @@ The project uses [uv](https://docs.astral.sh/uv/). Python is pinned to 3.13 in
 
 ```bash
 uv sync                                      # core + dev tools (numpy, scipy, scikit-image, pyvista, threadpoolctl, pytest, pytest-cov, pytest-xdist, matplotlib)
-uv sync --extra jax                          # + the JAX analysis backend
-uv sync --extra jax --extra picogk           # + the PicoGK realization backend (untested, see below)
 uv sync --extra pardiso                      # + MKL PARDISO sparse solver, x86-64 Windows/Linux (timings: "Accuracy and limits")
 uv run jig-install-calculix                  # CalculiX 2.24 from conda-forge, for the tests (the first test that needs it runs this)
 
 uv run examples/bracket/bracket.py --quick                       # 4 mm grid, under a minute
-uv run examples/bracket/bracket.py --quick --backend jax-cg      # same study, JAX CG backend
 uv run examples/bracket/bracket.py                               # 1.5 mm grid, checked and corrected at 1 mm, 10-30 min (PARDISO)
 uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5 mm grid, about 1.5 min
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 860 tests (one opens a window: skipped by default)
-uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 9 min on 2 cores, 6 GB of memory
+uv run pytest                                                    # 732 tests (one opens a window: skipped by default)
+uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 5 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
 
@@ -112,78 +109,32 @@ coverage there. The coverage badge is redrawn after every push to `main`
 
 ## Backends
 
-The Study is pure data; backends compute it. Interfaces live in
-`backends/base.py`, and every backend is picked by name or instance:
-
-```python
-jig.available_backends()
-# {'analysis': {'numpy': True, 'jax': True}, 'realization': {'mesh': True, 'picogk': False}}
-
-study.evaluate(values)                                   # default "auto": numpy + PARDISO, else jax-cg, else numpy + SuperLU
-study.evaluate(values, backend="numpy")                  # responses + gradients
-jig.optimize(study, backend=jig.JaxBackend(solver="cg", tol=1e-8))   # options via the instance
-jig.verify(study, result.values, voxel=2.0, backend="numpy")  # cross-check on another backend
-jig.realize(shape, values, domain, backend="picogk", voxel_size=0.2)
-```
-
-`backend="auto"` is the default everywhere (`evaluate`, `analysis`,
-`optimize`, `verify`, `generate`). It picks `numpy` when PARDISO is installed
-(`uv sync --extra pardiso`, x86-64 only), the fastest on every grid
-measured; otherwise `jax-cg` when JAX is installed, which reaches grids
-SuperLU's factor does not fit in memory; otherwise `numpy` with SuperLU.
-`JIG_BACKEND=numpy` (or any backend name) in the environment overrides it. The test suite sets `JIG_BACKEND=numpy`
-(`tests/conftest.py`).
-
-| Kind | Name | Gradients | Notes |
-|---|---|---|---|
-| Analysis | `numpy` | forward-mode duals (`ad.py`) for geometry, hand-written adjoints per response | No optional deps. Sparse direct solve on CPU: PARDISO with the `pardiso` extra, otherwise SuperLU (see "Accuracy and limits"). |
-| Analysis | `jax` | `jax.jacrev` end to end; only the linear solve has a custom VJP | `solver="direct"`: the NumPy backend's sparse solver via `pure_callback`, CPU, exact. Enables float64. JIT compiles once per study (~1 s). |
-| Analysis | `jax-cg` | as `jax` | `JaxBackend(solver="cg")`: matrix-free Jacobi CG, pure JAX, GPU-capable. Raises `SolverError` if a solve does not reach `tol` in `maxiter` iterations. The default when JAX is installed and PARDISO is not. |
-| Realization | `mesh` | n/a | Sampled SDF to STL: marching cubes (default) or `method=` another mesher (below). |
-| Realization | `picogk` | n/a | PicoPie. Not yet run; see "Accuracy and limits". |
-
-The two analysis backends agree to about 1e-10 in values and gradients on
-the bracket (`tests/test_backends.py`). Optimizer paths can still split once
-several variables sit on bounds, because SLSQP amplifies roundoff, but
-they reach the same optimum.
+The Study is pure data; a backend computes it. jig has one of each kind:
+`numpy` for analysis (forward-mode duals for geometry, hand-written adjoints
+per response, a sparse direct solve on the CPU) and `mesh` for realization
+(sampled SDF to STL, with a choice of [meshers](#meshing-methods)). The solve
+uses MKL PARDISO if the `pardiso` extra is installed (x86-64 only), else
+SciPy's SuperLU, which is several times slower and needs more memory (see
+"Accuracy and limits"). The interfaces are in `backends/base.py`; every entry
+point takes `backend=`, a name or an instance, and `JIG_BACKEND` sets the
+default.
 
 ### Speed
 
-`benchmarks/profile_backends.py` times every backend on the example
-bracket. One analysis, in seconds: `numpy` with PARDISO against `jax-cg`
-(16-core Intel CPU, one run per grid):
+One analysis of the example bracket with PARDISO, in seconds (16-core Intel
+CPU, one run per grid, `benchmarks/profile_backends.py`; measured before
+right-hand sides were solved one at a time, which made gradients slower):
 
-| Grid | Elements | Gradients (`optimize`) numpy / jax-cg | No gradients (`verify`) numpy / jax-cg | Density (`generate`) numpy / jax-cg |
+| Grid | Elements | Gradients (`optimize`) | No gradients (`verify`) | Density (`generate`) |
 |---|---|---|---|---|
-| 4 mm | 3,000 | 0.49 / 3.1 | 0.16 / 1.5 | 0.045 / 3.2 |
-| 2.5 mm | 12,288 | 2.1 / 19.6 | 0.88 / 11.8 | 0.38 / 21.7 |
-| 2 mm | 24,000 | 4.1 / 50.7 | 2.0 / 32.7 | 1.2 / 51.8 |
-| 1.5 mm | 60,480 | 14.7 / 148 | 8.1 / 75 | 6.3 / 138 |
-| 1.25 mm | 98,304 | 28.6 / 255 | 19.0 / 93 | 15.2 / 251 |
-| 1 mm | 192,000 | 78 / 777 | 72 / 373 | 70 / 588 |
+| 4 mm | 3,000 | 0.49 | 0.16 | 0.045 |
+| 2.5 mm | 12,288 | 2.1 | 0.88 | 0.38 |
+| 2 mm | 24,000 | 4.1 | 2.0 | 1.2 |
+| 1.5 mm | 60,480 | 14.7 | 8.1 | 6.3 |
+| 1.25 mm | 98,304 | 28.6 | 19.0 | 15.2 |
+| 1 mm | 192,000 | 78 | 72 | 70 |
 
-The `numpy` columns were re-measured after its adjoints were batched into
-one solver call and dropped from runs without gradients; the `jax-cg`
-columns are from the earlier run. The two agree to 1e-10 (largest relative
-difference of any response or peak, every grid). Other jobs shared the machine during this run and slowed
-`jax-cg` more than PARDISO: on an idle machine `jax-cg` took 8.2, 55 and
-245 s with gradients at 2.5, 1.5 and 1 mm, still 2-3 times PARDISO's
-loaded times. PARDISO fits the 1 mm grid in memory; SciPy's SuperLU with
-the old minimum-degree ordering ran out of memory (32 GB) at 1.25 mm.
-Without the `pardiso` extra, `jax-cg` is the default because matrix-free CG
-does not factorize, so memory is no limit.
-
-```bash
-uv run benchmarks/profile_backends.py                          # all backends, 8 to 2.5 mm
-uv run benchmarks/profile_backends.py --backends numpy jax-cg --voxels 2 1.5 --repeats 1
-uv run benchmarks/profile_backends.py --profile jax-cg --mode density   # cProfile hotspots
-```
-
-**How one geometry graph serves both:** shape nodes never call NumPy or JAX.
-They call `ctx.ops.sqrt`, `ctx.ops.smin` and so on (`ops.py`), and each
-backend supplies its own `Ops`. Arithmetic works on both value types.
-
-**Adding a response** is one method, which runs on every backend:
+**Adding a response** is one method:
 
 ```python
 @dataclass(eq=False)
@@ -204,8 +155,8 @@ class TipTemperature(jig.Response, kind="mypackage.TipTemperature"):
 It returns its value and its partial with respect to each state or
 material field it reads. jig solves the adjoints, all responses in one
 call, and chains them to design parameters or densities. jig's own stress
-and displacement responses have a version per backend instead
-(`@NumpyBackend.implements`, `@JaxBackend.implements`), for speed.
+and displacement responses are registered with the backend instead
+(`@NumpyBackend.implements`), for speed.
 
 If your response is the largest value of an element field, say which with
 `peak_of = "temperature"`: the [viewer](#the-viewer) then colours that field
@@ -214,7 +165,7 @@ up to your limit, with red above it.
 ### Adding a physics
 
 A study's physics are plug-ins, jig's own included: linear elasticity,
-heat conduction and the flow models use the interface in
+heat conduction and surface pressure use the interface in
 [`physics/base.py`](src/jig/physics/base.py) that yours does. A physics is
 
 | You write | What it is |
@@ -228,8 +179,7 @@ A linear field equation needs no `solve` or `vjp`: `jig.LinearVoxelSolver`
 has both, and takes the element matrices and the conditions.
 [`examples/custom_physics`](examples/custom_physics/) adds electrical
 conduction this way in about 60 lines, then sizes a busbar for voltage drop
-and stress together. A physics without a solve can be written as one JAX
-function (`jig.physics.autodiff.AutodiffSolver`).
+and stress together.
 
 * jig orders the physics so that each runs after the states it reads, and
   runs the `vjp`s in reverse, so gradients through a chain are exact
@@ -241,8 +191,6 @@ function (`jig.physics.autodiff.AutodiffSolver`).
   on the part's surface, subclass `jig.SurfaceFilm` or `jig.SurfacePressure`
   and return its values: jig supplies the area and its derivatives. Its
   `on_mesh` returns them at points of the surface, for the body-fitted check.
-  For other coolant correlations, subclass `jig.CoolantChannel` and override
-  `film` and `pressure_drop`. Both models use them.
 * A condition must be one its physics reads. One that names
   `HeatConduction` but is none of its kinds is refused, not left out.
 * Studies that use your classes save to JSON and load again. For `jig-run`
@@ -475,7 +423,7 @@ uv run jig-run examples/bracket_generative/out/mass/part.json --voxel 5 --maxite
 | `--check-voxel MM` | Re-analyse the result on this grid: `generate`'s shape check, or `verify` for a study. |
 | `--validate MM` | A part only: the element size of the body-fitted check (`generate(validate=...)`), which analyses the returned shape on 10-node tetrahedra and judges it on that. On by default at half the analysis voxel. |
 | `--no-validate` | A part only: skip the body-fitted check. |
-| `--backend` | `auto` (default), `numpy`, `jax`, `jax-cg`. |
+| `--backend` | `auto` (default), or a backend of your own. |
 | `--maxiter N` | Optimizer iterations; default: the driver's own (200 for `generate`, 40 per round for `optimize`). |
 | `--out DIR` | Default `out/<name>`. Gets `part.json` or `study.json`, the design (`shape.json` or `values.json`), `result.json`, an STL, and the recorded run in `runs/`. |
 | `--view` | Open `jig-view` on the run in its own window. |
@@ -634,16 +582,16 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 
 | Layer | File | Notes |
 |---|---|---|
-| Ops | `ops.py` | The array functions geometry is written against; `NumpyOps` (dual numbers) and `JaxOps`. |
+| Ops | `ops.py` | The array functions geometry is written against; `NumpyOps` (dual numbers). |
 | Autodiff | `ad.py` | Forward-mode dual numbers on NumPy, used by the `numpy` backend. Cost is O(params x points), which fits CAD. |
 | Parameters | `expr.py` | `Param`, `Const`, and arithmetic. Every node serializes to JSON. Params are shared by name. |
 | Geometry | `geometry.py` | Sphere, Box (rounded), Cylinder, Capsule, Union/Difference/Intersection with `blend`, Offset, Shell, `Revolve` (a turned profile), `Sweep` and `RectSweep` (round and rectangular channels along a path), `PolarArray`, `Gyroid`, `SampledField` (a gridded distance field, used for generated designs). |
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
-| Physics interface | `physics/base.py`, `physics/linear.py`, `physics/autodiff.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py`, `coolant.py` and `loads.py`. See "Adding a physics". |
-| Flow models | `physics/surface.py`, `correlations.py`, `coolant.py`, `nozzle.py`, `loads.py` | The area of the part's own surface, and what acts on it: films, pressure, coolant channels, a nozzle's gas. See "Flow models". |
+| Physics interface | `physics/base.py`, `physics/linear.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py` and `loads.py`. See "Adding a physics". |
+| Surface conditions | `physics/surface.py`, `loads.py` | The area of the part's own surface, and what acts on it: films and pressure. See "Films and pressure on the surface". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
 | Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` (or `>=`) builds a `Constraint`; the limit can have any sign or be 0, and one response can have several (`sag <= 0.1`, `sag >= 0.05`). Violations and `check_tol` are fractions of the limit, or for a limit of 0 amounts in the response's unit (0.02 is 0.02 N for a clamp force). Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
-| Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `jax_backend.py`, `mesh.py`, `picogk.py`. |
+| Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `mesh.py`, `contour.py` (dual contouring). |
 | Study | `study.py` | Declarative bundle. Regions are shapes, not face IDs, so they survive topology changes. Supports a mirror-symmetry plane (checked: see "Symmetry"). `inclusions` holds fixed bodies of a stiffer material, bonded in: `Inclusion("insert", shape, jig.materials.BRASS_C36000)` for a heat-set insert. They take the part's elasticity scaled to their modulus, and are left out of its mass and stress ([theory §5.5](docs/theory.md#55-inclusions)). |
 | Optimizer | `optimize.py` | SLSQP on normalized variables. Runs in rounds with stress-aggregate recalibration; the scales live on the `Analysis`, so studies are never modified. With `check_voxel`, checks the optimum on a finer grid and tightens any limit it reads over (theory §10.2, (12.2)). `verify()` re-analyses a design on another grid. |
 | Interfaces | `interfaces.py`, `fasteners.py` | `Part`, `BoltHole`, `HeatSetInsert`, `LoadPad`, `KeepOut`, `KeepIn`, `Process`. Each interface compiles to required solid, required void, supports and loads. A `BoltHole` sizes its boss, seat and clear path from a `Fastener`: ISO socket, button, countersunk (a 90° cone, head flush with the seat) or hex head, an optional ISO 7089 washer, and the tool's diameter and reach (a hex head clears a drive socket, not just the head). `size="M6"` alone is a socket-head screw. With `stiffness` (the bolt's axial stiffness, e.g. `Fastener("M6").axial_stiffness(grip=8)`, VDI 2230) and `preload`, the bolt is a spring on the seat holding the face to the wall, and `tension()` and `clamp()` give its tension and the face's remaining clamp force, to limit against the bolt's `proof_load("8.8")` and a residual clamp. Generated shapes are cut to the domain box, so faces on its walls (mating faces) come out flat. A `HeatSetInsert` (diameter and length from the insert's datasheet) cuts its pilot hole, puts a brass inclusion in it, and either holds the part at its screw (a mount) or carries a force and moment in through it; `preload` adds the screw's tension, and `pull_out()` and `torque_out()` are the responses to limit against the insert's rating ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)). A `LoadPad` takes one force or one per load case, an optional moment, and an optional point the load acts at (`about`). |
@@ -964,7 +912,7 @@ study = jig.Study(
   heat source off from every `Convection` and `FixedTemperature`.
 * A `Convection` with an `area` is spread over its region's nodes and stays
   there. Without one it acts on the part's own surface inside the region, and
-  follows it as the design changes (shapes only, see "Flow models").
+  follows it as the design changes (shapes only, see "Films and pressure on the surface").
 * `jig.Thermal(..., strength=((20, 1.0), (200, 0.87), (400, 0.67)))` says how
   much strength is left at each temperature (°C), and `MaxFailureIndex` uses
   it ([theory §8.8](docs/theory.md#88-strength-that-falls-with-temperature)).
@@ -985,98 +933,28 @@ Errors against closed forms, on the voxel grid unless noted
 | Linear temperature through a held bar's depth, peak stress | −8.3% at 4 voxels deep, −5.4% at 8 |
 | Body-fitted check: conduction and thermal stress against CalculiX | 5e-6 °C of 22 °C; 7e-7 of the peak |
 
-### Flow models
+### Films and pressure on the surface
 
-Coolant, hot gas and pressure act on the surface the design has, so the
-channels and the contour themselves can be design variables
-([theory §3.9 to §3.12](docs/theory.md#39-films-and-pressure-on-the-parts-own-surface)):
-
-```python
-gas = jig.Gas("burnt gas", gamma=1.2, molar_mass=23.0, viscosity=9e-5, prandtl=0.6)
-nozzle = jig.Nozzle(bore, gas, chamber_pressure=0.4, chamber_temperature=2900.0, axis="x")   # MPa, °C
-water = jig.Fluid("water", density=988.0, viscosity=5.5e-4, conductivity=0.64, specific_heat=4180.0)
-study = jig.Study(
-    ...,
-    conditions=[
-        jig.NozzleHeat(nozzle, wall_temperature=100.0, throat_curvature=10.0),
-        jig.NozzlePressure(nozzle),
-        jig.CoolantChannel("water", around_channel, path, water, mass_flow=0.1, inlet_temperature=20.0),
-        jig.Pressure(manifold, 1.5),                     # MPa, or a jig.Profile along an axis
-        jig.AeroPressure(fin, cp=-0.6, speed=80.0),      # your pressure coefficient
-    ],
-    constraints=[jig.CoolantPressureDrop("water") <= 0.1, jig.CoolantOutletTemperature("water") <= 60.0],
-)
-```
-
-| Condition | Model |
-|---|---|
-| `CoolantChannel` | One-dimensional flow along `path`, solved together with the wall: bulk temperature, pressure, and a film from Gnielinski's and Petukhov's correlations. The channel's area and perimeter are read off the shape |
-| `NozzleHeat`, `NozzlePressure` | One-dimensional isentropic flow from the contour; Bartz's film coefficient, or a pipe-flow one |
-| `Pressure`, `AeroPressure` | A pressure you give; a pressure coefficient times the dynamic pressure |
-| `Convection` without `area` | A film coefficient you give |
-
-**A nozzle from its thrust.** `NozzleContour.for_thrust` works out the bore from
-the gas, the pressures and the thrust, without an optimizer
-([theory §3.12](docs/theory.md#312-thrust-and-a-contour-from-it)):
+A film or a pressure acts on the surface the design has, and follows it as
+the design changes
+([theory §3.9](docs/theory.md#39-films-and-pressure-on-the-parts-own-surface)):
 
 ```python
-c = jig.NozzleContour.for_thrust(500.0, gas, chamber_pressure=2.0, chamber_temperature=2900.0,
-                                 ambient=0.101325, characteristic_length=1000.0)   # N, MPa, °C, mm
-c.throat_radius, c.exit_radius, c.expansion          # 7.59 mm, 14.4 mm, 3.59
-c = dataclasses.replace(c, exit_radius=jig.Param("exit", c.exit_radius, bounds=(13.0, 16.0)))
-line = c.points(exit_at=120.0)                       # (x, radius) corners, for Revolve and Sweep
-constraints = [jig.Thrust(nozzle) >= 500.0]          # N, read off the shape
+conditions=[
+    jig.Pressure(manifold, 1.5),                     # MPa, or a jig.Profile along an axis
+    jig.AeroPressure(fin, cp=-0.6, speed=80.0),      # your pressure coefficient, m/s
+    jig.Convection(fins, coefficient=80.0, ambient=25.0),    # W/(m² K), °C
+]
 ```
 
-* The exit lets the gas out at the ambient pressure, which gives the most
-  thrust for the gas burnt. In vacuum you give the `expansion` ratio.
-* You give the characteristic length: the chamber's volume over the throat's
-  area, which your propellants need to burn. jig does not model combustion.
-* The diverging part is a 15° cone, or with `bell=0.8` the wall of most thrust
-  at 80% of that cone's length, from the axisymmetric flow in it (Rao's method,
-  [theory §3.13](docs/theory.md#313-the-bell-the-diverging-wall-of-most-thrust)).
-  At an expansion of 14 that bell gives 1.0% more thrust in vacuum than the
-  cone. Below about 6 it gives less than the cone, and only saves length.
-* For a bell, pass `c.flow_factor` to `Thrust(nozzle, ambient, factor=...)`: what
-  the flow in the bell gives over what its areas alone would, 0.986 to 0.992.
-  The optimizer stretches the bell with the radii, and does not reshape it.
-* Any dimension can be a `Param`; walls and channels built on `points` follow.
-  The exit must stay in one plane, the end of the nozzle's region or of the
-  domain, for every design.
-* `Thrust` leaves out friction, incomplete combustion and separation, so the
-  real thrust is lower.
-
-* **Outside a model's range, the run says so.** The optimizer's log and report
-  say what was outside its range: a Reynolds number in the
-  transition, a bulk temperature past the fluid's, a nozzle whose flow would
-  separate, a channel region that reaches out of the part. They are in
-  `Evaluation.warnings` too.
-* **Regions select, the shape decides.** A channel's `region` must enclose the
-  channel and no other empty space, for every design within the bounds.
-* **The body-fitted check** (`jig.validate`) has the same flow models on its own
-  mesh. It reads areas from sections of the exact shape, not from voxels, so
-  use it to settle the peak stress of a cooled wall. It shares the
-  correlations, so it cannot confirm those.
-
-Errors (value / reference − 1; details in
-[theory §13.1](docs/theory.md#131-verified-in-tests)):
+The region selects where, the shape decides how much. The body-fitted check
+(`jig.validate`) applies them to its own mesh's faces: use it to settle the
+peak stress of a wall under pressure or heat.
 
 | Case | Error |
 |---|---|
 | Thick tube under pressure: work of the pressure, against Lamé | −2.2% at 1 mm, −1.0% at 0.5 mm |
 | The same tube between a hot and a cold film: bore temperature | within 1 °C of 392 °C |
-| Coolant: heat taken up against heat put in | below 1e-8 |
-| Coolant: pressure drop in a 6 mm bore, against the correlation | −4.2% at 2 mm, within 0.4% at 1 mm; body-fitted, within 0.05% |
-| Nozzle wall pressure, against JPL's measurement | within 1% before the throat, up to +39% just past it, within 6% downstream |
-| `Thrust` of a nozzle sized for 500 N, off the grid, against the closed form | +0.8% at 4 mm, +0.2% at 2 and 1 mm (throat radius 7.6 mm); with an 80% bell +0.4%, 0.0% and −0.3%; body-fitted, +0.1% (cone) and −0.3% (bell) at any element size |
-| The bell's wall angle at the exit, 80% at expansion 14, against the chart in NASA SP-125 | 9.4° for 9.8° |
-| Bartz's film coefficient, against the same nozzle | +21% to +116%, +44% at the peak |
-| Pipe-flow film coefficient, the same | −10% to +78%, +16% at the peak |
-
-The correlations, not the grid, set the accuracy. Bartz's reads high, so
-a wall sized with it is colder in service than computed. Set `factor` if you
-have a measurement. No complete cooled chamber has been
-compared with a test.
 
 ## Examples
 
@@ -1119,14 +997,6 @@ returned its first, heaviest round. Its README has the grid study.
 
 [custom_physics](examples/custom_physics/) adds a physics jig does not have,
 electrical conduction, and sizes a busbar with it.
-
-[cooled_nozzle](examples/cooled_nozzle/) starts from a thrust of
-100 N at 16 km altitude, works out the bore and its bell from it, and sizes
-the wall and the water channels around it, 0.236 to 0.185 kg for the half
-chamber at 1 mm. Its thrust, temperature and pressure drop hold on finer
-grids. Its failure index scatters there, 0.792 at 1 mm against a limit of 0.8
-and 0.901 at 0.8 mm, and the body-fitted check settles it at 0.763. Its
-README has the details.
 
 ## Accuracy and limits (v0.3)
 
@@ -1278,79 +1148,49 @@ README has the details.
 * **Heat is steady, linear conduction.** There is no radiation, no
   transient, and conductivity, expansion and stiffness do not change with
   temperature. Strength does, if the material has a table.
-* **Flow is one-dimensional and from correlations**, with the errors in
-  "Flow models". jig computes no flow field: no entry length, boiling, film
-  cooling, shocks or external aerodynamics (`AeroPressure` takes your
-  coefficient). Conditions on the surface need a shape, so `generate` cannot
-  place a cooling channel.
+* **jig computes no flow.** You give the film coefficient and the pressure
+  coefficient. Conditions on the surface need a shape, so `generate` cannot
+  design a pressurised wall.
 * **The peak stress on a heated or pressurised curved surface scatters** from
-  grid to grid, because it is read in voxels that hold little material: 0.78
-  to 0.90 in failure index on the cooled nozzle, where the body-fitted check
-  reads 0.764 and 0.763 at two element sizes. Judge such a peak on that check.
+  grid to grid, because it is read in voxels that hold little material. Judge
+  such a peak on the body-fitted check.
 * **There is no buckling, fatigue, vibration or plasticity.** Reports say
   so under every verdict (`[NOT CHECKED]`). A slender member in compression
-  can buckle well below its stress limit: check it by hand. The hot wall of a real rocket
-  chamber yields on every firing; jig reports a failure index above 1 and
-  cannot say how many firings it lasts.
+  can buckle well below its stress limit: check it by hand.
 * **Thermal stress converges slowly where the temperature varies**, at
   first order on the voxel grid (table in "Heat and thermal stress"). The
   body-fitted check does not have this error.
 * Units are a convention (mm, N, MPa, kg/m^3) and are not enforced yet.
-* The PicoGK backend has not been run. PicoPie documents its booleans, mesh
-  and STL calls but not how to build Voxels from an implicit or a mesh.
-  `backends/picogk.py` probes likely entry points and, if none fit, raises
-  an error listing what PicoPie offers.
 
 ## Roadmap
 
-1. **Generative: finer grids.** Stress-constrained generation works (see the
-   [generative example](examples/bracket_generative/)) but needs members at least ~3 voxels thick for the density model
-   to read stress faithfully. Finer grids need item 3.
-2. **Stress fidelity:** surface stress recovery for shapes is done (v0.2).
-   Next: the same for the density model, so the generative model reads
-   stress closer to its shape; and distributed coupling instead of clamped
-   faces (bolt springs are done, but the face is still clamped, and
-   `ignore_near_bcs` steps around its edge's singularity).
-3. **Speed:** a multigrid preconditioner for the JAX `cg` solver. Jacobi
-   CG needs more iterations as grids grow: from 2.5 mm to 1 mm the bracket
-   has 16 times the elements and a gradient-free run takes 27 times as long
-   (3.6 s to 99 s on an idle machine). Today PARDISO's direct solve is 3 to
-   10 times faster ("Speed" above); CG needs a preconditioner, then GPU
-   runs, to compete, and to reach grids a direct factor cannot fit.
-4. **Manufacturability constraints:** overhang angle for LPBF (Langelaar's
-   AM filter), trapped-powder volume, build envelope. Minimum feature size
-   already comes from the density filter radius.
-5. **More interfaces:** arbitrary hole axes, contact at bolted faces (so a
-   joint can open), threaded holes and captive nuts, bearing seats,
-   relieved mating faces with machining stock, supports that differ
-   between load cases.
-6. **Smooth surfaces at fixed features:** generated material meets bolt
-   bosses, load pads and insert bosses in a rough surface, and the checked
-   peak there moves as the check grid is refined. A fillet of fixed radius
-   was the plan. Tried at 2 and 3 mm on the saved brackets and motor mount,
-   it lowered no peak clearly: the density filter already makes these joins
-   shallow, so a ball of that size fills little
-   ([design note](docs/design/fillets.md)). What is left is the surface's
-   roughness, the shape stage's subject (theory §13.3, P8). Blurring the finished
-   surface was tried and shelved (branch `shelved-smoothing`): the
-   exported shape was then not the one optimized, and a strong blur
-   thinned a strut.
+jig is for **printed, bolted brackets**: state what the part must do, get a
+shape, and a verdict on it that can be trusted. In order:
+
+1. **A trustworthy verdict.** Peak stress at concave fillets on the voxel
+   grid (it reads up to 20% high there), then a linear buckling check.
+2. **Joints.** Bolt slip, bearing under the head, the joint opening; then
+   contact at bolted faces, threaded holes and captive nuts, supports that
+   differ between load cases, and distributed coupling instead of clamped
+   faces.
+3. **Printing.** Overhang limits and the build direction; the strength of
+   PLA and nylon prints by orientation.
+4. **Tests on printed parts.** No number in jig has met a physical test yet.
+5. **Speed and finer grids.** A multigrid preconditioner for conjugate
+   gradients, to reach grids a direct factor cannot fit, on ordinary
+   computers. The density model reads stress faithfully only in members about
+   3 voxels thick or more.
+6. **Smooth surfaces at fixed features.** Generated material meets bolt bosses
+   and load pads in a rough surface, and the checked peak there moves as the
+   check grid is refined. Fillets of fixed radius lowered no peak
+   ([design note](docs/design/fillets.md)); the shape stage's subject (theory
+   §13.3, P8).
 7. **Generate, then refine:** fit capsules and plates to a generated layout
    and hand it to the parametric optimizer for exact sizing.
-8. **More physics**, as plug-ins of one interface ([design
-   note](docs/design/multiphysics.md)). Steady conduction, thermal stress and
-   reduced flow models (coolant channels, a nozzle's pressure and heat flux,
-   pressure loads) are done. Next: 3D laminar flow with heat transfer for heat exchangers; then
-   compressible and external flow through an external adjoint solver. Modal
-   analysis (first frequency) fits the same interface.
-9. **Field-driven geometry:** lattices and TPMS whose thickness follows the
-   stress field. PicoGK is strong here.
-10. **Optimizers:** CMA-ES or Bayesian optimization for discrete choices,
-   NSGA-II for Pareto fronts.
-11. **Live viewer and job service** on the run events: a browser viewer
-    (WebGL) fed by a job API that streams `encode`d events over websockets
-    ([docs/icd.md](docs/icd.md) §11).
-12. **Units** via `pint` and a schema for the JSON format, so other tools
-    (or LLMs) can author parts and studies.
+8. **Units** via `pint` and a schema for the JSON format, so other tools
+   (or LLMs) can author parts and studies.
 
-License: Apache-2.0, matching PicoGK.
+Rocket nozzles, coolant channels, the JAX and PicoGK backends were removed to
+focus on this; commit `9f40958` has them.
+
+License: Apache-2.0.

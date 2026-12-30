@@ -9,11 +9,8 @@ import pytest
 
 import jig
 from jig import geometry as G
-from jig.backends import JaxBackend
 from jig.physics.surface import SurfaceMeasure
 
-needs_jax = pytest.mark.skipif(not JaxBackend.is_available(), reason="JAX not installed")
-BACKENDS = ["numpy", pytest.param("jax", marks=needs_jax)]
 
 E, NU, K = 70_000.0, 0.3, 10.0
 MAT = jig.Material("test alloy", E, NU, 2700.0, 200.0, thermal=jig.Thermal(K, 20e-6))
@@ -129,12 +126,11 @@ def test_pressurised_cooled_tube_converges_to_the_closed_forms():
     assert abs(errors[0]) < 0.06 and abs(errors[1]) < 0.6 * abs(errors[0]), errors
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_gradients_of_pressure_and_films(backend):
+def test_gradients_of_pressure_and_films():
     """The bore moves, and with it the pressure and the film on it; thermal
     stress couples the two."""
     a = jig.Param("a", 10.0, bounds=(8.0, 12.0))
-    check_gradients(tube(2.0, a).analysis(backend))
+    check_gradients(tube(2.0, a).analysis("numpy"))
 
 
 def test_body_fitted_check_agrees():
@@ -250,18 +246,17 @@ def glowing(physics):
                      conditions=[jig.FixedTemperature(wall, 0.0)], physics=physics)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_several_physics_feed_conduction_and_elasticity(backend):
+def test_several_physics_feed_conduction_and_elasticity():
     """A bar heated evenly inside, q L^2 / 2k at its far end, by two physics
     that each put in half; and the body force they add."""
     an = glowing([Glow(power=0.004), Ember(power=0.006), jig.Elasticity(stress_free_temperature=0.0)]
-                 ).analysis(backend)
+                 ).analysis("numpy")
     ev = check_gradients(an)
     assert ev.responses["mean_temperature[tip]"] == pytest.approx(1000 * 0.01 * 40 ** 2 / (2 * K), rel=0.02)
     volume = ev.responses["mass"] / (2700e-9)
     assert ev.responses["hold"] == pytest.approx(0.01 * volume, rel=1e-6)
     one = glowing([Glow(power=0.01), jig.Elasticity(stress_free_temperature=0.0)]).evaluate(
-        {"b": ev.values["b"]}, gradients=False, backend=backend)
+        {"b": ev.values["b"]}, gradients=False, backend="numpy")
     for k, v in one.responses.items():
         assert v == pytest.approx(ev.responses[k], rel=1e-9), k
 

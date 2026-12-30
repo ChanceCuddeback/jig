@@ -17,7 +17,6 @@ from jig.physics.discretize import remote_nodal_forces
 
 from bracket import build_study  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 DOWN, SIDE = (0.0, 0.0, -100.0), (0.0, 40.0, 0.0)
 
@@ -231,28 +230,6 @@ def test_shape_gradients_with_two_cases_match_finite_differences():
             assert g[i] == pytest.approx(fd, rel=2e-3, abs=1e-9 * abs(ev.responses[lab])), (lab, p.name)
 
 
-@needs_jax
-@pytest.mark.parametrize("solver", ["direct", "cg"])
-def test_jax_matches_numpy_with_two_cases(solver):
-    study = two_case_bracket()
-    a = study.evaluate(backend="numpy")
-    b = study.evaluate(backend=jig.JaxBackend(solver=solver))
-    for k, v in a.responses.items():
-        assert b.responses[k] == pytest.approx(v, rel=1e-8), k
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-6,
-                                   atol=1e-9 * np.abs(a.gradients[k]).max())
-        if k in a.peaks:
-            assert b.peaks[k] == pytest.approx(a.peaks[k], rel=1e-8), k
-    np.testing.assert_allclose(b.fields["von_mises"], a.fields["von_mises"], rtol=1e-7)
-    part = cantilever({"down": DOWN, "side": SIDE}, monitor=two_case_monitor()).to_study()
-    rho = generic_rho(part)
-    a, b = part.analysis("numpy").run_density(rho), part.analysis(jig.JaxBackend(solver=solver)).run_density(rho)
-    for k, v in a.responses.items():
-        assert b.responses[k] == pytest.approx(v, rel=1e-8), k
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-6,
-                                   atol=1e-9 * np.abs(a.gradients[k]).max())
-
-
 # -- declarations and refusals ----------------------------------------------------------
 
 def test_case_labels():
@@ -324,15 +301,13 @@ def test_motor_mount_example_builds_and_analyses():
 
 # -- batched adjoint solves --------------------------------------------------------------
 
-@pytest.mark.parametrize("backend", ["numpy", pytest.param("jax", marks=needs_jax)])
-def test_every_adjoint_is_solved_in_one_call(backend, monkeypatch):
+def test_every_adjoint_is_solved_in_one_call(monkeypatch):
     """Two load cases and six responses: one solve for the cases, then one
     for every response's adjoints together; without gradients, none."""
     from jig.physics.fem import LinearElastic
     part = cantilever({"down": DOWN, "side": SIDE}, monitor=two_case_monitor()).to_study()
-    an = part.analysis(backend if backend == "numpy" else jig.JaxBackend())
+    an = part.analysis("numpy")
     rho = generic_rho(part)
-    an.run_density(rho)   # compiles, for JAX
     shapes = []
     solve_rhs = LinearElastic.solve_rhs
     monkeypatch.setattr(LinearElastic, "solve_rhs",
@@ -340,10 +315,9 @@ def test_every_adjoint_is_solved_in_one_call(backend, monkeypatch):
     an.run_density(rho)
     assert len(shapes) == 2, shapes
     assert shapes[0] == (2, an.discretization.ndof)
-    if backend == "numpy":
-        shapes.clear()
-        an.run_density(rho, gradients=False)
-        assert len(shapes) == 1, shapes
+    shapes.clear()
+    an.run_density(rho, gradients=False)
+    assert len(shapes) == 1, shapes
 
 
 def test_state_partials_come_back_with_an_explicit_one():

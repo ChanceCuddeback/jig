@@ -324,7 +324,7 @@ class Discretization:
         sub-cell half a sub-cell inside the surface is 7/8 full.
 
         ``shift`` moves the ramp out by ``shift * w``; stress samples use 1, so
-        a point on the surface counts fully.  The JAX backend mirrors this.
+        a point on the surface counts fully.
 
         This is adapted from the finite cell method, whose sharp 0/1
         indicator is not differentiable in the design parameters (theory

@@ -158,11 +158,8 @@ def optimize(study: Study, rounds: int = 3, maxiter: int = 40, ftol: float = 1e-
              check_rounds: int = 2, check_tol: float = 0.02) -> OptResult:
     """Minimize the study's objective subject to its constraints.
 
-    ``backend`` picks the analysis backend by name (``"numpy"``, ``"jax"``,
-    ``"jax-cg"``) or instance (``JaxBackend(solver="cg")``).  The default,
-    ``"auto"``, is ``numpy`` when PARDISO is installed, else ``jax-cg`` when
-    JAX is, else ``numpy`` (``$JIG_BACKEND`` overrides it).  Results do not depend on it beyond
-    solver tolerance.
+    ``backend`` picks the analysis backend by name or instance.  The default,
+    ``"auto"``, is ``numpy``, jig's own (``$JIG_BACKEND`` overrides it).
 
     ``on_event`` is a listener or a list of listeners (``jig.events``,
     ``docs/icd.md``): each is called with every event of the run, such as one

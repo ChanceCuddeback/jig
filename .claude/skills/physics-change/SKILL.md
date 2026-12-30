@@ -25,8 +25,6 @@ holds (or the documents say what changed).
   partials with respect to the model fields (`vol`, `scale`, `ws`), and the
   chain to design variables happens outside (theory §5.5, §6, §9.4). Do not
   let physics code see design parameters.
-* Change NumPy and JAX together; the JAX `_forward` mirrors the fill function
-  and must stay identical.
 * Anything that is solver state (scales, caches) lives on the `Analysis`,
   never on the user's declarations.
 

@@ -139,19 +139,6 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $A_{ek},\ \mathbf A_{ek}$ | Area of the part's own surface in sub-cell $(e,k)$, and the same as a vector into the material (§5.6) |
 | $\Delta_{\mathbf c},\ \hat\alpha$ | Jump of the fill across sub-cell corner $\mathbf c$ (a vector); the fill of any material, $\alpha^{\text{p}} + \beta$ (5.7) |
 | $p_\Gamma,\ \mathbf f_\Gamma,\ C_p$ | Pressure on the surface, its nodal forces, pressure coefficient (3.10) |
-| $b(s),\ b_i,\ e_j$ | Coolant: bulk temperature along the path, its mean over station $i$, its value at station edge $j$ (§3.10) |
-| $\dot m,\ c_p,\ \mu,\ k_f,\ \varrho_f$ | Mass flow, specific heat, viscosity, conductivity and density of a coolant or gas |
-| $A_i,\ P_i,\ d_i,\ \Delta s$ | Open area, wetted perimeter, hydraulic diameter $4A_i/P_i$ and length of station $i$ |
-| $\mathrm{Re},\ \mathrm{Pr},\ \mathrm{Nu},\ \mathrm{St},\ f_D$ | Reynolds, Prandtl, Nusselt and Stanton numbers; Darcy friction factor |
-| $S_{i,ek}$ | Share of sub-cell $(e,k)$ in coolant station $i$ |
-| $N_i,\ W,\ y_i$ | Transfer units of a station, $\dot m c_p$, and the station's sum of film conductance times wall temperature (3.12) |
-| $\mathbf D,\ \mathbf M_c$ | Film conductance between nodes and stations, and the coolant's march as a matrix (3.14) |
-| $M,\ \gamma,\ p_0,\ T_0,\ c^*$ | Mach number, ratio of specific heats, stagnation pressure and temperature (K), characteristic velocity (§3.11) |
-| $A_t,\ d_t,\ r_c$ | Throat area, its diameter, the contour's radius of curvature there |
-| $A_{\text{ex}},\ R_{\text{ex}},\ M_{\text{ex}},\ p_{\text{ex}},\ \theta_{\text{ex}}$ | Nozzle exit: area, radius, Mach number, pressure, the wall's angle to the axis (§3.12) |
-| $F,\ C_u,\ \lambda_\theta,\ \varepsilon$ | Thrust, its momentum part over $p_0A_t$, the divergence loss, $A_{\text{ex}}/A_t$ (3.17) |
-| $R_t,\ L,\ \theta_c,\ L^*$ | Throat radius, length from throat to exit, converging cone's angle, characteristic length of the chamber (§3.12) |
-| $\mu,\ \nu,\ W;\ B,\ D,\ E$ | In §3.13 only: Mach angle, Prandtl–Meyer angle, speed over the throat's sound speed; the arc's end, the start of the control surface, the exit's lip |
 | $\varphi(\Theta)$ | Fraction of the strength left at temperature $\Theta$ (§8.8) |
 
 ---
@@ -531,8 +518,7 @@ on thread scheduling would make runs unrepeatable. Every
 adjoint solve reuses the factors, all of them in one call (§7.4). PARDISO
 takes the columns of that block one at a time: its reproducible mode holds
 for one right-hand side, while the way it splits a block, and so the last
-bits, depends on the number of threads. The JAX backend offers the same
-direct path (host callback), or Jacobi-preconditioned CG.
+bits, depends on the number of threads.
 
 **Memory: single precision and out of core.** The factor fills in faster
 than the grid grows (nested dissection on a 3D grid: $O(n^{4/3})$ entries for
@@ -609,8 +595,7 @@ $$
 $$
 
 The cost of a case is a back-substitution, not a factorization. The direct
-solvers take all $n_\ell$ right-hand sides in one call; JAX's CG runs once
-per case. A study whose loads name no case has $n_\ell = 1$, and with one case
+solvers take all $n_\ell$ right-hand sides in one call. A study whose loads name no case has $n_\ell = 1$, and with one case
 the code takes exactly the single-vector path, so its results are bitwise
 those of a study without cases.
 
@@ -747,287 +732,6 @@ input `force_input` (N), and heat can be put into conduction as `heat_input`
 (mW). Any physics may provide either. They are summed, and the sum is added
 to $\mathbf f$ in §3.4 or $\mathbf q$ in (3.9).
 
-### 3.10 Coolant channels
-
-A `CoolantChannel` is a one-dimensional flow along a given polyline, coupled
-to conduction in the wall around it. With $s$ the distance along the path,
-
-$$
-\dot m c_p\,\frac{\mathrm db}{\mathrm ds} = \oint_{\text{wall}(s)} h_f\,(\Theta - b)\,\mathrm d\ell,
-\qquad
-\frac{\mathrm dp}{\mathrm ds} = -\frac{f_D}{d}\,\frac{\dot m^2}{2\varrho_f A^2},
-\tag{3.11}
-$$
-
-and the wall sees a film $h_f$ at the temperature $b(s)$. Conduction along
-the coolant is neglected. The film coefficient is $h_f = \mathrm{Nu}\,k_f/d$.
-
-**The channel is read off the shape.** The path is cut into $n$ stations of
-length $\Delta s \approx h$. A sub-cell of the channel's region belongs to the
-two stations that its nearest point on the path lies between, in linear shares
-$S_{i,ek}$ that add up to 1. The open area and the wetted perimeter are
-
-$$
-A_i = \frac{1}{\Delta s}\sum_{e,k} S_{i,ek}\Big(\frac{h}{n_c}\Big)^{3}(1-\hat\alpha_{ek}),
-\qquad
-P_i = \frac{1}{\Delta s}\sum_{e,k} S_{i,ek}\,A_{ek},
-\qquad
-d_i = \frac{4A_i}{P_i},
-$$
-
-so a channel whose size is a design variable has exact derivatives. The
-region must enclose the channel and nothing else that is empty, for every
-design. It is fixed, so a design can shrink until the region reaches out of
-the part. jig measures the area through which the region's side lies in the
-open, and reports a run where that is above 2% of the wetted area.
-
-**Correlations**, for fully developed flow in a smooth round pipe of
-diameter $d$:
-
-| | Laminar, $\mathrm{Re} < 2300$ | Turbulent, $\mathrm{Re} > 4000$ |
-|---|---|---|
-| $f_D$ | $64/\mathrm{Re}$ | $(0.790\ln\mathrm{Re} - 1.64)^{-2}$ (Petukhov 1970) |
-| $\mathrm{Nu}$ | $48/11$ (constant heat flux) | $\dfrac{(f_D/8)(\mathrm{Re}-1000)\,\mathrm{Pr}}{1 + 12.7\sqrt{f_D/8}\,(\mathrm{Pr}^{2/3}-1)}$ (Gnielinski 1976) |
-
-Between the two, both are linear in $\mathrm{Re}$ (Gnielinski 2013). Their
-derivatives are taken by the complex step, which is exact to rounding. The
-hydraulic diameter is a good approximation for turbulent flow. For laminar flow in a
-channel that is not round it is not: a square duct has $\mathrm{Nu} = 3.61$
-where this gives 4.36.
-
-**The march.** Within station $i$ the wall's film conductance $N_iW$, with
-$W = \dot m c_p$, and its temperature are taken as uniform, which makes (3.11)
-solvable exactly. With $y_i = \sum_{e,k} S_{i,ek}h_{f,i}A_{ek}\Theta_{ek}$,
-
-$$
-e_{i+1} = E_i e_i + \alpha_i y_i,
-\qquad
-b_i = \phi_i e_i + \beta_i y_i,
-\qquad
-E_i = \mathrm e^{-N_i},\quad
-\phi_i = \frac{1-E_i}{N_i},\quad
-\alpha_i = \frac{\phi_i}{W},\quad
-\beta_i = \frac{1-\phi_i}{N_iW} .
-\tag{3.12}
-$$
-
-$e_i$ is the bulk temperature where the station begins and $b_i$ its mean
-inside. The heat the coolant takes up, $W(e_{i+1}-e_i)$, then equals
-$y_i - N_iW b_i$, the heat that leaves the wall, identically. So energy
-is conserved at any grid, to the accuracy of the solve.
-
-**The coupled system.** Wall and coolant need each other's temperatures. They
-are one physics, `ConjugateHeat`, and one linear system:
-
-$$
-\mathbf A_\Theta\boldsymbol\Theta - \mathbf D\mathbf b = \mathbf q,
-\qquad
-\mathbf b = \mathbf M_c\mathbf D^{\mathsf T}\boldsymbol\Theta + \mathbf b_0,
-\qquad
-\mathbf D_{ai} = \sum_{e,k} h_{f,i}A_{ek}S_{i,ek}N_a(\boldsymbol\xi_k),
-\tag{3.13}
-$$
-
-with $\mathbf A_\Theta = \mathbf K_\Theta + \mathbf C_\Theta + \mathbf C_\Gamma$,
-every channel's film included, $\mathbf M_c$ the lower triangular matrix of the
-march (3.12) from $\mathbf y = \mathbf D^{\mathsf T}\boldsymbol\Theta$ to
-$\mathbf b$, and $\mathbf b_0$ the march of the inlet temperatures alone.
-Eliminating $\boldsymbol\Theta$ leaves a dense system in the $n$ stations of
-all channels:
-
-$$
-\big(\mathbf I - \mathbf M_c\mathbf G_c\big)\mathbf b = \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf q + \mathbf b_0,
-\qquad
-\mathbf G_c = \mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf D,
-\qquad
-\boldsymbol\Theta = \mathbf A_\Theta^{-1}(\mathbf q + \mathbf D\mathbf b) .
-\tag{3.14}
-$$
-
-$\mathbf A_\Theta$ stays symmetric and positive definite, so the solver of
-§3.6 serves, with $n$ more right-hand sides for one factorization.
-
-**Not modelled:** the entry length, curvature, roughness, boiling,
-properties that vary with temperature, and the pressure and heat taken in
-manifolds. A run reports when $\mathrm{Re}$ enters the transition or leaves the
-correlations' range, when the channel is shorter than its entry length
-($10d$ turbulent, $0.05\,\mathrm{Re}\,\mathrm{Pr}\,d$ laminar), when the bulk
-temperature leaves the range given for the fluid, and when the pressure drop
-exceeds the inlet pressure.
-
-### 3.11 Gas in a nozzle
-
-A `Nozzle` is a one-dimensional, isentropic, choked flow of a perfect gas
-along a grid axis. Its area at each layer of sub-cells, $A(x)$, is the open
-area in its region; the throat is the smallest, $A_t$. The Mach number solves
-
-$$
-\frac{A}{A_t} = \frac1M\left[\frac{2}{\gamma+1}\Big(1 + \frac{\gamma-1}{2}M^2\Big)\right]^{\frac{\gamma+1}{2(\gamma-1)}},
-\qquad
-\frac{p}{p_0} = \Big(1 + \frac{\gamma-1}{2}M^2\Big)^{-\frac{\gamma}{\gamma-1}},
-\tag{3.15}
-$$
-
-on the subsonic branch before the throat and the supersonic one after it.
-`NozzlePressure` puts $p - p_{\text{amb}}$ on the wall through (3.10).
-`NozzleHeat` is a film (§3.9) at the adiabatic wall temperature, with the
-recovery factor $\mathrm{Pr}^{1/3}$:
-
-$$
-\Theta_f = T_0\,\frac{1 + \mathrm{Pr}^{1/3}\frac{\gamma-1}{2}M^2}{1 + \frac{\gamma-1}{2}M^2} - 273.15 .
-$$
-
-Its coefficient is Bartz's (1957), with $\mu$ and $\mathrm{Pr}$ at $T_0$,
-viscosity as $T^\omega$ and the wall temperature $T_w$ a given constant:
-
-$$
-h_f = \frac{0.026}{d_t^{0.2}}\,\frac{\mu^{0.2}c_p}{\mathrm{Pr}^{0.6}}
-\Big(\frac{p_0}{c^*}\Big)^{0.8}\Big(\frac{d_t}{r_c}\Big)^{0.1}\Big(\frac{A_t}{A}\Big)^{0.9}\sigma,
-\qquad
-\sigma = \Big[\tfrac12\tfrac{T_w}{T_0}\big(1+\tfrac{\gamma-1}{2}M^2\big) + \tfrac12\Big]^{-(0.8-\omega/5)}
-\Big[1+\tfrac{\gamma-1}{2}M^2\Big]^{-\omega/5},
-\tag{3.16}
-$$
-
-or, with `correlation="pipe"`, $\mathrm{St}\,\mathrm{Pr}^{0.6} = 0.023\,\mathrm{Re}^{-0.2}$
-with the local free stream and diameter. §13.1 compares both with
-measurements: Bartz's reads high everywhere, so it is conservative and not
-accurate. A measured correction enters as `factor`.
-
-**Limits of the model.** One-dimensional flow has a plane sonic line. In a
-nozzle with a tight throat the wall's pressure falls earlier than (3.15) says
-(§13.1). There is no boundary-layer history, film cooling, radiation, shock or
-reaction. A run reports a nozzle that would not choke, and one whose gas
-expands below 0.4 of the ambient pressure, where the flow separates from the
-wall (Summerfield's criterion; 0.4 is the usual rule of thumb).
-
-### 3.12 Thrust, and a contour from it
-
-With $\varepsilon = A_{\text{ex}}/A_t$ the expansion ratio, $M_{\text{ex}}$ and
-$p_{\text{ex}}$ from (3.15), and $\theta_{\text{ex}}$ the wall's angle to the
-axis at the exit, the thrust of a choked nozzle is
-
-$$
-F = A_t\Big[\lambda_\theta\,p_0\,C_u + (p_{\text{ex}} - p_{\text{amb}})\,\varepsilon\Big],
-\qquad
-C_u = \sqrt{\frac{2\gamma^2}{\gamma-1}\Big(\frac{2}{\gamma+1}\Big)^{\frac{\gamma+1}{\gamma-1}}
-\Big[1 - \Big(\frac{p_{\text{ex}}}{p_0}\Big)^{\frac{\gamma-1}{\gamma}}\Big]},
-\qquad
-\lambda_\theta = \frac{1 + \cos\theta_{\text{ex}}}{2} .
-\tag{3.17}
-$$
-
-$p_0A_tC_u$ is the momentum leaving with the gas. $\lambda_\theta$ is its loss to
-divergence, exact for flow that spreads from a cone's apex. For $\lambda_\theta = 1$,
-(3.17) equals the pressure integrated over the walls (§13.1), so `Thrust` and
-`NozzlePressure` describe one flow.
-
-**Sizing** (`NozzleContour.for_thrust`). For a given $A_t$, the $\lambda_\theta = 1$
-form of $F$ is largest where $p_{\text{ex}} = p_{\text{amb}}$, because
-$\mathrm dF = (p_{\text{ex}} - p_{\text{amb}})\,\mathrm dA_{\text{ex}}$. (3.15) then gives
-$\varepsilon$, (3.17) gives $A_t$ for the thrust asked for, and the chamber's
-cylinder is as long as a volume $L^*A_t$ up to the throat needs. The
-characteristic length $L^*$ is an input: it stands for the time combustion
-takes, which jig does not model. $\lambda_\theta < 1$ moves the true
-optimum to a slightly smaller exit; the sizing ignores that. With a bell, $A_t$
-also makes up for its `flow_factor` (below).
-
-**The contour** is a cylinder, an arc, a cone at $\theta_c$, an arc of radius
-$1.5\,R_t$ before the throat and one of $k R_t$, $k = 0.382$, after it, and a cone
-or a bell (§3.13) to the exit, all tangent. For the cone, with $r = kR_t$, $L$ the length from throat to exit
-and $D = R_{\text{ex}} - R_t - r$, the last cone leaves its arc at
-
-$$
-\sin\theta_{\text{ex}} = \frac{L\,r + D\sqrt{L^2 + D^2 - r^2}}{L^2 + D^2},
-\qquad
-\cos\theta_{\text{ex}} = \frac{L\sqrt{L^2 + D^2 - r^2} - D\,r}{L^2 + D^2},
-\tag{3.18}
-$$
-
-so every point of the contour is an algebraic expression of the radii and
-lengths, and any of them can be a design parameter.
-
-**On the grid** (`Thrust`). $A_t$ is the smallest area, as in §3.11. The exit
-is where the nozzle's region or the domain ends, which must be one plane for
-every design. The radius and the wall's slope there are a least-squares line
-through $\sqrt{A_i/\pi}$ of the stations within half an exit radius of the exit,
-and nearer to it than to the throat.
-
-**Limits.** (3.17) has no friction, no loss in combustion, no reaction in the
-nozzle and no separation, so a real nozzle of this contour gives less. A cone and
-a bell of the same areas differ only through $\lambda_\theta$: the model cannot
-shape a bell, and leaving the contour free under it would be meaningless. The
-bell comes from §3.13, whose thrust in vacuum over that of (3.17), the
-`flow_factor`, then multiplies (3.17)'s: 0.986 to 0.992 at the area ratios in
-the table there. For a cone jig leaves it at 1, where the same flow solution
-gives 0.991 at $\varepsilon$ = 14 and 0.998 at 4.7.
-
-### 3.13 The bell: the diverging wall of most thrust
-
-`moc.optimum_bell` finds, among all walls that start on the throat's arc and
-end at radius $R_{\text{ex}}$ a length $L$ downstream, the one with the most
-thrust (Rao 1958). Lengths here are over $R_t$ and speeds $W$ over the sound speed
-at the throat; $\mu = \arcsin(1/M)$ is the Mach angle.
-
-**Flow.** Steady, axisymmetric, isentropic and irrotational supersonic flow of a
-perfect gas is solved along its Mach lines. With $\theta$ the angle to the axis
-and $\nu(M)$ the Prandtl–Meyer angle,
-
-$$
-\mathrm d(\nu \mp \theta) = \frac{\sin\mu\,\sin\theta}{y}\,\mathrm ds
-\quad\text{along}\quad \frac{\mathrm dy}{\mathrm dx} = \tan(\theta \pm \mu),
-\tag{3.19}
-$$
-
-integrated by the modified Euler method between the points of the net. It starts on
-the falling Mach line from the throat's wall, through the transonic series of
-Hall (1962) to second order, expanded in $1/(r_c/R_t + 1)$ as Kliegel & Levine
-(1969) do. The throat's arc then turns the flow, one falling line
-for each step of the wall's angle: the kernel.
-
-**The optimum.** Let $B$ be the arc's end, $D$ a point on the falling line from $B$,
-and $DE$ the rising Mach line from there to the exit's lip. The thrust and the
-mass flow are integrals over $DE$ and the rest of the falling line. Making the thrust
-stationary at fixed mass and length gives two conditions on $DE$:
-
-$$
-\frac{W\cos(\theta - \mu)}{\cos\mu} = \text{const},
-\qquad
-y\,\varrho\,W^2\sin^2\theta\,\tan\mu = \text{const}.
-\tag{3.20}
-$$
-
-Both constants are known at $D$, so (3.20) gives $\theta$ and $y$ for each $M$
-along $DE$, and $E$ is where the mass that crossed $BD$ has crossed $DE$. The two
-unknowns, $B$ and the place of $D$ on its line, are found from $y_E = R_{\text{ex}}$
-and $x_E = L$. The flow between $BD$ and $DE$ then follows from (3.19), and the wall is the
-streamline that carries all the mass.
-
-**When there is none.** (3.20) leads outwards from $D$ only if $\theta_D < \mu_D$.
-That bounds the length from below, at 0.68, 0.76 and 0.87 of a 15° cone's for
-$\varepsilon$ = 5, 14 and 50 at $\gamma = 1.2$. This construction has
-no answer for a shorter wall, and jig refuses it with the shortest length in the message.
-
-| $\varepsilon$ | $\gamma$ | Bell, 80% | 15° cone | Cone as long as the bell |
-|---|---|---|---|---|
-| 3.6 | 1.2 | 1.547 | 1.562 | 1.544 |
-| 4.7 | 1.2 | 1.598 | 1.606 | 1.592 |
-| 8 | 1.2 | 1.684 | 1.677 | 1.671 |
-| 14 | 1.23 | 1.736 | 1.718 | 1.714 |
-
-The table is $F/(p_0A_t)$ in vacuum, all from (3.19). Below about $\varepsilon = 6$ an 80%
-bell is a way to a shorter nozzle, not to more thrust than a 15° cone's.
-
-**In the model** (`NozzleContour.bell`). The wall is stored as fractions of the way
-from the arc's end to the exit, so it stretches when a radius or the length
-changes. The stretched wall is not the optimum for the new dimensions. But
-the thrust is stationary at the optimum, so it loses only to second order in the change.
-
-**Limits.** No boundary layer, whose displacement a real contour adds, no
-reaction, constant $\gamma$, and an ambient pressure low enough for the flow to
-stay attached. `NozzlePressure` and `NozzleHeat` keep to the one-dimensional
-flow of §3.11 on a bell too.
-
 ---
 
 ## 4. Geometry: signed distance functions
@@ -1139,8 +843,7 @@ surface out by $k/4$.
   (points equidistant from two faces). Both matter for §5: the fill uses
   $\phi$ only within one sub-cell of the surface, where it is accurate. At a
   medial kink, the derivative in $\boldsymbol\theta$ is one-sided (§13.2).
-- **Derivatives in $\boldsymbol\theta$** come from forward-mode dual numbers
-  (`ad.Dual`) on the NumPy backend and from reverse mode on the JAX backend.
+- **Derivatives in $\boldsymbol\theta$** come from forward-mode dual numbers (`ad.Dual`).
   Forward mode costs $O(n_\theta \times N_e Q)$, which suits few parameters
   and many points.
 - A `SampledField` is an SDF stored on a regular grid and interpolated
@@ -1620,9 +1323,7 @@ reaction is left out: in the full part it is zero by symmetry, and in the
 half model it belongs to the plane's constraint, not to a support.
 
 The adjoint load $-\tilde{\mathbf K}\boldsymbol\gamma$ does not depend on
-$\mathbf u$, so JAX may run the forward and adjoint host solves at the same
-time, on different threads. They share one factorization, and the host
-solve takes a lock to keep them one at a time (§14).
+$\mathbf u$.
 
 ### 7.6 Thermal strain
 
@@ -1776,7 +1477,7 @@ Physics that need each other's states (a fluid and the wall it heats) have
 no such order. They have to be one physics that provides both states; jig
 refuses the pair.
 
-### 7.9 Films, pressure and coolant
+### 7.9 Films and pressure
 
 The surface conditions are steps of (7.8), with the fill as the only design
 field they read.
@@ -1793,7 +1494,7 @@ $$
 $$
 
 and both go on to the fill: the first by the transpose of (5.7), the second,
-when the pressure follows from the shape (§3.11), by that of (3.15).
+where a condition's pressure depends on the shape, by that condition's own.
 
 **Films.** With $\mathbf A_\Theta\boldsymbol\lambda = \bar{\boldsymbol\Theta}$, and
 $\Theta_{ek}$, $\lambda_{ek}$ the temperature and its adjoint at a sub-cell centre,
@@ -1804,48 +1505,6 @@ $$
 \frac{\mathrm dR}{\mathrm d\Theta_{f,ek}} = \lambda_{ek}\,(h_fA)_{ek} .
 \tag{7.9b}
 $$
-
-**Coolant.** The adjoint of (3.13) uses the same factor and the same dense
-matrix, transposed. Let $\bar{\mathbf e}$ be the partial with respect to the
-bulk temperatures at the station edges, and $\mathbf M_e$ the march from
-$\mathbf y$ to those. Then
-
-$$
-\boldsymbol\lambda_0 = \mathbf A_\Theta^{-1}\big(\bar{\boldsymbol\Theta} + \mathbf D\mathbf M_e^{\mathsf T}\bar{\mathbf e}\big),
-\qquad
-\big(\mathbf I - \mathbf G_c\mathbf M_c^{\mathsf T}\big)\boldsymbol\mu = \mathbf D^{\mathsf T}\boldsymbol\lambda_0,
-\qquad
-\boldsymbol\lambda = \boldsymbol\lambda_0 + \mathbf A_\Theta^{-1}\mathbf D\,\mathbf M_c^{\mathsf T}\boldsymbol\mu,
-$$
-
-where $\boldsymbol\mu = \mathbf D^{\mathsf T}\boldsymbol\lambda$. Let $\bar y_i$ be the
-cotangent of $y_i$ and $\bar N_i$ that of the station's conductance $N_iW$,
-both from one pass backwards through (3.12) with $\boldsymbol\mu$ on $\mathbf b$
-and $\bar{\mathbf e}$ on $\mathbf e$. The total with respect to the area of a wall sub-cell is
-
-$$
-\frac{\mathrm dR}{\mathrm dA_{ek}} = \sum_i S_{i,ek}\,h_{f,i}\big[\lambda_{ek}b_i + \Theta_{ek}\,\bar y_i + \bar N_i - \lambda_{ek}\Theta_{ek}\big],
-\tag{7.9c}
-$$
-
-and with respect to $h_{f,i}$ the same terms with $h_{f,i}$ replaced by $A_{ek}$
-and summed over the sub-cells. $h_{f,i}$ and the pressure drops depend on
-$A_i$ and $P_i$, hence on the fill and the area. All of this is exact.
-
-**Thrust.** (3.17) reads the fill only, through the areas $A_i$, so it has an
-explicit partial and no adjoint. Let $R_{\text{ex}}$ and $s = \tan\theta_{\text{ex}}$ be
-the line's value and slope at the exit, with least-squares weights $w^R_i$ and $w^s_i$:
-
-$$
-\frac{\partial F}{\partial A_i} = \delta_{it}\,\frac{\partial F}{\partial A_t}
-+ \frac{1}{2\pi\sqrt{A_i/\pi}}\Big(w^R_i\,\frac{\partial F}{\partial R_{\text{ex}}} + w^s_i\,\frac{\partial F}{\partial s}\Big),
-\tag{7.9d}
-$$
-
-with the derivative of $M$ by (3.15). Which stations are the throat and which
-carry the line is not differentiated. The first is exact wherever the
-smallest area is unique; the second makes no difference on a cone, and on a bell
-$F$ steps slightly when a station joins or leaves the line.
 
 ---
 
@@ -2883,7 +2542,7 @@ $$
 The stage, its check and the exported shape (`BSplineField`) all read
 (11.11a). (11.10)–(11.11b) are exact: central differences at a generic design
 agree to $10^{-5}$ (mass, compliance, displacement) and $10^{-3}$ (stress
-aggregates), on NumPy and JAX, with and without symmetry (§13.1).
+aggregates), with and without symmetry (§13.1).
 
 **Held stress weights.** The stage uses (11.10) *without its last term*:
 approximate on purpose. Exact, that term says that moving the surface past
@@ -3158,35 +2817,7 @@ high). A part that reaches past the domain is cut at it before meshing, as
 the grid cuts it, and both checks report it (`past_domain`), except on the
 faces named in `Domain.cuts`.
 
-**Coolant channels and nozzles** (`physics/tet_flow.py`) keep the one-dimensional
-flow of §3.10 to §3.12, and share its correlations with the voxel model. What
-they read and act on is different:
-
-- *Areas* come from plane sections of the exact shape $\phi$: normal to a
-  channel's path at the middle of each station, and normal to a nozzle's axis at
-  200 planes or more along the domain. The open part of the region in a section is
-  summed over about $100\times100$ cells, each counted by how much of it
-  $\phi$ leaves empty. So the areas, and with them $F$ of (3.17), do not depend on the mesh.
-- *A channel's wall* is the faces whose centroids lie in its region. Each
-  quadrature point is shared between two stations as in §3.10, with shares
-  $S_i$. The station's perimeter is $\int_\Gamma S_i\,\mathrm dS$ over its length.
-- *The coupling* is (3.14) with
-  $D_{ai} = \int_\Gamma N_a\,S_i\,h_i\,\mathrm dS$. Eliminating
-  $\boldsymbol\Theta$ leaves one equation per station,
-
-$$
-\big(\mathbf I - \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf D\big)\,\mathbf b
-= \mathbf b_0 + \mathbf M_c\mathbf D^{\mathsf T}\mathbf A_\Theta^{-1}\mathbf q ,
-\tag{11.17}
-$$
-
-  with $\mathbf b_0$ the march from the inlet alone. GMRES (Saad & Schultz 1986)
-  solves it to $10^{-11}$, with one wall solve per step, instead of
-  forming $\mathbf G_c$. The heat the coolant takes is the heat the wall loses, to that tolerance.
-- *The gas's* film and pressure are linear between the nozzle's stations.
-
-With `symmetry` the whole part is meshed, so a channel beside the plane gets
-its mirror image as a second channel. A `SurfaceFilm` or `SurfacePressure`
+A `SurfaceFilm` or `SurfacePressure`
 takes part if it says what it is at a point of the surface (`on_mesh`). One
 without it is not checked, nor is a subclass that replaces only the
 voxel model's `surface_field`.
@@ -3358,7 +2989,7 @@ Other tests cover:
   to 1, for random stress states; (8.4a) matches finite differences; equal
   compressive and tensile strengths give the symmetric index exactly.
   Adding the linear term left every isotropic and symmetric result
-  bit-identical (bracket, NumPy and JAX, shape and density).
+  bit-identical (bracket, shape and density).
 
 - **Volume:** within 0.6% at coarse and 0.1% at fine resolution for
   interior faces; −2.5% to 0 for a face on the domain boundary.
@@ -3366,8 +2997,7 @@ Other tests cover:
   (model A) and the design gradient $\mathrm dR/\mathrm d\boldsymbol\rho$
   through filter and projection (model B, several $\beta$) match central
   finite differences, for isotropic and orthotropic materials, symmetric
-  and Tsai–Wu. The JAX backend matches the NumPy values and gradients for
-  all of them.
+  and Tsai–Wu.
 - **Optimizers:** GCMMA reaches the same optimum as MMA on Svanberg's
   test problem, and its weights $\varrho_i$ grow until a curved objective
   is approximated conservatively (§10.4). OC lowers compliance while keeping
@@ -3389,9 +3019,9 @@ Other tests cover:
   their peaks and the element-wise larger stress field, on both models.
   (7.2), (7.3) and the multi-case aggregate (8.3) match central finite
   differences through (7.4a), on model A with a remote load and on model B
-  at two $\beta$; JAX (direct and CG) matches NumPy. One named case is
+  at two $\beta$. One named case is
   bit-identical to no case, and the example bracket's results are
-  bit-identical to before load cases existed (NumPy and JAX, shape and
+  bit-identical to before load cases existed (shape and
   density).
 - **Remote loads:** (3.4a) reproduces the force and the moment about
   $\mathbf x_p$ to round-off, falls back to the even spread without a
@@ -3400,13 +3030,13 @@ Other tests cover:
 - **Point displacement** (7.3a): under a rigid motion of its region it reads
   the point's motion to $10^{-10}$, on the full and the half model; half and
   full models agree to $10^{-9}$ under load; its gradient matches finite
-  differences on both material models, and JAX matches NumPy.
+  differences on both material models.
 - **Reactions** (7.5) (`tests/test_reactions.py`): on a clamped cantilever
   they equal the load and its moment about the wall to $10^{-6}$; on a beam
   clamped at both ends the two clamps' forces add up to the load; half and
   full models agree to $10^{-6}$. (7.5a) matches central finite
   differences on model A (that beam, full and half, and the bracket's two
-  bolt rows) and on model B. JAX (direct and CG) matches NumPy.
+  bolt rows) and on model B.
 - **Inclusions** (§5.5, `tests/test_inclusions.py`): a 60 × 10 × 10 mm
   plastic bar ($E = 3500$ MPa, the brass's $\nu$) in tension, a brass
   segment filling a gap mid-bar. Lengthening it from 10 to 20 mm changes
@@ -3415,8 +3045,8 @@ Other tests cover:
   −0.1% for both at $h = 1$ mm. An insert of the part's own material
   embedded in a cantilever gives back the solid cantilever to $10^{-6}$.
   Gradients match central differences on model A (thickness and width)
-  and model B, including elements shared by part and brass. JAX matches
-  NumPy on both models, and the half model the full one.
+  and model B, including elements shared by part and brass. The
+  half model matches the full one.
 - **Springs** (3.4b) (`tests/test_springs.py`): a 10 mm aluminium cube on
   springs of 100 N/mm under its base, pushed by 50 N, sinks by
   $F/k + FL/(EA)$ to $10^{-5}$, and the springs' reaction is the load to
@@ -3425,7 +3055,7 @@ Other tests cover:
   without the spring) gives the spring $P\,k/(k + k_t)$ to $4\times10^{-8}$.
   The spring and the wall carry $P$ to $10^{-9}$. Gradients of compliance,
   tip displacement and the spring's reaction match central differences on
-  both models. JAX (direct and CG) matches NumPy, and the half model the
+  both models, and the half model matches the
   full one to $10^{-9}$.
 - **Bolted joint** (§9.1, `tests/test_bolted_joint.py`): `Fastener` stress
   area, proof load and (9.1a) against ISO 898-1 and a hand calculation. A
@@ -3522,8 +3152,7 @@ grid:
 Every gradient of eight responses (temperature, displacement, reaction,
 compliance and stress) agrees with central differences: to $10^{-3}$ for
 parameters and $10^{-4}$ for densities, each plain, with symmetry, with
-load cases and with an inclusion. NumPy and JAX agree to $10^{-7}$, and their
-gradients to $10^{-5}$.
+load cases and with an inclusion.
 
 On the tetrahedra of §11.3, against CalculiX 2.24 on the same distorted mesh:
 conduction with three conductivities differs by at most
@@ -3538,8 +3167,8 @@ A physics defined outside jig (electrical conduction,
 temperature) passes the same gradient checks on both backends
 (`tests/test_custom_physics.py`).
 
-**Surface conditions, coolant and nozzle** (`tests/test_surface.py`,
-`tests/test_coolant.py`, `tests/test_nozzle.py`, `tests/test_shapes.py`):
+**Surface conditions and shapes** (`tests/test_surface.py`,
+`tests/test_shapes.py`):
 
 - *Area* (5.7): a smooth surface within 0.6%. Sharp edges are cut: the wetted
   perimeter of a square channel reads −9.4, −6.4, −4.3, −3.3 and −2.4% at 4,
@@ -3557,65 +3186,13 @@ temperature) passes the same gradient checks on both backends
   (at most +16.6%), and does not settle as the grid is refined: where the surface
   cuts a voxel the pressure acts at sub-cell centres, not on the surface. The body-fitted check reads the
   bore at 391.91 °C with $h_t = 1.2$ mm.
-- *Coolant*: 500 W put into a block comes out as a rise of
-  $500/(\dot m c_p)$, to $10^{-9}$. With the wall held at one temperature and
-  laminar flow, the rise is within 0.8% of the exponential at $h=1$ mm. The pressure
-  drop in a 6 mm bore reads −3.4 to −4.2% at 2 mm and is within 0.4% at 1 mm.
-- *Correlations*: $f_D$ against the Moody chart within 2%; Gnielinski within
-  18% of Dittus–Boelter at $\mathrm{Re} = 10^5$, $\mathrm{Pr} = 5$.
-- *Isentropic flow*: NACA Report 1135's values at $M = 0.5$ and 2.
-- *Nozzle against measurement*. Back, Massier & Gier (1965) ran heated air
-  through a cooled nozzle of 45.8 mm throat diameter. With their contour
-  and wall temperatures put into the formulas of §3.11 (no grid):
-
-| | Upstream of the throat | Around and past it | Downstream, $z/L > 0.8$ |
-|---|---|---|---|
-| Wall pressure (3.15), test 306 | within 1% | up to +39% | within 6% |
-
-| Film coefficient, test 268 | Lowest | At the measured peak | Highest |
-|---|---|---|---|
-| Bartz (3.16) | +21% | +44% | +116% |
-| Pipe flow | −10% | +16% | +78% |
-
-  The report does not state the throat's radius of curvature; $r_c = d_t$ is
-  read off its tabulated areas.
-- *Thrust* (3.17) with $\lambda_\theta = 1$ equals the entering momentum and
-  pressure plus the pressure integrated over the walls, to $10^{-6}$, at
-  $\varepsilon$ = 1.5, 4 and 20. A nozzle sized for 500 N at 2 MPa reads +0.81,
-  +0.16 and +0.16% off the grid at $h$ = 4, 2 and 1 mm (`tests/test_contour.py`;
-  throat radius 7.6 mm). With an 80% bell it reads +0.35, +0.01 and −0.29%.
-- *Bell* (3.20), for the A-1 engine's nozzle, $\varepsilon = 14$, 80% of a
-  15° cone, $\gamma = 1.23$:
-
-| | jig | Chart of Rao's parabolas (Huzel & Huang 1967) |
-|---|---|---|
-| Wall angle where the bell starts | 26.4°, rising to 27.6° | 27.4° |
-| Wall angle at the exit | 9.4° | 9.8° |
-
-  The chart describes the parabola that fits the bell, so its start is not the same
-  point. The thrust through the control surface and the pressure on the walls agree to
-  $2\times10^{-4}$. Analysed as a given wall, its thrust falls by 0.013% when its middle
-  moves in or out by $0.04R_t$, and by four times that at $0.08R_t$: it is the optimum.
-- *Flow on the body-fitted mesh* (11.17): the coolant in a 6 mm bore takes up the
-  heat put in to $10^{-7}$, with a pressure drop within 0.05% of the
-  pipe's at 3, 2 and 1.5 mm elements. A nozzle's push along its axis is within 1%
-  of its pressure integrated over the exact contour. The 500 N nozzles read
-  +0.12% (cone) and −0.34% (bell) at any element size. With a sharp corner at
-  the throat the peak temperature scatters between meshings, 742 to 760 °C for
-  one nozzle at 2 and 3 mm.
 - *Gyroid*: the volume of a thin wall is within 2% of
   $3.0915\,t/a$ (Schoen 1970) at $t/a = 0.05$ and within 6% at 0.1.
 - *Strength* (8.6): the index at a uniform temperature is the cold one over
   $\varphi$, and its gradient agrees with finite differences.
 
 Gradients of all of these with respect to dimensions agree with
-central differences on both backends, to $3\times10^{-3}$ for the coolant and
-$10^{-2}$ for the nozzle.
-
-**Not validated:** a whole cooled chamber, gas to coolant, against a
-measurement. NASA's subscale chambers (Wadel & Meyer 1996) are the natural
-case, but their coolant is supercritical hydrogen, whose properties vary far
-more along the channel than a `Fluid` can say.
+central differences.
 
 ### 13.2 Known limitations
 
@@ -3723,28 +3300,19 @@ more along the channel than a `Fluid` can say.
 18. **Interfaces conduct in parallel.** A sub-cell shared by the part and an
    inclusion conducts as their weighted mean, which is right along the
    interface and too conductive across it (§13.1, −4.8% resistance).
-19. **Flow is reduced to correlations** (§3.10, §3.11). Coolant and gas are one-dimensional, with
-   constant properties and fully developed, smooth-pipe transfer. Such
-   correlations scatter by 10 to 20% where they apply, and Bartz's read 21
-   to 116% high against the one nozzle it was compared with. Conditions outside the range are
-   reported (`Evaluation.warnings`), but the model still gives a number.
-20. **Surface conditions are first order at the surface** (§5.6). Loads and
+19. **Surface conditions are first order at the surface** (§5.6). Loads and
    films act at sub-cell centres, sharp edges lose a tenth of a sub-cell
    of area each, and the peak stress under a pressure $p$ carries noise of
    up to $p/2$. That matters where the stress is of the order of the pressure,
    not in a wall where it is many times larger. Thermal stress at a heated
    curved surface scatters for another reason: (8.5) reads elements down to
-   5% full. On an earlier contour of `examples/cooled_nozzle` the peak index reads 0.845, 0.784,
-   0.897 and 0.956 at $h$ = 1.25, 1, 0.8 and 0.625 mm. The highest readings come
-   from elements 6 to 12% full, while the median over the cut elements near
-   the throat goes 167, 175, 178, 185 MPa. The present contour reads 0.781,
-   0.901 and 0.881 at 1, 0.8 and 0.625 mm. The body-fitted check settles it: 0.764 and 0.763
-   with 1.4 and 1 mm tetrahedra, 0.789 and 0.773 unaveraged.
-21. **Surface conditions need a shape.** The density model refuses them, so
-   `generate` cannot place a cooling channel or a pressurised wall. `generate`
+   5% full, and its highest readings come from elements 6 to 12% full. The
+   body-fitted check settles such a peak.
+20. **Surface conditions need a shape.** The density model refuses them, so
+   `generate` cannot design a pressurised wall. `generate`
    with a film of given `area` works as before.
-22. **A hot wall yields.** Where heat flux strains the hot side past yield,
-   as in most rocket chambers, the elastic index only says that it does. The
+21. **A hot wall yields.** Where heat flux strains the hot side past yield,
+   the elastic index only says that it does. The
    part may still serve for a number of cycles; jig has no plasticity and
    no fatigue.
 
@@ -3778,7 +3346,7 @@ more along the channel than a `Fluid` can say.
   or use an aggregate that needs none (for example a lower-bound KS function
   with adaptive $P$).
 - **P5. Scalable solves.** Use a geometric multigrid preconditioner for CG
-  on the voxel hierarchy (and GPU through JAX). This is required for
+  on the voxel hierarchy. This is required for
   $h \le 1$ mm generation.
 - **P6. Convergence of check-and-correct.** Find conditions on $\mu$ under
   which (12.2) converges, and the size of its fixed-point gap from the true
@@ -3857,14 +3425,6 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Chained adjoint (7.8) | `NumpyAnalysis._pull_back` | textbook (reverse-mode differentiation) | Standard | Finite differences, `test_heat.py`, `test_custom_physics.py` |
 | Surface area from the fill (5.7) | `SurfaceMeasure` | none | jig's own. Codes of the finite-cell kind integrate over a reconstructed surface | Areas of known shapes, closed surfaces and transposes, `test_surface.py` |
 | Pressure and films on it (§3.9) | `SurfaceLoadSolver`, `HeatSolver._films` | textbook, on the area above | Adapted: one point per sub-cell, beside the surface | Thick tube against Lamé and cylindrical conduction |
-| Pipe friction and heat transfer (§3.10) | `correlations.py` | Petukhov 1970; Gnielinski 1976, 2013 | Standard | Moody chart, Dittus–Boelter, `test_coolant.py` |
-| Coolant march and coupling (3.12)–(3.14) | `Channel`, `ConjugateSolver` | textbook (the exponential solution per station) | jig's own assembly | Energy balance and the constant-wall solution |
-| Flow on the body-fitted mesh (11.17) | `TetConjugateHeat`, `MeshChannel`, `MeshNozzle`, `open_section` | Saad & Schultz 1986 (GMRES) | jig's own assembly and sections | The same two, a pipe's pressure drop, a nozzle's axial force, `test_coolant.py`, `test_nozzle.py` |
-| Isentropic nozzle (3.15) | `NozzleFlow` | NACA Report 1135 (Ames Research Staff 1953) | Standard | Its tables; JPL's wall pressures |
-| Thrust and the matched exit (3.17) | `thrust`, `Thrust`, `NozzleContour.for_thrust` | textbook (Huzel & Huang 1992) | Standard equations; the exit read off the grid by a line fit is jig's own | Wall pressure integral; the sized thrust on three grids, `test_contour.py` |
-| Nozzle contour (3.18) | `NozzleContour` | Huzel & Huang 1992 (the arcs' radii) | Standard shape | Its tangents, volume and areas |
-| Bell of most thrust (3.19), (3.20) | `moc.py` | Rao 1958; Hall 1962; Kliegel & Levine 1969 | Standard. Stretching the bell with the dimensions is jig's own | NASA SP-125's chart, conservation, and neighbouring walls, `test_contour.py` |
-| Nozzle film coefficient (3.16) | `bartz`, `pipe_flow` | Bartz 1957; Back, Massier & Gier 1965 | Standard. $T_w$ is one given constant, not the local wall's | JPL test 268: +21 to +116%, and −10 to +78% |
 | Strength against temperature (8.6) | `Thermal.strength_factor` | none | jig's own: one fraction for every direction | `test_heat.py` |
 
 **The departure the conformance tests found, and its fix.** Dual
@@ -3902,7 +3462,7 @@ was a strict `xfail` and now passes.
 | $H,\ \Lambda$ | `Discretization.inside(phi, shift)` | `physics/discretize.py` |
 | $v_e,\ s_{ek},\ \omega_{ek}$ | `Model.vol`, `Model.scale`, `Model.ws` | `backends/numpy_backend.py` |
 | $\beta_{ek},\ m$; $\beta_e,\ m_e$ (5.6), (6.3) | `incl_fill`, `incl_scale`; `incl_fill_el`, `incl_scale_el` (`_inclusion_fields`); `Inclusion`, `Study.inclusions` | `Discretization`, `responses.py`, `study.py` |
-| $\alpha^{\text{p}}_{ek}$ (5.6) | `room`, `np.minimum(a, room)` in `shape_model`; JAX `_forward` | `backends/numpy_backend.py`, `backends/jax_backend.py` |
+| $\alpha^{\text{p}}_{ek}$ (5.6) | `room`, `np.minimum(a, room)` in `shape_model` | `backends/numpy_backend.py` |
 | $\epsilon,\ p$ | `Settings.emin`, `Settings.penal` | `study.py` |
 | $\mathbf a^{\mathsf T}\partial\mathbf K/\partial s_{ek}\,\mathbf b$ | `LinearElastic.contract` | `physics/fem.py` |
 | $\varsigma$ | `sym_factor` | `Discretization` |
@@ -3911,7 +3471,7 @@ was a strict `xfail` and now passes.
 | $\mathcal L_R$ | `response.case`, `Discretization.response_cases(r)` | `responses.py`, `Discretization` |
 | (3.4a): $\mathbf F,\ \boldsymbol{\mathcal M},\ \mathbf x_p$, $\mathbf J_\Gamma$ | `RemoteLoad.force`, `.moment`, `.point`; `remote_nodal_forces` | `responses.py`, `physics/discretize.py` |
 | $\sum_\ell\boldsymbol\lambda^{(\ell)\mathsf T}\partial\mathbf K\,\mathbf u^{(\ell)}$ (7.4a) | `LinearElastic.contract(a, b)` with (C, ndof) rows | `physics/fem.py` |
-| (7.4), (7.8): every response's $\boldsymbol\lambda$, physics by physics | `PhysicsSolver.vjp`; `NumpyAnalysis._pull_back`; `ElasticitySolver.vjp` (one solver call); JAX `host_solve` (batched callback), `_hosted_physics`; `SOLVE_BATCH_BYTES` | `physics/base.py`, `backends/`, `physics/elasticity.py`, `physics/fem.py` |
+| (7.4), (7.8): every response's $\boldsymbol\lambda$, physics by physics | `PhysicsSolver.vjp`; `NumpyAnalysis._pull_back`; `ElasticitySolver.vjp` (one solver call); `SOLVE_BATCH_BYTES` | `physics/base.py`, `backends/`, `physics/elasticity.py`, `physics/fem.py` |
 | $\mathbf X_s$, $\boldsymbol\Psi$ and the order of the physics (§7.8) | `Evaluation.states`, `Model`; `study_physics` (`provides`, `reads`, `uses`) | `physics/base.py`, `backends/base.py` |
 | $\boldsymbol\Theta$, $\mathbf k$, $k_0$, $\hat{\mathbf G}_k$ (3.9) | `states["temperature"]`; `Thermal.conductivity`, `thermal_properties()`; `scalar_stiffness` | `materials.py`, `physics/fem.py`, `physics/heat.py` |
 | $s^\Theta_{ek}$, $\epsilon_\Theta$ | `interpolate`, `LinearVoxelSolver.weights`; `HeatConduction.void_ratio` | `physics/base.py`, `physics/linear.py`, `physics/heat.py` |
@@ -3919,12 +3479,11 @@ was a strict `xfail` and now passes.
 | $\boldsymbol\alpha_T,\ \Theta_0$; $\mathbf f_\Theta$, $\mathbf g_{ka}$ (7.6a), (7.6b) | `Thermal.expansion`, `Elasticity.stress_free_temperature`; `ThermalExpansion.load`, `.g`, `.load_vjp`, `.stress` | `materials.py`, `physics/elasticity.py` |
 | $S_\Theta$, $\Theta_{\min}$ (7.7) | `MaxTemperature.evaluate`, `coldest` | `responses.py`, `physics/heat.py` |
 | Conduction and thermal strain on tetrahedra (§11.3) | `TetConduction`, `thermal_load`, `at_gauss`; `TetHeat`, `TetElasticity`; `Validation.not_checked` | `physics/tet.py`, `body_fitted.py` |
-| $S_i$, $\mathbf D$, (11.17) on the mesh; sections | `MeshChannel`, `TetConjugateHeat.solve`; `open_section`, `MeshNozzle`; `on_mesh`, `mesh_fields` | `physics/tet_flow.py`, `physics/surface.py` |
 | $\mathbf l$; (7.3a) with $\mathbf x_p$ | `mean_displacement_vector(region, direction, point)`; `Displacement.point` | `Discretization`, `responses.py` |
 | $T_\Gamma$ (7.5): $\boldsymbol\gamma$, $\mathbf d$, $\mathbf x_c$, $T_0$ | `ReactionForce`, `ReactionMoment(about=...)`, `offset`; `reaction_vector(region, direction, about)` | `responses.py`, `Discretization` |
 | $k_{\Gamma,i}$, $\mathbf k_s$ (3.4b) | `Spring.stiffness`; `Discretization.springs`, `LinearElastic.set_bcs(..., springs)`, `FreeBlockPattern.diag_dest` | `responses.py`, `discretize.py`, `fem.py`, `sparse.py` |
 | $k_b$ (9.1a), $A_s$, proof load; $F_{\text{pre}}$, $\Phi$ (§9.1) | `Fastener.axial_stiffness(grip)`, `.stress_area`, `.proof_load(grade)`; `BoltHole.stiffness`, `.preload`, `.seat_region`, `.tension()`, `.clamp()` | `fasteners.py`, `interfaces.py` |
-| $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction` (both backends); the lock in JAX `host_solve` | `physics/fem.py`, `backends/` |
+| $\tilde{\mathbf K}\mathbf v$; (7.5a) | `LinearElastic.apply`; `_reaction` | `physics/fem.py`, `backends/` |
 | $\kappa_e$ | `stress_mask(margin, within)` | `Discretization` |
 | $q,\ P,\ \delta_{\text{bc}}$ | `StressResponse.relax`, `.P`, `.ignore_near_bcs` | `responses.py` |
 | $c$ | `Analysis.stress_scales[label]` | `backends/base.py` |
@@ -3948,10 +3507,10 @@ was a strict `xfail` and now passes.
 | $\operatorname{smin}_k$ | `ad.smin`, `ops.smin`; `method="polynomial"` | `ad.py`, `ops.py`, `geometry.py` |
 | $r_b$, (4.2)–(4.4) | `blend` with `method="rolling-ball"`; `Ops.rolling_ball`, `_ball_centre`, `BALL_STEPS`, `FILLET_MIN_COS` | `geometry.py`, `ops.py` |
 | $h_m$; (11.4)–(11.7) | `resolution`, `method`; `dual_contour`, `edge_roots`, `QEF_TRUNCATION`, `project_to_surface`, `sdf_gradient` | `backends/mesh.py` `realize_mesh`; `backends/contour.py` |
-| (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients` | `spline.py`, `geometry.py`, `ops.py`, `backends/jax_backend.py` |
+| (11.8): $B_3,\ h_s,\ \varphi_{\mathbf m}$; fit, start, reinitialization | `spline.evaluate`, `fit`, `fit_region`, `redistance`, `coefficient_grid`; `BSplineField.h`, `.coefficients` | `spline.py`, `geometry.py` |
 | $\mathcal C$ (11.2), $\phi'_{ek}$ (11.9) | `topology.compose`; `SplineShape.phi` with `_Given` | `topology.py`, `refine.py` |
-| (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py`, `jax_backend.py` (`_from_sdf`) |
-| $\phi_s,\ s,\ \varepsilon_s$ (11.11a), (11.11b) | `spline.distance`, `slope_size`, `SLOPE_FLOOR`; `ops.bspline_distance`; `SplineShape.phi`, `.chain` | `spline.py`, `ops.py`, `backends/jax_backend.py`, `refine.py` |
+| (11.10), held $\omega$ | `Analysis.run_sdf(phi, geometry, gradients, hold_weights)`, `NumpyAnalysis.sdf_model` | `backends/base.py`, `numpy_backend.py` |
+| $\phi_s,\ s,\ \varepsilon_s$ (11.11a), (11.11b) | `spline.distance`, `slope_size`, `SLOPE_FLOOR`; `ops.bspline_distance`; `SplineShape.phi`, `.chain` | `spline.py`, `ops.py`, `refine.py` |
 | $t,\ g_t$ (11.11c), (11.11d) | `Process.min_thickness`, `refine(min_thickness=...)`; `MinThickness`, `P_THIN`, `THIN_TOL`, `FACING`, `OPPOSITE`, `MIN_VOXELS`; `SplineShape.look`, `.chain_at`; `spline.scattered` | `interfaces.py`, `thickness.py`, `refine.py`, `spline.py` |
 | $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
 | The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
@@ -3965,13 +3524,7 @@ was a strict `xfail` and now passes.
 | $\mathbf C_\Gamma$, $\mathbf q_\Gamma$; (7.9b) | `HeatSolver._films`, `.loads`; `._films_vjp`, `.pull` | `physics/heat.py` |
 | $\mathbf f_\Gamma$ (3.10), (7.9a) | `SurfaceLoadSolver.solve`, `.vjp`; `Pressure`, `AeroPressure`, `Profile` | `physics/loads.py` |
 | `heat_input`, `force_input` and their sum | `INPUTS`, `add_states`; `Discretization.record_inputs` | `physics/base.py`, `physics/discretize.py` |
-| $A_i,\ P_i,\ S_{i,ek}$; (3.12) | `Channel.flow` (`area`, `perimeter`, `S`), `.march`, `.march_T` | `physics/coolant.py` |
 | $f_D$, $\mathrm{Nu}$; complex step | `darcy_friction`, `nusselt`; `with_derivatives` | `physics/correlations.py` |
-| $\mathbf D,\ \mathbf G_c,\ \mathbf M_c$ (3.14); $\boldsymbol\mu$, (7.9c) | `ConjugateSolver._push`, `.G`, `.M`; `.vjp`, `Channel.flow_vjp`, `.geometry_vjp` | `physics/coolant.py` |
-| $A/A_t,\ M,\ p$ (3.15); $h_f$ (3.16) | `NozzleFlow.flow`, `mach_number`, `static_pressure_ratio`; `bartz`, `pipe_flow` | `physics/nozzle.py` |
-| $F,\ C_u,\ \lambda_\theta$ (3.17), (7.9d) | `thrust`, `Thrust.evaluate` | `physics/nozzle.py` |
-| $R_t,\ R_{\text{ex}},\ L,\ L^*$; (3.18) | `NozzleContour` (`throat_radius`, `exit_radius`, `length`), `for_thrust(characteristic_length=)`; `._turn`, `.points` | `physics/contour.py` |
-| $\nu(M)$; (3.19); (3.20); $B$, $D$, $E$ | `Expansion`; `_cross`, `_axis`, `_next_line`, `throat_line`; `_surface`; `optimum_bell`, `_to_exit`, `_wall`, `thrust_of_wall` | `physics/moc.py` |
 | $\varphi,\ \varphi'$ (8.6) | `Thermal.strength_factor`, `.strength_slope`; `StressResponse.softening` | `materials.py`, `responses.py` |
 
 ---
@@ -3979,10 +3532,7 @@ was a strict `xfail` and now passes.
 ## 15. References
 
 - Allaire, G., Jouve, F., Michailidis, G. (2016). Thickness control in structural optimization via a level set method. *Struct. Multidisc. Optim.* 53, 1349–1382.
-- Ames Research Staff (1953). Equations, tables, and charts for compressible flow. *NACA Report 1135*.
 - Andreassen, E., Clausen, A., Schevenels, M., Lazarov, B. S., Sigmund, O. (2011). Efficient topology optimization in MATLAB using 88 lines of code. *Struct. Multidisc. Optim.* 43, 1–16.
-- Back, L. H., Massier, P. F., Gier, H. L. (1965). Convective heat transfer in a convergent-divergent nozzle. *JPL Technical Report 32-415 (Revision 1)*.
-- Bartz, D. R. (1957). A simple equation for rapid estimation of rocket nozzle convective heat transfer coefficients. *Jet Propulsion* 27, 49–51.
 - Bendsøe, M. P. (1989). Optimal shape design as a material distribution problem. *Structural Optimization* 1, 193–202.
 - Bendsøe, M. P., Sigmund, O. (2003). *Topology Optimization: Theory, Methods and Applications.* Springer.
 - Bourdin, B. (2001). Filters in topology optimization. *Int. J. Numer. Methods Eng.* 50, 2143–2158.
@@ -3993,17 +3543,10 @@ was a strict `xfail` and now passes.
 - Dunavant, D. A. (1985). High degree efficient symmetrical Gaussian quadrature rules for the triangle. *Int. J. Numer. Methods Eng.* 21, 1129–1148.
 - Duysinx, P., Sigmund, O. (1998). New developments in handling stress constraints in optimal material distribution. *7th AIAA/USAF/NASA/ISSMO Symposium on Multidisciplinary Analysis and Optimization.*
 - Gao, T., Zhang, W. (2010). Topology optimization involving thermo-elastic stress loads. *Struct. Multidisc. Optim.* 42, 725–738.
-- Gnielinski, V. (1976). New equations for heat and mass transfer in turbulent pipe and channel flow. *Int. Chem. Eng.* 16, 359–368.
-- Gnielinski, V. (2013). On heat transfer in tubes. *Int. J. Heat Mass Transfer* 63, 134–140.
 - Higham, N. J., Pranesh, S. (2021). Exploiting lower precision arithmetic in solving symmetric positive definite linear systems and least squares problems. *SIAM J. Sci. Comput.* 43, A258–A277.
 - Hill, R. (1948). A theory of the yielding and plastic flow of anisotropic metals. *Proc. R. Soc. Lond. A* 193, 281–297.
 - Hinton, E., Rock, T., Zienkiewicz, O. C. (1976). A note on mass lumping and related processes in the finite element method. *Earthquake Eng. Struct. Dyn.* 4, 245–249.
 - Hu, Y., Schneider, T., Wang, B., Zorin, D., Panozzo, D. (2020). Fast tetrahedral meshing in the wild. *ACM Trans. Graph.* 39(4), 117.
-- Hall, I. M. (1962). Transonic flow in two-dimensional and axially-symmetric nozzles. *Q. J. Mech. Appl. Math.* 15, 487–508.
-- Kliegel, J. R., Levine, J. N. (1969). Transonic flow in small throat radius of curvature nozzles. *AIAA J.* 7, 1375–1378.
-- Rao, G. V. R. (1958). Exhaust nozzle contour for optimum thrust. *Jet Propulsion* 28, 377–382.
-- Huzel, D. K., Huang, D. H. (1967). *Design of Liquid Propellant Rocket Engines*. NASA SP-125.
-- Huzel, D. K., Huang, D. H. (1992). *Modern Engineering for Design of Liquid-Propellant Rocket Engines*. AIAA Progress in Astronautics and Aeronautics 147.
 - ISO 3506-1:2020. Fasteners: mechanical properties of corrosion-resistant stainless steel fasteners. Part 1: Bolts, screws and studs.
 - ISO 898-1:2013. Mechanical properties of fasteners made of carbon steel and alloy steel. Part 1: Bolts, screws and studs with specified property classes.
 - Ju, T., Losasso, F., Schaefer, S., Warren, J. (2002). Dual contouring of Hermite data. *ACM Trans. Graph.* 21, 339–346.
@@ -4017,12 +3560,10 @@ was a strict `xfail` and now passes.
 - Osher, S., Fedkiw, R. (2003). *Level Set Methods and Dynamic Implicit Surfaces.* Springer, New York.
 - París, J., Navarrina, F., Colominas, I., Casteleiro, M. (2010). Block aggregation of stress constraints in topology optimization of structures. *Adv. Eng. Softw.* 41, 433–441.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
-- Petukhov, B. S. (1970). Heat transfer and friction in turbulent pipe flow with variable physical properties. *Adv. Heat Transfer* 6, 503–564.
 - Rodrigues, H., Fernandes, P. (1995). A material based model for topology optimization of thermoelastic structures. *Int. J. Numer. Methods Eng.* 38, 1951–1965.
 - Rossignac, J. R., Requicha, A. A. G. (1986). Offsetting operations in solid modelling. *Comput. Aided Geom. Des.* 3, 129–148.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
-- Saad, Y., Schultz, M. H. (1986). GMRES: a generalized minimal residual algorithm for solving nonsymmetric linear systems. *SIAM J. Sci. Stat. Comput.* 7, 856–869.
 - Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
 - Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
@@ -4034,7 +3575,6 @@ was a strict `xfail` and now passes.
 - Unser, M. (1999). Splines: a perfect fit for signal and image processing. *IEEE Signal Process. Mag.* 16(6), 22–38.
 - van Dijk, N. P., Maute, K., Langelaar, M., van Keulen, F. (2013). Level-set methods for structural topology optimization: a review. *Struct. Multidisc. Optim.* 48, 437–472.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
-- Wadel, M. E., Meyer, M. L. (1996). Validation of high aspect ratio cooling in a 89 kN (20,000 lbf) thrust combustion chamber. *NASA TM-107270*.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Yuille, A. L., Rangarajan, A. (2003). The concave-convex procedure. *Neural Comput.* 15, 915–936.
 - Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.

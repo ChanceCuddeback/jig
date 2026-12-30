@@ -1,6 +1,6 @@
 """The part's own surface on the voxel grid (theory manual §5.6).
 
-Convection, pressure and the flow models act on the surface of the part,
+Convection and pressure act on the surface of the part,
 wherever the design puts it.  The finite-cell model has no surface mesh, but
 it has ``fill``, how full of material each sub-cell is, and the surface is
 where that changes.  ``SurfaceMeasure`` turns ``fill`` into the area each
@@ -216,8 +216,7 @@ def _mean_T(d):
 # ---------------------------------------------------------------------------
 
 class SurfaceField:
-    """Values on the surface that a condition sets, possibly from the shape
-    (a nozzle's pressure follows from its contour)."""
+    """Values on the surface that a condition sets, possibly from the shape."""
 
     def values(self, fill: np.ndarray) -> tuple:
         """The condition's values at every sub-cell, each (Ne, Q)."""
@@ -308,11 +307,10 @@ def mesh_fields(conditions: list, mesh_model) -> list | None:
     return out
 
 
-def region_mask(disc, region, one_side: bool = False) -> np.ndarray:
+def region_mask(disc, region) -> np.ndarray:
     """Which sub-cells lie in ``region``, (Ne, Q).  Under symmetry the
     region must be its own mirror image: only half of the surface is there to
-    be counted.  ``one_side`` also allows one wholly on the analysed side,
-    where its mirror image is a second thing of its own (a channel)."""
+    be counted."""
     key = ("sub-cells", id(region))
     if key not in disc._region_cache:
         pts = disc.sub_points
@@ -322,7 +320,7 @@ def region_mask(disc, region, one_side: bool = False) -> np.ndarray:
             image = pts.copy()
             image[:, a] = 2.0 * disc.grid.origin[a] - image[:, a]
             there = region.selector.evaluate(image) <= 0
-            if not (np.array_equal(mask, there) or (one_side and not there.any())):
+            if not np.array_equal(mask, there):
                 raise ModelError(f"region {region.name!r} selects surface on one side of the symmetry "
                                  "plane only; make it mirror-symmetric, or analyse the full part "
                                  "(symmetry=None)")

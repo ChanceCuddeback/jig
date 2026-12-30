@@ -16,7 +16,6 @@ from jig.physics.fem import VON_MISES_FORM, LinearElastic, VoxelGrid
 
 from bracket import build_study  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 # A made-up orthotropic material with every constant distinct, so a
 # constant in the wrong slot cannot go unnoticed.
@@ -270,19 +269,6 @@ def test_shape_gradients_of_the_failure_index_match_finite_differences(material)
             fd = (rp[lab] - rm[lab]) / (2 * h)
             g = ev.gradients[lab][i]
             assert g == pytest.approx(fd, rel=2e-3, abs=1e-9 * abs(ev.responses[lab])), (lab, p.name)
-
-
-@needs_jax
-@BOTH
-def test_jax_matches_numpy_for_an_orthotropic_material(material):
-    study = _printed_bracket(material=material)
-    a, b = study.evaluate(backend="numpy"), study.evaluate(backend="jax")
-    for k, v in a.responses.items():
-        assert b.responses[k] == pytest.approx(v, rel=1e-9), k
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-7,
-                                   atol=1e-9 * np.abs(a.gradients[k]).max())
-    for k, v in a.peaks.items():
-        assert b.peaks[k] == pytest.approx(v, rel=1e-9), k
 
 
 @BOTH

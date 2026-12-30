@@ -14,13 +14,10 @@ uv run examples/bracket_generative/bracket_generative.py --goal stiffness  # sti
 uv run examples/bracket_generative/bracket_generative.py --material pla    # printed PLA, 300 N, about 12 min
 uv run examples/bracket_generative/bracket_generative.py --mount bolts     # bolt springs and preload, about 18 min
 uv run examples/bracket_generative/bracket_generative.py --material pla --mount inserts  # heat-set inserts, about 15 min
-uv run examples/bracket_generative/bracket_generative.py --backend jax-cg  # same part, JAX CG backend
 ```
 
 The times are for the default backend with the `pardiso` extra installed
-(`uv sync --extra pardiso`): `numpy` with PARDISO. Without it the default is
-`jax-cg` (with JAX installed), on which the v0.3 run took 86 minutes
-(stiffness: 24 minutes) and gave the same results. With neither, `numpy`
+(`uv sync --extra pardiso`): `numpy` with PARDISO. Without it, `numpy`
 falls back to SuperLU, whose factor of the 1 mm check grid (192,000
 elements) may not fit in memory; pass `check_voxel=1.5` or coarser there.
 
@@ -149,9 +146,7 @@ Caveats:
 * **The design is sensitive to rounding.** A run is bitwise repeatable,
   but hundreds of iterations amplify last-bit differences: on the earlier
   3.3 mm setup, the same code with the solver rounding differently returned
-  shapes that check at 125 to 130 MPa. In v0.3, `numpy` with PARDISO and
-  `jax-cg` returned the same shape to the printed digits (not re-run for
-  this release). Expect a few percent on other hardware or library
+  shapes that check at 125 to 130 MPa. Expect a few percent on other hardware or library
   versions, and more where a correction round lands near a limit.
 * The voxel check is a finite-cell analysis with surface recovery (see
   [Analysis model](../../README.md#analysis-model)). The body-fitted check

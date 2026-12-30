@@ -16,7 +16,6 @@ from jig import geometry as G
 
 from bracket import build_study  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 L, W, H = 40.0, 8.0, 10.0
 LEFT = jig.Region("left", G.Box((0, W / 2, H / 2), (0.1, W + 1, H + 1)))
@@ -134,75 +133,6 @@ def test_bracket_reaction_gradients_match_finite_differences(bracket):
             fd = (rp[lab] - rm[lab]) / (2 * h)
             assert ev.gradients[lab][i] == pytest.approx(fd, rel=2e-3, abs=1e-6 * abs(ev.responses[lab])), \
                 (lab, p.name)
-
-
-@needs_jax
-@pytest.mark.parametrize("solver", ["direct", "cg"])
-def test_jax_matches_numpy(bracket, solver):
-    """With the direct solver this also checks that the forward and adjoint
-    solves, which XLA may run at once for a reaction, do not collide."""
-    ref = bracket.evaluate(backend="numpy")
-    ev = bracket.evaluate(backend=jig.JaxBackend(solver=solver))
-    for r in bracket.monitor:
-        if isinstance(r, jig.Reaction):
-            assert ev.responses[r.label] == pytest.approx(ref.responses[r.label], rel=1e-7), r.label
-            np.testing.assert_allclose(ev.gradients[r.label], ref.gradients[r.label], rtol=1e-6,
-                                       atol=1e-9 * np.abs(ref.gradients[r.label]).max())
-
-
-@needs_jax
-def test_jax_host_solves_never_overlap(monkeypatch):
-    """A reaction's adjoint right-hand side (-K l) does not wait on u, so
-    XLA may call the host solve for the forward and the adjoint at once,
-    from different threads, on one shared factorization.  Run on its own,
-    this study did: two factorizations, then the two solves, overlapped,
-    and PARDISO crashed (an access violation) or returned NaN.  Whether XLA
-    overlaps them is its choice, so this cannot force the race; each call
-    is slowed so that an overlap, when XLA makes one, shows here."""
-    import threading
-    import time
-    from jig.physics.fem import LinearElastic
-
-    seen = {"active": 0, "max": 0, "threads": set()}
-    guard = threading.Lock()
-
-    def tracked(fn):
-        def inner(self, *a, **k):
-            with guard:
-                seen["active"] += 1
-                seen["max"] = max(seen["max"], seen["active"])
-                seen["threads"].add(threading.get_ident())
-            try:
-                time.sleep(0.02)
-                return fn(self, *a, **k)
-            finally:
-                with guard:
-                    seen["active"] -= 1
-        return inner
-
-    monkeypatch.setattr(LinearElastic, "solve_rhs", tracked(LinearElastic.solve_rhs))
-    monkeypatch.setattr(LinearElastic, "factorize", tracked(LinearElastic.factorize))
-    # (Each response's gradient takes JAX some 300 MB here: two of LEFT's six.)
-    st = beam(("left", "right"), None, reactions(LEFT)[2:4] + [jig.ReactionForce(RIGHT, (0, 0, -1))])
-    x0 = {"t1": 6.0137, "t2": 7.9863}
-    b = st.analysis(jig.JaxBackend(solver="direct")).run(x0)
-    assert seen["max"] == 1, seen
-    a = st.analysis("numpy").run(x0)
-    for k, v in a.responses.items():
-        assert b.responses[k] == pytest.approx(v, rel=1e-8, abs=1e-8), k
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-6,
-                                   atol=1e-9 * max(np.abs(a.gradients[k]).max(), 1.0))
-
-
-@needs_jax
-def test_jax_density_matches_numpy():
-    st = beam(("left", "right"), "y", reactions(LEFT))
-    rho = np.random.default_rng(6).uniform(0.2, 1.0, st.analysis().discretization.grid.n_elements)
-    a, b = st.analysis("numpy").run_density(rho), st.analysis("jax").run_density(rho)
-    for k, v in a.responses.items():
-        assert b.responses[k] == pytest.approx(v, rel=1e-9, abs=1e-9), k
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-6,
-                                   atol=1e-9 * np.abs(a.gradients[k]).max())
 
 
 def test_region_without_supports_is_refused():

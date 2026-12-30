@@ -4,8 +4,7 @@
 elasticity adds to its loads.  It is switched on by any ``SurfacePressure``:
 
 * ``Pressure``: a pressure, uniform or varying along an axis;
-* ``AeroPressure``: a pressure coefficient times the dynamic pressure;
-* ``NozzlePressure`` (``physics/nozzle.py``): the gas in a rocket nozzle.
+* ``AeroPressure``: a pressure coefficient times the dynamic pressure.
 
 The force on a closed surface under a uniform pressure adds up to exactly
 zero, as it must.  Where the domain cuts the part off there is no surface

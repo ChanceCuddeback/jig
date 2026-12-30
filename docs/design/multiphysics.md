@@ -1,6 +1,11 @@
 # Design: physics as plug-ins
 
-Status: **accepted** (2026-12-13). Steps 1 to 3 are **built**; steps 4 and
+Status: **historical**. On 2026-12-30 jig was narrowed to printed, bolted
+brackets: the interface of step 1 and the heat and pressure physics stay; the
+flow models, `AutodiffSolver` and the JAX backend below were removed (commit
+`9f40958` has them), and steps 4 and 5 are dropped.
+
+Accepted 2026-12-13. Steps 1 to 3 are **built**; steps 4 and
 5 are planned. Numbers marked *measured* come from runs on
 2026-12-13.
 

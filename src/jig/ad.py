@@ -8,8 +8,8 @@ high-resolution, gradient-free evaluation (e.g. for export) cheap.
 Forward mode suits this problem: a CAD design has few parameters (P ~ 1-100)
 but the SDF is evaluated at many points (N ~ 1e4-1e6), and the cost is O(P*N).
 
-The interface is deliberately small so a JAX backend can replace it later:
-geometry nodes only use the functions in this module, never NumPy directly.
+The interface is deliberately small: geometry nodes only use the functions in
+this module, never NumPy directly.
 """
 
 from __future__ import annotations

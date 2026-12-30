@@ -14,8 +14,6 @@ checkout, also when run from a worktree, so all branches share one history:
 ``profile.pstats`` with ``--profile``: open with ``python -m pstats`` or snakeviz.
 
 The exit code is pytest's, so the script can gate CI or a pre-merge check.
-Sync the JAX extra first (``uv sync --extra jax``): without it
-the JAX tests are skipped, and the report says so at the top.
 """
 
 from __future__ import annotations
@@ -52,7 +50,7 @@ def _reports_dir() -> Path:
 
 
 REPORTS = _reports_dir()
-PACKAGES = ["jig", "numpy", "scipy", "scikit-image", "jax", "jaxlib", "pyvista", "pypardiso", "mkl", "pytest"]
+PACKAGES = ["jig", "numpy", "scipy", "scikit-image", "pyvista", "pypardiso", "mkl", "pytest"]
 SLOW_DELTA_S, SLOW_DELTA_FRAC = 1.0, 0.20  # a test is "slower" past both thresholds
 
 
@@ -189,8 +187,7 @@ def write_report(out: Path, results: dict, prev: tuple[Path, dict] | None, profi
     missing = [k for k, ok in env["backends"].get("analysis", {}).items() if not ok]
     if by_outcome["skipped"]:
         md += [f"**{len(by_outcome['skipped'])} tests were skipped and did not run** (reasons below)."
-               + (f" Analysis backends not installed: {', '.join(missing)}." if missing else "")
-               + " `uv sync --extra jax` installs the JAX backend.", ""]
+               + (f" Analysis backends not installed: {', '.join(missing)}." if missing else ""), ""]
 
     md += ["## Environment", "",
            f"Python {env['python']} on {env['platform']}, {env['cpus']} CPUs.", "",
@@ -259,7 +256,7 @@ def write_report(out: Path, results: dict, prev: tuple[Path, dict] | None, profi
 
     if profile_text:
         md += ["## Profile", "",
-               "cProfile of the whole run, main thread only (JAX and BLAS threads are not seen). "
+               "cProfile of the whole run, main thread only (BLAS threads are not seen). "
                "Profiling slows the run, so compare timings only between profiled runs. "
                "Full data: `profile.pstats`.", "", "```", profile_text.rstrip(), "```", ""]
 

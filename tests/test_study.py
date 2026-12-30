@@ -51,15 +51,10 @@ def test_shared_params_stay_shared_after_deserialization(study):
     assert len(names) == len(set(names)) == 6
 
 
-@pytest.mark.parametrize("backend", [
-    "numpy",
-    pytest.param("jax", marks=pytest.mark.skipif(not jig.JaxBackend.is_available(),
-                                                 reason="jax not installed")),
-])
-def test_optimizer_reduces_mass_and_meets_constraints(backend):
+def test_optimizer_reduces_mass_and_meets_constraints():
     study = build_study(voxel=8.0)  # fresh: optimize recalibrates stress scales in place
-    res = jig.optimize(study, rounds=1, maxiter=15, verbose=False, backend=backend)
-    assert res.backend == backend
+    res = jig.optimize(study, rounds=1, maxiter=15, verbose=False, backend="numpy")
+    assert res.backend == "numpy"
     assert res.final.responses["mass"] < 0.8 * res.initial.responses["mass"]
     assert res.feasible(tol=0.03)
 

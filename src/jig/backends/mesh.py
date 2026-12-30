@@ -1,8 +1,6 @@
 """Realization backend in pure NumPy/scikit-image: SDF -> watertight triangle mesh.
 
-This is the always-available path.  It samples the SDF on a regular grid and
-runs marching cubes.  For production-quality voxel operations (very fine
-resolution, lattices, OpenVDB output) use the PicoGK backend.
+It samples the SDF on a regular grid and runs marching cubes.
 """
 
 from __future__ import annotations

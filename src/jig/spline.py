@@ -13,8 +13,7 @@ describe (``coefficient_grid``).
 
 Two evaluators share the weights below:
 
-* ``evaluate`` at arbitrary points, written against an array namespace so
-  NumPy and JAX use the same code;
+* ``evaluate`` at arbitrary points;
 * ``LatticeBasis`` at points that form a regular lattice (the analysis'
   sub-cell samples), where the basis is a product of three sparse 1D
   matrices: ``B c`` and ``B^T g`` cost almost nothing.
@@ -32,7 +31,7 @@ _OFFSETS = (-1, 0, 1, 2)
 SLOPE_FLOOR = 1e-3      # keeps ``distance`` finite where |grad phi| = 0; a distance has slope 1
 
 
-def weights(u, xp=np):
+def weights(u):
     """The four cubic B-spline weights of nodes ``i0 - 1 .. i0 + 2`` at
     fractional position ``u`` in [0, 1) past node ``i0``.  They sum to 1."""
     u2, u3 = u * u, u * u * u
@@ -42,7 +41,7 @@ def weights(u, xp=np):
             u3 / 6.0]
 
 
-def dweights(u, xp=np):
+def dweights(u):
     """Derivatives of ``weights`` with respect to ``u``."""
     u2 = u * u
     return [-0.5 * (1.0 - u) ** 2,
@@ -51,23 +50,22 @@ def dweights(u, xp=np):
             0.5 * u2]
 
 
-def _locate(t, n, xp):
+def _locate(t, n):
     """Node indices (clamped to [0, n-1]) and local coordinate of ``t``."""
-    i0 = xp.floor(t)
+    i0 = np.floor(t)
     u = t - i0
     i0 = i0.astype(int)
-    return [xp.clip(i0 + k, 0, n - 1) for k in _OFFSETS], u
+    return [np.clip(i0 + k, 0, n - 1) for k in _OFFSETS], u
 
 
-def evaluate(c, origin, h, p, xp=np, deriv: int | None = None):
+def evaluate(c, origin, h, p, deriv: int | None = None):
     """``phi`` (or ``d phi / d x_deriv``) at points ``p = (x, y, z)``, each
-    an array of any shape.  ``xp`` is the array namespace (NumPy or
-    ``jax.numpy``)."""
+    an array of any shape."""
     idx, w = [], []
     for a in range(3):
-        i, u = _locate((p[a] - origin[a]) / h, c.shape[a], xp)
+        i, u = _locate((p[a] - origin[a]) / h, c.shape[a])
         idx.append(i)
-        w.append([wk / h for wk in dweights(u, xp)] if a == deriv else weights(u, xp))
+        w.append([wk / h for wk in dweights(u)] if a == deriv else weights(u))
     out = 0.0
     for i in range(4):
         for j in range(4):
@@ -83,12 +81,12 @@ def gradient(c, origin, h, points: np.ndarray) -> np.ndarray:
     return np.stack([evaluate(c, origin, h, p, deriv=a) for a in range(3)], axis=1)
 
 
-def slope_size(g, xp=np):
+def slope_size(g):
     """``|grad phi|`` from its three components, never below SLOPE_FLOOR."""
-    return xp.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2] + SLOPE_FLOOR ** 2)
+    return np.sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2] + SLOPE_FLOOR ** 2)
 
 
-def distance(c, origin, h, p, xp=np):
+def distance(c, origin, h, p):
     """The distance to the zero level set of ``phi``, right to first order at
     the surface: ``phi / |grad phi|`` at points ``p``.
 
@@ -99,10 +97,10 @@ def distance(c, origin, h, p, xp=np):
     past the surface, which carries load in the model only."""
     idx, w, dw = [], [], []
     for a in range(3):
-        i, u = _locate((p[a] - origin[a]) / h, c.shape[a], xp)
+        i, u = _locate((p[a] - origin[a]) / h, c.shape[a])
         idx.append(i)
-        w.append(weights(u, xp))
-        dw.append([wk / h for wk in dweights(u, xp)])
+        w.append(weights(u))
+        dw.append([wk / h for wk in dweights(u)])
     phi, gx, gy, gz = 0.0, 0.0, 0.0, 0.0
     for i in range(4):
         for j in range(4):
@@ -114,12 +112,12 @@ def distance(c, origin, h, p, xp=np):
             wij = w[0][i] * w[1][j]
             phi, gz = phi + wij * q, gz + wij * dq
             gx, gy = gx + dw[0][i] * w[1][j] * q, gy + w[0][i] * dw[1][j] * q
-    return phi / slope_size((gx, gy, gz), xp)
+    return phi / slope_size((gx, gy, gz))
 
 
 def _axis_matrix(t: np.ndarray, n: int, deriv: bool = False) -> sparse.csr_matrix:
     """(len(t), n): the 1D weights of each position ``t`` (in node units)."""
-    idx, u = _locate(t, n, np)
+    idx, u = _locate(t, n)
     w = dweights(u) if deriv else weights(u)
     rows = np.repeat(np.arange(len(t)), 4)
     cols = np.stack(idx, 1).ravel()
@@ -181,7 +179,7 @@ def scattered(shape: tuple, origin, h: float, points: np.ndarray) -> list:
     n = len(points)
     idx, w, dw = [], [], []
     for a in range(3):
-        i, u = _locate((points[:, a] - origin[a]) / h, shape[a], np)
+        i, u = _locate((points[:, a] - origin[a]) / h, shape[a])
         idx.append(np.stack(i))
         w.append(np.stack(weights(u)))
         dw.append(np.stack(dweights(u)) / h)

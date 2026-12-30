@@ -15,7 +15,7 @@ uv run scripts/test_report.py               # full suite + report in reports/tes
 uv run scripts/test_report.py --profile     # ... with cProfile hotspots
 uv run pytest tests/test_validation.py -q   # analysis accuracy, ~1 min
 uv run examples/bracket/bracket.py --quick  # smoke test, <1 min
-uv sync --extra jax --extra pardiso  # + JAX backend, PARDISO solver
+uv sync --extra pardiso      # + the PARDISO solver (x86-64)
 uv run jig-view <runs dir> --screenshot x.png   # render a recorded run off screen
 uv run benchmarks/surfaces.py --quick       # compare the meshers; report in reports/benchmarks/
 uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 min (full: ~1 h)
@@ -37,8 +37,7 @@ uv run benchmarks/optimizers.py --quick     # compare generate's optimizers, ~6 
 * The analysis core needs only NumPy, SciPy and Numba (PyVista, also a
   dependency, is imported only by the viewer). Compiled loops live in
   `kernels.py`: plain numerics on arrays, one thread, each tested against a
-  NumPy or SciPy reference in `tests/test_kernels.py`. JAX and PicoGK are optional backends;
-  every response must work on the NumPy and JAX backends alike. The
+  NumPy or SciPy reference in `tests/test_kernels.py`. The
   body-fitted check (`validate`) also needs pytetwild, and CalculiX
   (`ccx`, installed by `jig-install-calculix`) is a reference the tests
   compare against: never call it inside `optimize` or `generate`, and only

@@ -7,7 +7,7 @@ on by any of its conditions on ``Study.conditions``:
 * ``HeatSource``: a power put into a region;
 * ``Convection``: a region, or the part's own surface inside a region,
   losing heat to a fluid at an ambient temperature;
-* any other ``SurfaceFilm``, such as the gas in a nozzle (``nozzle.py``).
+* any other ``SurfaceFilm``, of your own.
 
 It adds ``heat_input`` (C, Nn), mW, if other physics provide it.
 
@@ -138,7 +138,7 @@ def on_nodes(c) -> bool:
 
 
 def surface_films(study) -> list:
-    """The films on the part's own surface, coolant channels among them."""
+    """The films on the part's own surface."""
     return [c for c in conditions_of(study) if not on_nodes(c)]
 
 

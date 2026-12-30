@@ -40,8 +40,7 @@ voxel model that optimized it (docs/design/body-fitted-check.md):
 
 6. **Other physics.**  Each physics of the study is solved in turn by the
    model its ``prepare_body_fitted`` returns, on the same mesh.  Heat
-   conduction has one (``TetHeat``), also with coolant channels and a
-   nozzle's gas (``physics/tet_flow.py``), and its temperature strains the
+   conduction has one (``TetHeat``), and its temperature strains the
    elastic model.  What has no body-fitted model is listed in
    ``Validation.not_checked``.
 

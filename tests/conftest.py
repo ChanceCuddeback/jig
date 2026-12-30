@@ -4,12 +4,7 @@
   build_study``).  Examples live in ``examples/<name>/<name>.py``; putting
   each folder on the path lets tests reuse the examples' study and part
   definitions.
-* Run on the NumPy backend unless a test names another.  The library
-  picks ``jax-cg`` when JAX is installed and PARDISO is not, but the tests use small grids,
-  where JAX's compile time would dominate, and check the model rather than
-  the solver.  tests/test_backends.py checks the default and holds the other
-  backends to NumPy's numbers.  ``JIG_BACKEND=jax-cg uv run pytest`` runs the
-  suite on the default instead.
+* Run on the NumPy backend, whatever ``$JIG_BACKEND`` a plug-in may set.
 * Mark the tests in ``SMOKE_FILES`` as ``smoke``: the quick subset that CI
   runs on pushes to ``dev`` and on pull requests (``uv run pytest -m
   smoke``).  Pushes to ``main`` run everything.
@@ -25,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-os.environ.setdefault("JIG_BACKEND", "numpy")
+os.environ["JIG_BACKEND"] = "numpy"
 
 # Unit tests of the model, solvers, meshers and events, and the conformance
 # tests of the standard methods: about 1.5 min on two workers.
@@ -45,8 +40,6 @@ def _give_memory_back():
     """Factorizations sit in reference cycles until Python's collector runs,
     and glibc keeps what they freed: 3 GB after the body-fitted tests."""
     yield
-    if "jax" in sys.modules:
-        sys.modules["jax"].clear_caches()       # compiled programs, up to 1 GB over the suite
     gc.collect()
     if sys.platform == "linux":
         try:

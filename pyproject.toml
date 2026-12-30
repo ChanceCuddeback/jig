@@ -21,10 +21,6 @@ jig-view = "jig.view:main"   # watch a recorded run in 3D (PyVista)
 jig-install-calculix = "jig.calculix:main"   # CalculiX from conda-forge, via a pinned micromamba
 
 [project.optional-dependencies]
-# Analysis backends beyond the built-in NumPy one.
-jax = ["jax>=0.4.30"]
-# Realization backend on LEAP 71's PicoGK kernel.
-picogk = ["picopie>=0.7"]
 viz = ["matplotlib>=3.7"]
 # Fast sparse direct solver (Intel MKL PARDISO) for the stiffness system;
 # without it jig uses SciPy's SuperLU.  MKL ships for x86-64 only.

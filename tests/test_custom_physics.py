@@ -17,20 +17,17 @@ import pytest
 
 import jig
 from jig import geometry as G
-from jig.physics.autodiff import AutodiffSolver
 
 import custom_physics as ohmic
 from test_heat import MAT, bracket, end
 from test_load_cases import cantilever
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="JAX not installed")
-BACKENDS = ["numpy", pytest.param("jax", marks=needs_jax)]
 
 
 @dataclass(eq=False)
 class Creep(jig.Physics, kind="tests.Creep"):
     """A creep rate at each node, an Arrhenius law of the temperature: no
-    solve, so JAX differentiates it."""
+    solve, so its adjoint is one line."""
 
     provides: ClassVar[tuple] = ("creep_rate",)
     reads: ClassVar[tuple] = ("temperature",)
@@ -40,17 +37,20 @@ class Creep(jig.Physics, kind="tests.Creep"):
         return CreepSolver(self, disc)
 
 
-class CreepSolver(AutodiffSolver):
+class CreepSolver(jig.PhysicsSolver):
     def __init__(self, physics, disc):
         self.physics, self.disc = physics, disc
 
     def shapes(self):
         return {"creep_rate": (len(self.disc.cases), self.disc.grid.n_nodes)}
 
-    def trace(self, kind, fields, states):
-        import jax.numpy as jnp
+    def solve(self, model, states):
         T = states["temperature"] + 273.15
-        return {"creep_rate": jnp.exp(self.physics.activation * (1 / 293.15 - 1 / T))}
+        return {"creep_rate": np.exp(self.physics.activation * (1 / 293.15 - 1 / T))}
+
+    def vjp(self, model, states, grads):
+        T = states["temperature"] + 273.15
+        return {"temperature": grads["creep_rate"] * states["creep_rate"] * self.physics.activation / T ** 2}
 
 
 @dataclass(eq=False)
@@ -85,27 +85,24 @@ def creeping(**kw):
 
 # -- results -------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("backend", BACKENDS)
-def test_a_bar_obeys_ohms_law(backend):
+def test_a_bar_obeys_ohms_law():
     L, A, sigma, amperes = 40.0, 64.0, 25e6, 300.0
     cold, hot = end(0, 0, "cold"), end(L, 0, "hot")
     study = jig.Study(G.box_between((0, 0, 0), (L, 8, 8)), MAT, jig.Domain((0, -2, -2), (L, 10, 10), 1.0),
                       [], [], jig.Minimize(jig.Mass()), monitor=[ohmic.Voltage(hot)],
                       physics=[ohmic.Ohmic(sigma)],
                       conditions=[ohmic.Ground(cold), ohmic.Current(hot, amperes)])
-    ev = study.analysis(backend).run(gradients=False)
+    ev = study.analysis("numpy").run(gradients=False)
     assert ev.responses["voltage"] == pytest.approx(amperes * L / (1e-3 * sigma * A), rel=0.015)
     assert set(ev.states) == {"potential"} and "potential" in ev.fields
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
-@pytest.mark.parametrize("build", [lambda: ohmic.build_study(4.0), pytest.param(creeping, marks=needs_jax),
-                                   pytest.param(lambda: creeping(cases=True), marks=needs_jax)],
+@pytest.mark.parametrize("build", [lambda: ohmic.build_study(4.0), creeping, lambda: creeping(cases=True)],
                          ids=["ohmic", "creep", "creep-cases"])
-def test_gradients_match_finite_differences(build, backend):
+def test_gradients_match_finite_differences(build):
     """Through the plugin's own solve, through jig's conduction to a state
     the plugin reads, and through a field the response reads directly."""
-    an = build().analysis(backend)
+    an = build().analysis("numpy")
     x = {p.name: p.value + 0.0137 * (p.bounds[1] - p.bounds[0]) for p in an.study.design_params()}
     ev = an.run(x)
     for j, p in enumerate(an.study.design_params()):
@@ -125,13 +122,11 @@ def test_gradients_match_finite_differences(build, backend):
                                       abs=1e-7 * abs(ev.responses[label])), label
 
 
-@needs_jax
 def test_a_subclassed_response_keeps_its_parents_implementation():
     study = bracket()
     study.monitor = [StiffStress(name="a"), jig.MaxVonMises(P=12.0, name="b")]
-    for backend in ("numpy", "jax"):
-        ev = study.analysis(backend).run()
-        assert ev.responses["a"] == ev.responses["b"]
+    ev = study.analysis("numpy").run()
+    assert ev.responses["a"] == ev.responses["b"]
 
 
 def test_optimize_limits_a_plugins_response():

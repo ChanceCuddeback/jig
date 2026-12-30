@@ -66,11 +66,10 @@ class Thermal(Node):
                 raise ModelError("Thermal: strength is pairs (deg C, fraction) with increasing temperatures "
                                  f"and positive fractions, not {self.strength}")
 
-    def strength_factor(self, T, xp=np):
-        """The fraction of the strength left at temperatures ``T`` (deg C);
-        ``xp`` is numpy or jax.numpy."""
+    def strength_factor(self, T):
+        """The fraction of the strength left at temperatures ``T`` (deg C)."""
         at, f = np.array(self.strength).T
-        return xp.interp(T, at, f)
+        return np.interp(T, at, f)
 
     def strength_slope(self, T) -> np.ndarray:
         """d(``strength_factor``)/dT, 1/K."""

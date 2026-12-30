@@ -14,7 +14,6 @@ import pytest
 import jig
 from jig import geometry as G
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 L, B, F = 60.0, 10.0, 1000.0
 AL, BRASS = jig.materials.AL6061_T6, jig.materials.BRASS_C36000
@@ -131,19 +130,6 @@ def test_density_gradients_match_finite_differences():
             rm[e] -= 1e-4
             fd = (an.run_density(rp, False).responses[lab] - an.run_density(rm, False).responses[lab]) / 2e-4
             assert g[e] == pytest.approx(fd, rel=1e-4, abs=1e-6 * np.abs(g).max()), (lab, e)
-
-
-@needs_jax
-def test_jax_matches_numpy_on_both_models():
-    st = insert_beam(symmetry="y")
-    a, b = st.analysis("numpy"), st.analysis("jax")
-    for ea, eb in [(a.run(), b.run()),
-                   (a.run_density(np.random.default_rng(8).uniform(0.2, 1, a.discretization.grid.n_elements)),
-                    b.run_density(np.random.default_rng(8).uniform(0.2, 1, a.discretization.grid.n_elements)))]:
-        for k, v in ea.responses.items():
-            assert eb.responses[k] == pytest.approx(v, rel=1e-8), k
-            np.testing.assert_allclose(eb.gradients[k], ea.gradients[k], rtol=1e-6,
-                                       atol=1e-9 * np.abs(ea.gradients[k]).max())
 
 
 def test_symmetric_model_matches_the_full_one():

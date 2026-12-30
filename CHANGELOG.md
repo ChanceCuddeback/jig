@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Removed
+
+jig is now for printed, bolted brackets. Commit `9f40958` is the last with
+what follows; studies that use it do not load any more.
+
+* The nozzle and coolant physics: `Gas`, `Nozzle`, `NozzleHeat`,
+  `NozzlePressure`, `NozzleContour`, `Thrust`, `Fluid`, `CoolantChannel`,
+  `ConjugateHeat` and their responses, and `examples/cooled_nozzle`. Heat
+  conduction, thermal stress, films (`Convection`) and pressures (`Pressure`,
+  `AeroPressure`) stay, and so does the interface for physics of your own.
+* The JAX backend (`jax`, `jax-cg`, the `jax` extra) and `AutodiffSolver`.
+  Without PARDISO, `"auto"` is now NumPy with SuperLU.
+* The PicoGK backend, which was never run.
+
 ### Wrong answers fixed
 
 Cases where a run finished normally with a wrong answer, and sweeps.

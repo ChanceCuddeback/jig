@@ -19,8 +19,6 @@ from jig.topology import regional_boxes, split_stress
 
 from test_generative import small_part
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
-BACKENDS = ["numpy", pytest.param("jax", marks=needs_jax)]
 EMPTY = {"max_von_mises[0]", "max_von_mises[2]"}      # the bolts' corners of ``bracket``
 
 
@@ -70,15 +68,6 @@ def test_dropped_regions_are_neither_constrained_nor_reported(generated):
     assert start["design"]["internal"] == kept
     assert [r["label"] for r in start["responses"] if r["internal"]] == kept
     assert "max_von_mises" in res.final.responses                   # the limit as written
-
-
-@needs_jax
-def test_the_same_regions_are_dropped_on_jax(generated):
-    res = jig.generate(bracket(), maxiter=6, backend="jax", verbose=False, validate=False)
-    assert finite(res.history) and res.internal == generated[0].internal
-    assert res.history[-1]["mass"] < 0.8 * res.history[0]["mass"]
-    for a, b in zip(res.history, generated[0].history):
-        assert a["mass"] == pytest.approx(b["mass"], rel=1e-6)
 
 
 def test_refine_tests_the_regions_on_its_own_grid(generated):
@@ -148,7 +137,6 @@ def stress(**kw):
     return jig.MaxVonMises(name="s", **kw)
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("response, symmetry, match", [
     (stress(ignore_near_bcs=100.0), None, "ignore_near_bcs = 100 mm.*[Ll]ower ignore_near_bcs"),
     (stress(within=G.Sphere((200, 0, 0), 3.0)), None, "`within` holds no element centre"),
@@ -156,19 +144,18 @@ def stress(**kw):
     (stress(within=G.box_between((0, 0, 0), (4, 10, 10)), ignore_near_bcs=8.0), None,
      "inside `within`.*ignore_near_bcs = 8 mm"),
 ], ids=["ignored", "outside", "mirrored", "both"])
-def test_a_response_that_reads_no_element_is_refused(backend, response, symmetry, match):
+def test_a_response_that_reads_no_element_is_refused(response, symmetry, match):
     """When the analysis is prepared: constrained or monitored, for a shape
     and for a density field alike."""
     part = dataclasses.replace(small_part(symmetry), monitor=[response])
     with pytest.raises(jig.ModelError, match=f"(?s)'s' reads no element.*{match}"):
-        part.to_study().analysis(backend)
+        part.to_study().analysis("numpy")
 
 
-@pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("regions", [1, 8])
-def test_generate_refuses_a_limit_that_ignores_the_whole_part(backend, regions):
+def test_generate_refuses_a_limit_that_ignores_the_whole_part(regions):
     with pytest.raises(jig.ModelError, match="'max_von_mises' reads no element"):
-        jig.generate(bracket(ignore=100.0), backend=backend, stress_regions=regions, verbose=False,
+        jig.generate(bracket(ignore=100.0), backend="numpy", stress_regions=regions, verbose=False,
                      validate=False)
 
 

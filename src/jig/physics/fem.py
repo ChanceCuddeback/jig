@@ -165,13 +165,13 @@ class StressMeasure:
     M: np.ndarray
     m: np.ndarray | None = None
 
-    def value(self, sig, floor: float = 1e-30, xp=np):
-        """Measure of stresses ``sig`` (..., 6); ``xp`` is numpy or jax.numpy."""
-        a = xp.einsum("...a,ab,...b->...", sig, xp.asarray(self.M), sig)
+    def value(self, sig, floor: float = 1e-30):
+        """Measure of stresses ``sig`` (..., 6)."""
+        a = np.einsum("...a,ab,...b->...", sig, np.asarray(self.M), sig)
         if self.m is None:
-            return xp.sqrt(xp.maximum(a, floor))
-        b = sig @ xp.asarray(self.m)
-        return 0.5 * (b + xp.sqrt(xp.maximum(b * b + 4.0 * a, 4.0 * floor)))
+            return np.sqrt(np.maximum(a, floor))
+        b = sig @ np.asarray(self.m)
+        return 0.5 * (b + np.sqrt(np.maximum(b * b + 4.0 * a, 4.0 * floor)))
 
     def gradient(self, sig, floor: float = 1e-30) -> np.ndarray:
         """d value / d sig, (..., 6) (NumPy)."""

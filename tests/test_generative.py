@@ -13,7 +13,6 @@ from jig.topology import DesignMap, density_filter, project, regional_boxes
 
 from bracket_generative import build_part  # noqa: E402
 
-needs_jax = pytest.mark.skipif(not jig.JaxBackend.is_available(), reason="jax not installed")
 
 
 def small_part(symmetry=None, material=jig.materials.AL6061_T6, **kw):
@@ -109,23 +108,6 @@ def test_design_gradient_matches_finite_differences(beta, label, material):
         fp = an.run_density(dm(zp, beta)[0], False).responses[label]
         fm = an.run_density(dm(zm, beta)[0], False).responses[label]
         assert g[i] == pytest.approx((fp - fm) / 2e-6, rel=1e-4, abs=1e-6 * abs(g).max())
-
-
-@needs_jax
-@pytest.mark.parametrize("material", [jig.materials.AL6061_T6, PRINTED, PRINTED_TW],
-                         ids=["isotropic", "printed", "tsai-wu"])
-def test_run_density_agrees_across_backends(material):
-    study = small_part(material=material, monitor=[jig.MaxVonMises(), REGIONAL_STRESS,
-                                                   jig.MaxFailureIndex(), REGIONAL_INDEX,
-                                                   jig.Mass()]).to_study()
-    rho = np.random.default_rng(0).uniform(0.05, 1.0, study.analysis().discretization.grid.n_elements)
-    a = study.analysis("numpy").run_density(rho)
-    b = study.analysis("jax").run_density(rho)
-    assert a.wrt == b.wrt == "density"
-    for k in a.responses:
-        assert b.responses[k] == pytest.approx(a.responses[k], rel=1e-9)
-        np.testing.assert_allclose(b.gradients[k], a.gradients[k], rtol=1e-6,
-                                   atol=1e-9 * np.abs(a.gradients[k]).max())
 
 
 # -- interfaces and boundary conditions ---------------------------------------------

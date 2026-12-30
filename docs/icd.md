@@ -99,7 +99,7 @@ reproduce it.
 | `jig` | string | jig version that produced the run |
 | `started_at` | string | Wall-clock start, ISO 8601 UTC |
 | `name` | string | The study's or part's `name` |
-| `backend` | string | Analysis backend, e.g. `"numpy"`, `"jax"` |
+| `backend` | string | Analysis backend, e.g. `"numpy"` |
 | `settings` | object | The driver's keyword arguments (`rounds`, `maxiter`, … and (1.3) `check_voxel`, `check_rounds`, `check_tol` for `optimize`; `maxiter`, `beta_max`, `check_voxel`, … for `generate`), with defaults resolved. `generate` (1.1): `optimizer` is `{name, …options}`, e.g. `{"name": "mma", "move": 0.05, …}`; `move` repeats the optimizer's move limit, or is null if it has none. `generate` with its shape stage (1.4): `shape_stage` is `{iters, voxel, spacing}`, `null` where the default applies. `generate` (1.5): `validate`, the body-fitted check's element size in mm, or `null` without one; (1.6) it is on by default, and then `validate` is `null` and `validate_auto` is `true`: the size is chosen when the check runs, from the design (the `validation` event's `size`). `refine` (1.4): `iters`, `voxel`, `spacing`, `check_voxel`, …; (1.10) `min_thickness`, mm, `null` where the default applies |
 | `definition` | object | `Study.to_dict()` or `Part.to_dict()`: `jig.from_dict` rebuilds it |
 | `objective` | object | `{label, sense: "min" \| "max", unit}` |

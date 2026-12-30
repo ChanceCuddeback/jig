@@ -35,7 +35,6 @@ Run:  uv run examples/bracket_generative/bracket_generative.py                  
       uv run examples/bracket_generative/bracket_generative.py --material pla   (printed PLA, 300 N, about 12 minutes)
       uv run examples/bracket_generative/bracket_generative.py --mount bolts    (bolt springs, preload)
       uv run examples/bracket_generative/bracket_generative.py --material pla --mount inserts
-      uv run examples/bracket_generative/bracket_generative.py --backend jax-cg
       uv run examples/bracket_generative/bracket_generative.py --record runs    (watch: uv run jig-view runs)
 """
 
@@ -162,7 +161,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true")
     ap.add_argument("--backend", default="auto",
-                    help="auto (numpy + PARDISO, else jax-cg, else numpy) | numpy | jax | jax-cg")
+                    help="analysis backend (default: auto)")
     ap.add_argument("--goal", default="mass", help="mass (stress + deflection limits) | stiffness")
     ap.add_argument("--material", default="alsi10mg", choices=sorted(VARIANTS),
                     help="alsi10mg (3 kN, 0.6 mm) | pla (printed on its side, 300 N, 1 mm)")

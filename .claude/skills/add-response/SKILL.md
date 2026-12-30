@@ -68,30 +68,24 @@ analysis after the solve and returns `(value, {name: partial}, peak or None)`:
 * It must work for both models (`an.model.kind` is `"shape"` or `"density"`)
   or raise a clear error for the one it cannot support.
 
-## 3. JAX implementation (`backends/jax_backend.py`)
-
-Mirror the NumPy math in `_respond`; JAX differentiates it. Values and
-gradients must match NumPy to solver tolerance.
-
-## 4. The body-fitted check (`body_fitted.py`)
+## 3. The body-fitted check (`body_fitted.py`)
 
 Register a reading on the tetrahedra with `@reads(MyResponse)` (a response
 outside jig defines `check_body_fitted(self, mesh_model)`). Without one the
 response is reported as `not_checked` and judged on the voxel check.
 
-## 5. Tests
+## 4. Tests
 
 * `tests/test_study.py`: add it to the finite-difference gradient test
   (central differences at a *generic* design point, `value + 0.0137 * range`,
   never round numbers; see the `physics-change` skill).
-* `tests/test_backends.py`: JAX matches NumPy, values and gradients.
 * `tests/test_generative.py`: if `generate` can use it, a density-gradient
   finite-difference case.
 * If it has a closed-form reference, a case in `tests/test_validation.py`
   (aligned and cut geometry).
 * Serialization: a study using it round-trips through JSON.
 
-## 6. Document it
+## 5. Document it
 
 * `docs/theory.md`: a subsection in §7 (definition, sensitivity, equation
   number), its symbols in §1 and §14 (follow the `theory-manual` skill).

@@ -174,7 +174,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-validate", action="store_true",
                     help="a Part: skip the body-fitted check")
     ap.add_argument("--backend", default="auto",
-                    help="auto | numpy | jax | jax-cg (default: auto, see jig.default_analysis_backend)")
+                    help="analysis backend (default: auto, see jig.default_analysis_backend)")
     ap.add_argument("--maxiter", type=int, help="optimizer iterations (default: the driver's own)")
     ap.add_argument("--out", type=Path, help="output directory (default: out/<name>)")
     ap.add_argument("--view", action="store_true", help="watch the run live in jig-view")

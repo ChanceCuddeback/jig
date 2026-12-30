@@ -6,10 +6,8 @@ import pytest
 
 import jig
 from jig import ad, geometry as G
-from jig.backends import jax_backend
 from jig.expr import EvalContext, Param
 
-needs_jax = pytest.mark.skipif(jax_backend.jax is None, reason="needs the jax extra")
 RNG = np.random.default_rng(5)
 
 
@@ -119,45 +117,6 @@ def test_parameter_gradients_match_finite_differences():
         assert np.abs(fd[near]).max() > 0.1
 
 
-@needs_jax
-def test_jax_matches_numpy():
-    import jax
-    import jax.numpy as jnp
-    jax.config.update("jax_enable_x64", True)
-    s, pts, base = _part()
-    names = list(base)
-    d = s.sdf(EvalContext(base, names), tuple(ad.Dual(pts[:, i]) for i in range(3)))
-    ops = jax_backend.JaxOps()
-
-    def f(theta):
-        return s.sdf(EvalContext(dict(zip(names, theta)), names, ops),
-                     tuple(jnp.asarray(pts[:, i]) for i in range(3)))
-    theta = jnp.array([base[n] for n in names])
-    np.testing.assert_allclose(f(theta), d.v, atol=1e-9)
-    g = np.asarray(jax.jacfwd(f)(theta)).T
-    assert np.isfinite(g).all() and np.isfinite(np.asarray(jax.jacrev(f)(theta))).all()
-    near = np.abs(d.v) < 1.0
-    assert (np.abs(g - d.g)[:, near] > 1e-6).mean() < 0.005
-
-
-@needs_jax
-def test_backends_agree_on_flush_faces_and_midway_points():
-    """On points lined up with the faces, midway between two, or on a face two
-    solids share, rounding must not choose the answer."""
-    import jax
-    import jax.numpy as jnp
-    jax.config.update("jax_enable_x64", True)
-    s = G.union(G.box_between((0, 0, 0), (8, 40, 80)), G.box_between((0, 5, 68), (60, 35, 80)),
-                G.Capsule((4, 20, 25), (50, 20, 74), 7.0), blend=8.0)
-    ax = [np.arange(lo, hi, 4.0 / 3.0) for lo, hi in ((0, 30), (0, 40), (50, 84))]
-    pts = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
-    ctx = EvalContext({}, [], jax_backend.JaxOps())
-    got = jax.jit(lambda q: s.sdf(ctx, (q[:, 0], q[:, 1], q[:, 2])))(jnp.asarray(pts))
-    want = s.evaluate(pts)
-    np.testing.assert_allclose(got, want, atol=1e-9)
-    np.testing.assert_allclose(s.evaluate(pts * (1 + 2e-16)), want, atol=1e-9)
-
-
 def test_a_blend_inside_a_blend():
     """The inner fillet hands the outer search its exact normals."""
     inner = G.union(G.box_between((-20, -20, -5), (20, 20, 0)), G.Cylinder((0, 0, 5), 5.0, 20, "z"), blend=2.0)
@@ -169,7 +128,16 @@ def test_a_blend_inside_a_blend():
     np.testing.assert_allclose(outer.evaluate(p), 0.0, atol=1e-5)
 
 
-@needs_jax
+def test_rounding_does_not_choose_on_flush_faces_and_midway_points():
+    """On points lined up with the faces, midway between two, or on a face two
+    solids share."""
+    s = G.union(G.box_between((0, 0, 0), (8, 40, 80)), G.box_between((0, 5, 68), (60, 35, 80)),
+                G.Capsule((4, 20, 25), (50, 20, 74), 7.0), blend=8.0)
+    ax = [np.arange(lo, hi, 4.0 / 3.0) for lo, hi in ((0, 30), (0, 40), (50, 84))]
+    pts = np.stack(np.meshgrid(*ax, indexing="ij"), -1).reshape(-1, 3)
+    np.testing.assert_allclose(s.evaluate(pts * (1 + 2e-16)), s.evaluate(pts), atol=1e-9)
+
+
 @pytest.mark.parametrize("shape", [
     lambda r: G.Revolve(((0, 0), (0, r), (12, r), (12, 0)), axis="z", center=(1, 0, 0)),
     lambda r: G.Sweep(((-12, 0, 8), (0, 0, 2), (12, 1, 8)), (r, 3.0, r)),
@@ -177,25 +145,15 @@ def test_a_blend_inside_a_blend():
     lambda r: G.PolarArray(G.Capsule((7, 0, 0), (7, 0, 9), r), 4),
 ], ids=["revolve", "sweep", "rect-sweep", "polar-array"])
 def test_turned_swept_and_arrayed_shapes_are_filleted(shape):
-    """Standing on a plate: a fillet is there, both backends agree on it, and
-    its derivative is right."""
-    import jax
-    import jax.numpy as jnp
-    jax.config.update("jax_enable_x64", True)
+    """Standing on a plate: a fillet is there, and its derivative is right."""
     r = Param("r", 3.3, bounds=(1, 5))
     parts = G.box_between((-20, -20, -5), (20, 20, 0)), shape(r)
     s, sharp = G.union(*parts, blend=2.0), G.union(*parts)
-    pts = RNG.uniform((-14, -14, -2), (14, 14, 10), (4000, 3))
+    pts = np.random.default_rng(5).uniform((-14, -14, -2), (14, 14, 10), (30_000, 3))
     phi = s.evaluate(pts, {"r": 3.3})
     assert ((phi < -0.05) & (sharp.evaluate(pts, {"r": 3.3}) > 0.05)).sum() > 10
     d = s.sdf(EvalContext({"r": 3.3}, ["r"]), tuple(ad.Dual(pts[:, i]) for i in range(3)))
     near = np.abs(phi) < 1.5
-
-    def f(v):
-        return s.sdf(EvalContext({"r": v}, ["r"], jax_backend.JaxOps()), tuple(jnp.asarray(pts.T)))
-    got, slope = jax.jvp(jax.jit(f), (3.3,), (1.0,))
-    np.testing.assert_allclose(np.asarray(got)[near], phi[near], atol=1e-5)
-    assert (np.abs(slope - d.g[0])[near] > 1e-5).mean() < 0.005
     h = 1e-5
     fd = (s.evaluate(pts, {"r": 3.3 + h}) - s.evaluate(pts, {"r": 3.3 - h})) / (2 * h)
     assert (np.abs(fd - d.g[0])[near] > 1e-3).mean() < 0.01

@@ -14,14 +14,12 @@ For the same load case with nothing drawn, see the
 
 ```bash
 uv run examples/bracket/bracket.py --quick                  # 4 mm grid, checked at 2.5 mm, under a minute
-uv run examples/bracket/bracket.py --quick --backend jax-cg # same study, JAX CG backend
 uv run examples/bracket/bracket.py                          # 1.5 mm grid, checked at 1 mm, 10 to 30 min
 ```
 
 The times are for the default backend with the `pardiso` extra installed
 (`uv sync --extra pardiso`): `numpy` with PARDISO, 20 to 60 s per analysis
-on the 1.5 mm grid, depending on what else the machine is doing (README, "Speed"). Without it the default is `jax-cg`
-(with JAX installed), on which an earlier version of this run took 76 minutes. With neither,
+on the 1.5 mm grid, depending on what else the machine is doing (README, "Speed"). Without it
 `numpy` falls back to SuperLU, whose factor of the 1 mm check grid may not
 fit in memory; set `check_voxel=1.5` in the script there.
 
@@ -65,9 +63,6 @@ the bottom of the plate, the plate thinned to its 6 mm bound, and the arm to
 12 by 7.8 mm. Stress governs; deflection ends at 0.37 of 0.6 mm. The
 exported part weighs 119.1 g (its mesh at 0.5 mm), 0.2% more than the
 analysis reads.
-
-On `jax` the study takes the same 29 evaluations and returns the same
-design, with the same readings to the figures given here.
 
 **The peak, on finer grids.** It sits on the underside of the strut near its
 head (x ≈ 103-109 mm, z ≈ 63-67 mm, beside the mirror plane), where the

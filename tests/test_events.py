@@ -103,18 +103,21 @@ def test_a_response_names_the_field_its_limit_applies_to():
 
 
 def test_warnings_reach_evaluations_checks_and_the_result(capsys):
-    """1.8: a channel in the transition to turbulence says so everywhere the
-    design is reported, and nowhere else."""
-    from test_coolant import block
-    study = block(0.0165, d=jig.Param("d", 6.0, bounds=(5.5, 6.5)))
-    study.constraints = [study.monitor.pop(0) <= 30.0]
+    """1.8: a support the grid has no nodes for says so everywhere the design
+    is reported, and nowhere else."""
+    t = jig.Param("t", 8.0, bounds=(7.0, 9.0))
+    ends = [jig.Region(n, G.Box((x, 5, 5.0), (0.2, 12, 0.2))) for n, x in (("left", 0), ("right", 40))]
+    study = jig.Study(G.Box((20, 5, 5), (44, 6, t)), jig.materials.AL6061_T6,
+                      jig.Domain((0, 0, 0), (40, 10, 10), 2.0), [jig.Fixed(r) for r in ends],
+                      [jig.Force(jig.Region("mid", G.Box((20, 5, 5), (4, 12, 12))), (0, 0, -50.0))],
+                      jig.Minimize(jig.Mass()), constraints=[jig.Compliance() <= 1e3])
     seen = []
-    res = jig.optimize(study, rounds=1, maxiter=1, on_event=seen.append, check_voxel=2.0, check_rounds=0)
+    res = jig.optimize(study, rounds=1, maxiter=1, on_event=seen.append, check_voxel=10 / 7, check_rounds=0)
     check_stream(seen, res.history)
     for kind in ("evaluation", "check"):
         found = [e.data["warnings"] for e in seen if e.type == kind]
-        assert found and all("transition" in w[0] for w in found)
-    assert "transition" in seen[-1].data["result"]["warnings"][0]
+        assert found and all(any("lies between the grid's nodes" in m for m in w) for w in found)
+    assert any("lies between the grid's nodes" in m for m in seen[-1].data["result"]["warnings"])
     assert "OUTSIDE ITS RANGE" in res.report() and "outside its range" in capsys.readouterr().out
     _, plain = run_optimize()
     assert not any("warnings" in e.data for e in plain)
