@@ -48,7 +48,7 @@ _MICROMAMBA_SHA256 = {
     "osx-arm64": "c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01",
     "win-64": "f8b4284bd4eb1134122eaf93b3ea6c7be567e596de5829e1a6f478e34e41974a",
 }
-_RELEASES = "https://github.com/mamba-org/micromamba-releases/releases/download"
+_RELEASES = "https://github.com/conda-forge/micromamba-pixi-releases/releases/download"
 
 
 class CalculixError(JigError):
