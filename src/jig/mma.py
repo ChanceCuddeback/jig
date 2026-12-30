@@ -22,6 +22,19 @@ import numpy as np
 
 from . import kernels
 
+LARGEST = 100.0     # a violated constraint is scaled down to this (Svanberg: keep them within 1-100)
+
+
+def _in_range(f, df):
+    """Constraint rows with a value above LARGEST, scaled down to it with
+    their gradients: the same constraint, in numbers the subproblem's Newton
+    steps can take.  A part cut through reads a stress 10^4 times its limit,
+    and they divided by zero.  Rows within range are untouched, bit for bit."""
+    if not np.any(f > LARGEST):
+        return f, df
+    k = np.maximum(1.0, f / LARGEST)
+    return f / k, df / k[:, None]
+
 
 @dataclass
 class MMA:
@@ -55,7 +68,7 @@ class MMA:
         x = np.asarray(x, float)
         df0 = np.asarray(df0, float)
         f = np.atleast_1d(np.asarray(f, float))
-        df = np.atleast_2d(np.asarray(df, float))
+        f, df = _in_range(f, np.atleast_2d(np.asarray(df, float)))
         span, low, upp, alfa, beta = self._bounds(x)
 
         # Convex separable approximation coefficients.
