@@ -73,14 +73,23 @@ class Spring(Node):
     -> vector tightens it differently in each, such as new and crept.
     ``sleeve`` is what it squeezes on the way there: stress responses leave
     it out with the supports (``ignore_near_bcs``), since no shape of the
-    part can lower the stress in it."""
+    part can lower the stress in it.
+
+    ``anchor_on`` a ``Body``, in its region ``anchor``, the spring's other end
+    pulls on that body instead of the ground: a bolt through two parts.  It
+    then pulls evenly on both, following their mean displacement, and does not
+    resist its seats tilting."""
 
     region: Region
     stiffness: tuple | float = 0.0
     preload: tuple | dict = (0.0, 0.0, 0.0)
     sleeve: Region | None = None
+    anchor_on: Node | None = None
+    anchor: Region | None = None
 
     def __post_init__(self):
+        if (self.anchor_on is None) != (self.anchor is None):
+            raise ModelError(f"Spring {self.region.name!r}: anchor_on (a Body) and anchor (a Region of it) go together")
         k = self.stiffness
         k = (k, k, k) if isinstance(k, (int, float)) else k
         self.stiffness = tuple(float(v) for v in k)

@@ -852,7 +852,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                      **({"shape_stage": stage} if stage else {})},
         "definition": part.to_dict(),
         "objective": {"label": obj, "sense": "max" if sign < 0 else "min",
-                      "unit": type(study.objective.response).unit},
+                      "unit": study.objective.response.unit},
         "constraints": constraint_data(part.constraints),
         "responses": response_catalog(study, hidden),
         "design": {"n_design": dm.n, "filter_radius": dm.radius, "internal": hidden}})

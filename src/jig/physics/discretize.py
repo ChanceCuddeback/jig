@@ -54,6 +54,13 @@ def load_case_names(loads, conditions=()) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def refuse_with_bodies(study) -> None:
+    """Heat and expansion are the part's alone: no contact conducts."""
+    if study.bodies and any("temperature" in p.provides for p in study_physics(study)):
+        raise ModelError("a study with other elastic bodies (jig.Body) cannot have a temperature yet: nothing "
+                         "says how heat crosses the contact")
+
+
 def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
     """The Params that place what the discretization evaluates once: support,
     load and response regions, ``within`` shapes, inclusions, and the
@@ -194,46 +201,90 @@ def check_held(nodes: np.ndarray, fixed: np.ndarray, h: float, supports) -> None
 
 
 def contact_points(disc):
-    """Where the part may touch the study's obstacles on the voxel grid: the
-    centres of the sub-cells that lie against an obstacle's surface, taken to
+    """Where one body may touch what it is against on the voxel grid: the
+    centres of its sub-cells that lie against the obstacle's surface, taken to
     it (``physics/contact.Points``).  They stand where the obstacle is, and
     touch if there is material: ``points.area`` is the bare area, to be
-    weighted by the fill of ``points.cell`` (their sub-cells) for a shape."""
+    weighted by the fill of ``points.cell`` (their sub-cells) for a shape.
+    That is -1 for points on another body than the part, whose fill does not
+    change and is in the area.
+
+    Nodes and elements are numbered through all bodies, the part's first, and
+    of another body only the elements that hold some of it."""
     import scipy.sparse as sp
     from .contact import PENALTY, Points
     study, h, w = disc.study, disc.grid.h, disc.grid.h / disc.cells
-    x, Q = disc.sub_points, disc.xi_sub.shape[0]
-    kn, rows = PENALTY * disc.E0 / h, []
+    discs = {"": disc, **disc.mates}
+    index = {n: i for i, n in enumerate(discs)}
+    start = np.cumsum([0] + [d.grid.n_nodes for d in discs.values()])
+    first = np.cumsum([0] + [disc.grid.n_elements] + [len(d.active) for d in disc.mates.values()])
+
+    def on(name, e, xi):
+        """Interpolation (P, all nodes) at ``xi`` of a body's elements ``e``,
+        their global numbers and shape functions."""
+        d, local, P = discs[name], shape_functions(xi), len(e)
+        N = sp.csr_matrix((local.ravel(), (np.repeat(np.arange(P), 8), (start[index[name]] + d.element_nodes[e]).ravel())),
+                          shape=(P, start[-1]))
+        return N, first[index[name]] + (e if d is disc else np.searchsorted(d.active, e)), local
+    rows = []
     for i, c in enumerate(study.contacts):
-        gap = c.against.evaluate(x)
-        a = disc.symmetry_axis
+        name = c.of.name if c.of is not None else ""
+        other = c.against.name if hasattr(c.against, "supports") else None
+        me, a = discs[name], disc.symmetry_axis
+        x, Q = me.sub_points, me.xi_sub.shape[0]
+        gap = c.obstacle.evaluate(x)
         if a is not None:
             image = x.copy()
             image[:, a] = 2.0 * disc.grid.origin[a] - image[:, a]
-            if np.abs(c.against.evaluate(image) - gap)[np.abs(gap) < 2 * h].max(initial=0.0) > 1e-6 * h:
+            if np.abs(c.obstacle.evaluate(image) - gap)[np.abs(gap) < 2 * h].max(initial=0.0) > 1e-6 * h:
                 raise ModelError(f"contact {c.name!r}: symmetry={study.domain.symmetry!r} analyses half the part, "
                                  "so the obstacle must be mirror-symmetric too")
         near = (gap >= 0) & (gap < w * (1 - 1e-9))
         if c.within is not None:
             near &= c.within.evaluate(x) <= 0
+        if me is not disc:
+            near &= me.body_fill.ravel() > 1e-6
         at = np.flatnonzero(near)
         if not at.size:
             raise ModelError(f"contact {c.name!r}: the obstacle's surface does not pass through the domain or along its "
                              "edge, where the part could touch it")
         gap, normal = c.gap(x[at], 1e-4 * h)
-        e = at // Q
-        xi = np.clip((x[at] - gap[:, None] * normal - disc.centers[e]) / (h / 2.0), -1.0, 1.0)
-        N = sp.csr_matrix((shape_functions(xi).ravel(), (np.repeat(np.arange(at.size), 8), disc.element_nodes[e].ravel())),
-                          shape=(at.size, disc.grid.n_nodes))
-        k = kn if c.stiffness is None else 1.0 / (1.0 / kn + 1.0 / c.stiffness)
-        rows.append((N, normal, np.full(at.size, k), np.full(at.size, c.friction), np.full(at.size, i), e,
-                     shape_functions(xi), at))
+        # Past a sharp edge a sub-cell is nearest to the edge, and faces nothing:
+        # going on inwards from there, the depth grows slower than the way.
+        faces = c.obstacle.evaluate(x[at] - (gap + 0.5 * w)[:, None] * normal) < -0.45 * w
+        at, gap, normal = at[faces], gap[faces], normal[faces]
+        e, surface = at // Q, x[at] - gap[:, None] * normal
+        mate, mate_local, facing = np.full(at.size, -1), np.zeros((at.size, 8)), None
+        if other:
+            # The element of the other body just under its surface, if it holds some of it.
+            o = discs[other]
+            cell = np.clip(np.floor((surface - 0.5 * w * normal - o.grid.origin) / h).astype(int), 0,
+                           np.array(o.grid.shape) - 1)
+            under = cell @ np.array([1, o.grid.shape[0], o.grid.shape[0] * o.grid.shape[1]])
+            there = np.isin(under, o.active)
+            at, e, surface, normal, under = at[there], e[there], surface[there], normal[there], under[there]
+            if not at.size:
+                raise ModelError(f"contact {c.name!r}: the body {other!r} has no material at the surface that faces "
+                                 "the part; does its box (lo, hi) hold it?")
+            facing, mate, mate_local = on(other, under, np.clip((surface - o.centers[under]) / (h / 2.0), -1.0, 1.0))
+        N, element, local = on(name, e, np.clip((surface - me.centers[e]) / (h / 2.0), -1.0, 1.0))
+        if facing is not None:
+            N = N - facing
+        else:
+            mate, mate_local = mate[:at.size], mate_local[:at.size]
+        soft = sum(h / (PENALTY * d.E0) for d in ([me, discs[other]] if other else [me]))
+        soft += 1.0 / c.stiffness if c.stiffness else 0.0
+        P = at.size
+        rows.append((N, normal, np.full(P, 1.0 / soft), np.full(P, c.friction), np.full(P, i), element, local,
+                     mate, mate_local, at if me is disc else np.full(P, -1),
+                     w * w * (np.ones(P) if me is disc else me.body_fill.ravel()[at])))
     if not rows:
-        rows = [(sp.csr_matrix((0, disc.grid.n_nodes)), np.zeros((0, 3)), *[np.zeros(0)] * 3, np.zeros(0, int),
-                 np.zeros((0, 8)), np.zeros(0, int))]
-    normal, k, mu, which, element, local, cell = (np.concatenate([r[j] for r in rows]) for j in range(1, 8))
-    points = Points(sp.vstack([r[0] for r in rows]).tocsr(), np.full(len(k), w * w), normal, np.zeros(len(k)), k, mu,
-                    which, element, local, size=h)
+        rows = [(sp.csr_matrix((0, start[-1])), np.zeros((0, 3)), *[np.zeros(0)] * 3, np.zeros(0, int),
+                 np.zeros((0, 8)), np.zeros(0, int), np.zeros((0, 8)), np.zeros(0, int), np.zeros(0))]
+    normal, k, mu, which, element, local, mate, mate_local, cell, area = (
+        np.concatenate([r[j] for r in rows]) for j in range(1, 11))
+    points = Points(sp.vstack([r[0] for r in rows]).tocsr(), area, normal, np.zeros(len(k)), k, mu,
+                    which, element, local, size=h, mate=mate, mate_local=mate_local)
     points.cell = cell
     return points
 
@@ -272,8 +323,12 @@ def past_domain(shape, values: dict, domain, spacing: float | None = None) -> li
 
 
 class Discretization:
-    def __init__(self, study: "Study"):
-        self.study = study
+    """``joined`` (load case names): another body's (``jig.Body``), solved
+    together with the part; what holds it is checked there."""
+
+    def __init__(self, study: "Study", joined: list | None = None):
+        self.study, self.alone = study, joined is None
+        refuse_with_bodies(study)
         self.placing_params = placing_params(study)    # refuses design variables
         self.material = study.material
         dom = study.domain
@@ -325,16 +380,28 @@ class Discretization:
         self.warnings: list[str] = []
         self._region_cache: dict[int, np.ndarray] = {}
         # Load cases: names in order of first use; F is one load vector per case.
-        self.cases = load_case_names(study.loads, study.conditions)
+        self.cases = joined or load_case_names(
+            [*study.loads, *(ld for b in study.bodies for ld in b.loads)], study.conditions)
+        #: The other elastic bodies, by name (``physics/joined.py``).
+        self.mates = {b.name: self._body(b) for b in study.bodies}
         # springs: each DOF's spring stiffness (N/mm), None without Spring supports
         self.contact = contact_points(self) if study.nonlinear else None
         #: What stands in for the contacts: they carry a reaction as a spring does.
-        self.contact_base = self.contact.base() if self.contact is not None else np.zeros(self.ndof)
+        base = self.contact.base() if self.contact is not None else np.zeros(self.ndof)
+        self.contact_base, *theirs = np.split(base, np.cumsum([d.ndof for d in [self, *self.mates.values()]])[:-1])
+        for d, b in zip(self.mates.values(), theirs):
+            d.contact_base = b
         self.preload = np.zeros((len(self.cases), self.ndof))
+        #: Bolts to other bodies, (axis, k, (nodes, shares), body, (nodes, shares)),
+        #: and the DOFs they pull on, here and there.
+        self.ties, self.tied = [], np.zeros(self.ndof, bool)
         if self.has_elasticity:
             self.fixed, self.F, self.springs = self._boundary_conditions()     # F: (C, ndof)
         else:
             self.fixed, self.F, self.springs = np.zeros(0, int), np.zeros((len(self.cases), self.ndof)), None
+        for d in self.mates.values():
+            d._check_held(np.union1d(d.fixed, np.flatnonzero(d.contact_base + d.tied + (
+                0 if d.springs is None else d.springs))))
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
@@ -344,6 +411,23 @@ class Discretization:
                 self.response_cases(r)   # refuse unknown cases up front
             if isinstance(r, StressResponse):
                 self._check_reads(r)     # and stress responses with no sample
+
+    def _body(self, body) -> "Discretization":
+        """``body`` on a grid of its own, whose voxels continue the part's."""
+        from ..study import Domain
+        own = body.study(self.study).domain
+        o, h, a = self.grid.origin, self.grid.h, self.symmetry_axis
+        lo = o + h * np.floor((np.array(own.lo) - o) / h + 1e-6)
+        hi = o + h * np.ceil((np.array(own.hi) - o) / h - 1e-6)
+        if a is not None:
+            lo[a] = 2 * o[a] - hi[a]
+        d = Discretization(body.study(self.study, Domain(tuple(lo), tuple(hi), h, own.symmetry)), self.cases)
+        phi = body.shape.evaluate(d.sub_points)
+        d.body_fill = d.inside(phi)[0].reshape(d.grid.n_elements, -1)
+        d.active = np.flatnonzero(d.body_fill.max(1) > 1e-6)
+        if not d.active.size:
+            raise ModelError(f"body {body.name!r}: its box (lo, hi) holds none of its shape")
+        return d
 
     def response_cases(self, response) -> list[int]:
         """Indices of the load cases a response reads: its ``case``, or every
@@ -726,7 +810,7 @@ class Discretization:
             here = here | there
         held = np.zeros(self.ndof, bool)
         held[self.fixed] = True
-        held |= self.contact_base > 0
+        held |= (self.contact_base > 0) | self.tied
         if self.springs is not None:   # a spring's force is F - K u at its node too
             held |= self.springs > 0
         if a is not None:   # the plane's own normal constraint is not a support
@@ -763,7 +847,7 @@ class Discretization:
         n = self.grid.n_nodes
         held = np.zeros(self.ndof, bool)
         held[self.fixed] = True
-        held |= self.contact_base > 0
+        held |= (self.contact_base > 0) | self.tied
         if self.springs is not None:
             held |= self.springs > 0
         a = self.symmetry_axis
@@ -974,6 +1058,9 @@ class Discretization:
         for s in self.study.supports:
             if hasattr(s, "stiffness"):   # Spring: an even share of the stiffness per node
                 nodes, w = self.region_weights(s.region)
+                if s.anchor is not None:
+                    self._tie(s, nodes, w)
+                    continue
                 for i, k in enumerate(s.stiffness):
                     springs[3 * nodes + i] += k * w
                     for c, case in enumerate(self.cases):
@@ -988,12 +1075,13 @@ class Discretization:
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
         base = self.contact_base
-        if not any(f.size for f in fixed) and not springs.any() and not base.any():
+        if self.alone and not any(f.size for f in fixed) and not springs.any() and not base.any() and not self.ties:
             raise ModelError("no supports: the structure is free to move")
         if a is not None:  # mirror plane: no normal displacement
             fixed.append(3 * np.flatnonzero(self._on_plane()) + a)
         held = np.unique(np.concatenate(fixed))
-        self._check_held(np.union1d(held, np.flatnonzero(springs + base)))
+        if self.alone:
+            self._check_held(np.union1d(held, np.flatnonzero(springs + base)))
         on_plane = self._on_plane() if a is not None else None
         F = np.zeros((len(self.cases), self.ndof))
         for ld in self.study.loads:
@@ -1011,6 +1099,26 @@ class Discretization:
             for i in range(3):
                 F[k, 3 * here + i] += f_here[:, i]
         return held, F, (springs if springs.any() else None)
+
+    def _tie(self, s, nodes, w) -> None:
+        """A ``Spring`` whose other end is on another body."""
+        if s.anchor_on.name not in self.mates:
+            raise ModelError(f"spring {s.region.name!r} is anchored on the body {s.anchor_on.name!r}, which no "
+                             "contact of the study names; only the part's own springs can be anchored on a body")
+        mate = self.mates[s.anchor_on.name]
+        there, wt = mate.region_weights(s.anchor)
+        # Half a bolt on the symmetry plane; none here if it is all on the other side.
+        if abs(w.sum() - wt.sum()) > 1e-9:
+            raise ModelError(f"spring {s.region.name!r} and its anchor {s.anchor.name!r} do not lie the same way "
+                             "about the symmetry plane")
+        for i, k in enumerate(s.stiffness):
+            if not (k and w.sum()):
+                continue
+            self.ties.append((i, k * w.sum(), (nodes, w / w.sum()), s.anchor_on.name, (there, wt / wt.sum())))
+            self.tied[3 * nodes + i] = mate.tied[3 * there + i] = True
+            for c, case in enumerate(self.cases):
+                self.preload[c, 3 * nodes + i] += s.preload_in(case)[i] * w
+                mate.preload[c, 3 * there + i] -= s.preload_in(case)[i] * wt
 
     def _check_held(self, fixed: np.ndarray) -> None:
         check_held(self.nodes, fixed, self.grid.h, self.study.supports)

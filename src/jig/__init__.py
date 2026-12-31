@@ -31,6 +31,7 @@ from .optimize import OptResult, optimize, verify
 from .optimizers import (GCMMAOptimizer, MMAOptimizer, OCOptimizer, Optimizer,
                          available_optimizers, get_optimizer, register_optimizer)
 from .recorder import Recorder, RunReader, list_runs
+from .bodies import Body, BodyResponse
 from .contact import Contact, ContactForce, ContactPressure
 from .responses import (Compliance, Constraint, Displacement, Fixed, Force, Mass, Maximize,
                         Inclusion, MaxFailureIndex, MaxTemperature, MaxVonMises, MeanTemperature, Minimize, Reaction, ReactionForce,
@@ -52,7 +53,7 @@ __version__ = "0.3.0"
 
 __all__ = [
     "Param", "Const", "EvalContext", "from_dict", "load", "geometry", "materials",
-    "Study", "Domain", "Settings", "Region", "Fixed", "Spring", "Contact", "ContactForce", "ContactPressure", "Force", "RemoteLoad", "Inclusion",
+    "Study", "Domain", "Settings", "Region", "Fixed", "Spring", "Contact", "Body", "BodyResponse", "ContactForce", "ContactPressure", "Force", "RemoteLoad", "Inclusion",
     "Material", "ElasticMaterial", "OrthotropicMaterial",
     "Mass", "Volume", "Compliance", "Displacement", "ReactionForce", "ReactionMoment", "Reaction",
     "MaxVonMises", "MaxFailureIndex",

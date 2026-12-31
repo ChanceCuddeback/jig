@@ -76,7 +76,12 @@ class Found:
 @dataclass
 class Points:
     """``N`` (P, n): each point's displacement from the nodes'; ``area`` mm^2;
-    ``normal`` (P, 3) out of the obstacle; ``gap`` mm; ``kn`` MPa/mm; ``mu``."""
+    ``normal`` (P, 3) out of the obstacle; ``gap`` mm; ``kn`` MPa/mm; ``mu``.
+
+    Where the obstacle is a body that gives too, the nodes are those of all
+    bodies, and ``N`` is the point's displacement less that of the obstacle's
+    surface facing it.  Nothing else changes: what pushes one pushes the
+    other back."""
     N: sp.csr_matrix
     area: np.ndarray
     normal: np.ndarray
@@ -87,8 +92,15 @@ class Points:
     element: np.ndarray                 # the element each is on (P,), and
     local: np.ndarray                   # that element's shape functions there (P, k)
     size: float = 1.0                   # of the elements, mm
+    mate: np.ndarray | None = None      # the element facing it (P,), -1: a rigid obstacle's,
+    mate_local: np.ndarray | None = None    # and that one's shape functions there (P, k)
 
     def __post_init__(self):
+        self.links = np.zeros((0, 2), int)      # the pairs of elements that touch
+        if self.mate is not None and (self.mate >= 0).any():
+            on = self.mate >= 0
+            self.links, self._link = np.unique(np.stack([self.element[on], self.mate[on]], 1), axis=0,
+                                               return_inverse=True)
         self.B = sp.kron(self.N, sp.identity(3), format="csr")
         self.BT = self.B.T.tocsr()
         self.kt = np.where(self.mu > 0, STICK * self.kn, 0.0)
@@ -117,17 +129,26 @@ class Points:
         nn = n[:, :, None] * n[:, None, :]
         return D - (np.eye(3) - nn) @ D @ nn
 
-    def blocks(self, D: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """``stiffness(D)`` as matrices (m, 3 k, 3 k) of the elements the points are on."""
-        els, at = np.unique(self.element, return_inverse=True)
-        k = self.local.shape[1]
-        ke = np.zeros((len(els), k, 3, k, 3))
-        use = np.flatnonzero(self.area * np.abs(D).max((1, 2)))
-        for i in range(0, len(use), 20_000):
-            u = use[i:i + 20_000]
-            np.add.at(ke, at[u], np.einsum("pa,pb,pij,p->paibj", self.local[u], self.local[u], D[u], self.area[u],
-                                           optimize=True))
-        return els, ke.reshape(len(els), 3 * k, 3 * k)
+    def blocks(self, D: np.ndarray) -> tuple:
+        """``stiffness(D)`` as matrices (m, 3 k, 3 k) of the elements the
+        points are on, and (M, 6 k, 6 k) of the ``links``."""
+        def summed(points, at, m, local):
+            k = local.shape[1]
+            ke = np.zeros((m, k, 3, k, 3))
+            use = np.flatnonzero(self.area[points] * np.abs(D[points]).max((1, 2), initial=0.0))
+            for i in range(0, len(use), 20_000):
+                u = use[i:i + 20_000]
+                p, L = points[u], local[u]
+                np.add.at(ke, at[u], np.einsum("pa,pb,pij,p->paibj", L, L, D[p], self.area[p], optimize=True))
+            return ke.reshape(m, 3 * k, 3 * k)
+        paired = np.zeros(len(self.area), bool) if self.mate is None else self.mate >= 0
+        alone, both = np.flatnonzero(~paired), np.flatnonzero(paired)
+        els, at = np.unique(self.element[alone], return_inverse=True)
+        out = els, summed(alone, at, len(els), self.local[alone])
+        if not both.size:
+            return out
+        return *out, summed(both, self._link.ravel(), len(self.links),
+                            np.concatenate([self.local[both], -self.mate_local[both]], 1))
 
     def law(self, u: np.ndarray, old: State, glued=False, limit: np.ndarray | None = None):
         """Tractions on the part (P, 3) for displacements ``u`` (3 n,), minus
@@ -202,21 +223,61 @@ class Path:
     springs: np.ndarray                 # the springs' force on the part, (ndof,)
 
 
+class Springs:
+    """The springs that act in one stage: ``k`` (ndof,) to the ground, and
+    ``ties`` (``Ties``) between two bodies.  ``springs * u`` is their force."""
+
+    def __init__(self, k: np.ndarray, ties: "Ties | None" = None):
+        self.k, self.ties = k, ties
+
+    def __mul__(self, u):
+        return self.k * u if self.ties is None else self.k * u + self.ties.K @ u
+
+
+class Ties:
+    """Bolts between bodies.  ``rows``: ``(k, [(DOFs, shares), ...])``, a
+    spring of stiffness ``k`` N/mm that pulls evenly on some surface: its
+    stretch is the sum of ``shares * u[DOFs]``."""
+
+    def __init__(self, rows: list, ndof: int):
+        self.k = np.array([k for k, _ in rows], float)
+        self.V = sp.vstack([sp.csr_matrix((np.concatenate([w for _, w in at]), (np.zeros(sum(len(w) for _, w in at), int),
+                                          np.concatenate([d for d, _ in at]))), shape=(1, ndof)) for _, at in rows]).tocsr()
+        self.K = (self.V.T @ sp.diags(self.k) @ self.V).tocsr()
+
+    def added(self, solve):
+        """``r -> (P + K)^-1 r`` from ``solve``, ``r -> P^-1 r`` (Woodbury)."""
+        Z = np.stack([solve(v) for v in self.V.toarray()])
+        inner = np.linalg.inv(np.diag(1.0 / self.k) + self.V @ Z.T)
+
+        def both(r):
+            x = solve(r)
+            return x - (inner @ (self.V @ x)) @ Z
+        return both
+
+
 class ContactProblem:
     """``factor(k, extra)`` factors ``P = K + diag(k) + `` the element matrices
     ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones;
     ``apply(u)`` is ``K u``; ``springs`` (ndof,) the real ones; ``nodes`` (n, 3)
-    and the ``fixed`` DOFs, to tell when nothing holds the part."""
+    and the ``fixed`` DOFs, to tell when nothing holds the part.  ``bodies``:
+    how many of the nodes are each body's, in order; default all one.
+    ``ties``: bolts between them."""
 
     def __init__(self, factor, apply, points: Points, springs: np.ndarray, nodes: np.ndarray, fixed: np.ndarray,
-                 base: np.ndarray | None = None):
-        self.factor, self.apply, self.points, self.springs = factor, apply, points, springs
+                 base: np.ndarray | None = None, bodies: list | None = None, ties: Ties | None = None):
+        self.factor, self.apply, self.points, self.springs = factor, apply, points, Springs(springs, ties)
         self.slow = False
-        x = (nodes - nodes.mean(0)) / np.ptp(nodes, axis=0).max()
-        self.rigid = np.zeros((x.size, 6))                          # three slides and three turns
-        for i in range(3):
-            self.rigid[i::3, i] = 1.0
-            self.rigid[:, 3 + i] = np.cross(np.eye(3)[i], x).ravel()
+        self.rigid, start = [], 0                                   # each body's three slides and three turns
+        for n in bodies or [len(nodes)]:
+            own = nodes[start:start + n]
+            x, move = (own - own.mean(0)) / np.ptp(own, axis=0).max(), np.zeros((len(nodes), 3, 6))
+            for i in range(3):
+                move[start:start + n, i, i] = 1.0
+                move[start:start + n, :, 3 + i] = np.cross(np.eye(3)[i], x)
+            self.rigid.append(move.reshape(-1, 6))
+            start += n
+        self.rigid = np.hstack(self.rigid)
         self.fixed, self.size = fixed, float(np.ptp(nodes, axis=0).max())
         self.all = points.base()
         self.rebase(points.stuck() if base is None else base)
@@ -225,9 +286,19 @@ class ContactProblem:
         """Factor again with the points' stiffness ``D`` (P, 3, 3), and
         ``floor`` of what they have when all touch, so that it is regular and
         a point that closes on a void is not all new to it."""
+        k, ties = self.springs.k, self.springs.ties
+        if ties is not None and not floor and self.loose(D, Springs(k)):
+            floor = FLOOR                    # the factor is made without them, and has to exist
         self.base = (self.points.stiffness(D) + sp.diags(floor * self.all, format="csr")).tocsr()
         self._P = None                       # let the old factor go first
-        self._P = self.factor(self.springs + floor * self.all, self.points.blocks(D))
+        self._P = self.factor(k + floor * self.all, self.points.blocks(D))
+        if ties is not None:
+            self._P = ties.added(self._P)
+
+    def change(self, springs: Springs, hold) -> sp.spmatrix:
+        """What ``springs`` and ``hold`` (ndof,) add to the springs in the factor."""
+        out = sp.diags(springs.k + hold - self.springs.k, format="csr")
+        return out if springs.ties is self.springs.ties else out - self.springs.ties.K
 
     def run(self, F: np.ndarray, preload: np.ndarray | None = None, start: Path | None = None) -> Path:
         """The part under the loads ``F``.  With ``preload`` (ndof,), the
@@ -236,7 +307,7 @@ class ContactProblem:
         zero, tight = np.zeros(F.size), None
         old, u, held = self.points.fresh(), zero, zero
         if preload is not None and preload.any():
-            u, found = self.settle(preload, zero, old, u, None if start is None else start.tight)
+            u, found = self.settle(preload, Springs(zero), old, u, None if start is None else start.tight)
             old, held, tight = self.points.state(u, found), preload + self.springs * u, u
         # Friction remembers where the points were when tightened, so what the
         # last design tells is how far the load moved them from there.
@@ -261,7 +332,7 @@ class ContactProblem:
         J = pts.slope_by_trial(path.u, path.old) @ T
         G0 = np.stack([self.springs * l + pts.force(np.einsum("pji,pj->pi", J, (pts.B @ l).reshape(-1, 3)))
                        for l in lam])
-        return lam, self._adjoints(D0, np.zeros(G.shape[1]), G0)
+        return lam, self._adjoints(D0, Springs(np.zeros(G.shape[1])), G0)
 
     def _adjoints(self, D, springs, G):
         # A move that meets no resistance has no derivative: a little keeps it still.
@@ -270,7 +341,7 @@ class ContactProblem:
             # No point closes or opens any more, so no floor: a void is softer
             # yet, and each solve would have to take it out again there.
             self.rebase(self.points.symmetric(D), FLOOR if self.loose(D, self.springs) else 0.0)
-        E = self.points.stiffness(D) + sp.diags(springs + hold - self.springs, format="csr") - self.base
+        E = self.points.stiffness(D) + self.change(springs, hold) - self.base
         return np.stack([self.step(E, g, np.zeros(g.size), transpose=True, tol=ADJOINT_TOL) for g in G])
 
     def by_area(self, path: Path, lam: np.ndarray, lam0: np.ndarray | None) -> np.ndarray:
@@ -309,7 +380,7 @@ class ContactProblem:
                     self.rebase(D)
                 hold = (HOLD if self.loose(D, springs) else 0.0) * self.all
                 left = F + pts.force(t) - K_u - springs * u
-                E = pts.stiffness(D) + sp.diags(springs + hold - self.springs, format="csr") - self.base
+                E = pts.stiffness(D) + self.change(springs, hold) - self.base
                 du = self.step(E, left, np.zeros(u.size))
                 K_du = self.apply(du)
 
@@ -357,7 +428,7 @@ class ContactProblem:
             idle += hold.any()
             if idle > 12 and not sure:
                 raise ModelError(LOOSE)
-            new = self.step(C + sp.diags(springs + hold - self.springs, format="csr") - self.base, b + hold * u, u)
+            new = self.step(C + self.change(springs, hold) - self.base, b + hold * u, u)
             K_new = b + hold * (u - new) - C @ new - springs * new        # K new, from the equation it solves
             if not np.any(glued):
                 new, K_new = self.shorten(u, K_u, new, K_new, F, springs, old)
@@ -401,11 +472,13 @@ class ContactProblem:
         part now: the points' stiffness ``D``, ``springs``, fixed DOFs."""
         R = self.rigid
         D = self.points.symmetric(D)         # friction that grows with the pressure resists no motion of its own
-        k = springs.copy()
+        k = springs.k.copy()
         k[self.fixed] = max(k.max(), self.points.kn.max(initial=0.0), 1.0)
-        at = (self.points.B @ R).reshape(-1, 3, 6)
-        w = np.linalg.eigvalsh(np.einsum("pia,pij,pjb,p->ab", at, D, at, self.points.area, optimize=True)
-                               + R.T @ (k[:, None] * R))
+        at = (self.points.B @ R).reshape(-1, 3, R.shape[1])
+        S = np.einsum("pia,pij,pjb,p->ab", at, D, at, self.points.area, optimize=True) + R.T @ (k[:, None] * R)
+        if springs.ties is not None:
+            S = S + R.T @ (springs.ties.K @ R)
+        w = np.linalg.eigvalsh(S)
         return bool(w[0] <= 1e-9 * w[-1])
 
     def step(self, E, b, guess, transpose: bool = False, tol: float = STEP_TOL):

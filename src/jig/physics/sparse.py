@@ -254,10 +254,12 @@ class FreeBlockPattern:
     as (element, row, column), as ``LinearElastic`` assembles them.  With
     ``order`` the free unknowns are renumbered (``order[k]`` is the
     free-local index placed at position k); with ``upper`` only the upper
-    triangle is kept, as symmetric solvers expect."""
+    triangle is kept, as symmetric solvers expect.  ``links`` (M, 2): pairs
+    of elements whose unknowns are tied to each other too, where one body
+    touches another (``extra``)."""
 
     def __init__(self, edof: np.ndarray, free: np.ndarray, ndof: int,
-                 order: np.ndarray | None = None, upper: bool = False):
+                 order: np.ndarray | None = None, upper: bool = False, links: np.ndarray | None = None):
         n = free.size
         new = np.full(ndof, -1, np.int64)
         new[free if order is None else free[order]] = np.arange(n)
@@ -265,6 +267,9 @@ class FreeBlockPattern:
         # dropped (fixed DOFs, lower triangle) have a spare slot past the end,
         # and so have the diagonal entries of fixed DOFs.
         indptr, self.indices, self.dest, diag = kernels.csr_pattern(new[edof], n, upper)
+        self.links = None
+        if links is not None and len(links):
+            indptr, diag = self._link(new[edof[links]], indptr, diag, n, upper)
         self.n, self.nnz = n, int(indptr[-1])
         if self.nnz >= 2**31 - 1:
             raise MemoryError(f"the stiffness matrix has {self.nnz:.3g} entries, past 32-bit indices")
@@ -272,8 +277,26 @@ class FreeBlockPattern:
         self.diag_dest = np.full(ndof, self.nnz, np.int32)
         self.diag_dest[new >= 0] = diag[new[new >= 0]]
         #: Element matrices added to those of ``values``: (elements, (n, k, k)),
-        #: or None.  What a contact stiffens (``physics/contact.py``).
+        #: or None.  What a contact stiffens (``physics/contact.py``).  With
+        #: ``links``, a third entry (M, 2 k, 2 k) on the unknowns of each pair.
         self.extra: tuple | None = None
+        #: Entries that never change, (nnz + 1,), of the elements past those
+        #: that ``weights`` is given for (``physics/joined.py``); or None.
+        self.constant: np.ndarray | None = None
+
+    def _link(self, ed, indptr, diag, n, upper):
+        """Widen the pattern by the pairs' own, ``ed`` (M, 2, k)."""
+        ed = ed.reshape(len(ed), -1).astype(np.int64)
+        rows, cols = (np.broadcast_to(a, (len(ed),) + (ed.shape[1],) * 2).ravel()
+                      for a in (ed[:, :, None], ed[:, None, :]))
+        kept = (rows >= 0) & (cols >= (rows if upper else 0))
+        old = np.repeat(np.arange(n), np.diff(indptr)) * n + self.indices
+        key = np.union1d(old, rows[kept] * n + cols[kept])
+        moved = np.append(np.searchsorted(key, old), len(key)).astype(np.int32)
+        self.links = np.full(rows.size, len(key), np.int32)
+        self.links[kept] = np.searchsorted(key, rows[kept] * n + cols[kept])
+        self.dest, self.indices = moved[self.dest], (key % n).astype(np.int32)
+        return np.searchsorted(key, np.arange(n + 1) * n), moved[diag]
 
     def values(self, entries: np.ndarray, diag: np.ndarray | None = None,
                weights: np.ndarray | None = None) -> np.ndarray:
@@ -284,14 +307,18 @@ class FreeBlockPattern:
         if weights is None:
             data = kernels.assemble(self.dest, np.ascontiguousarray(entries, dtype=float).ravel(), self.nnz)
         else:
-            data = kernels.assemble_weighted(self.dest, np.ascontiguousarray(weights, dtype=float),
+            data = kernels.assemble_weighted(self.dest[:len(weights)], np.ascontiguousarray(weights, dtype=float),
                                              np.ascontiguousarray(entries, dtype=float), self.nnz)
+        if self.constant is not None:
+            data = data + self.constant
         if diag is not None:
             data += np.bincount(self.diag_dest, weights=diag, minlength=self.nnz + 1)
         if self.extra is not None:
-            els, ke = self.extra
+            els, ke = self.extra[:2]
             data += np.bincount(self.dest.reshape(len(self.dest), -1)[els].ravel(), weights=ke.ravel(),
                                 minlength=self.nnz + 1)
+            if self.links is not None:
+                data += np.bincount(self.links, weights=self.extra[2].ravel(), minlength=self.nnz + 1)
         return data[:self.nnz]
 
     def csr(self, entries: np.ndarray, diag: np.ndarray | None = None,
@@ -308,10 +335,10 @@ class SuperLUFactor:
 
     name = "superlu"
 
-    def __init__(self, edof, free, ndof, nodes):
-        self.order = None if nodes is None else nested_dissection_dofs(
+    def __init__(self, edof, free, ndof, nodes, links=None, order=None):
+        self.order = order if nodes is None else nested_dissection_dofs(
             nodes, free, ndof // int(np.prod(nodes)))
-        self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order)
+        self.pattern = FreeBlockPattern(edof, free, ndof, order=self.order, links=links)
         self._lu = None
 
     def factor(self, entries: np.ndarray, diag: np.ndarray | None = None,
@@ -362,10 +389,10 @@ class PardisoFactor:
     name = "pardiso"
 
     def __init__(self, edof, free, ndof, nodes=None, mode: str | None = None,
-                 start: str = "double"):
+                 start: str = "double", links=None):
         import pypardiso
 
-        self.pattern = FreeBlockPattern(edof, free, ndof, upper=True)
+        self.pattern = FreeBlockPattern(edof, free, ndof, upper=True, links=links)
         s = pypardiso.PyPardisoSolver(mtype=2)
         # Reproducible: by default the result's last bits depend on how many
         # threads MKL uses, which drops when the machine is busy, and over
@@ -595,9 +622,10 @@ def _pardiso_release(s, paths) -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
-def make_factor(solver: str, edof, free, ndof, nodes, pardiso_start: str = "double"):
+def make_factor(solver: str, edof, free, ndof, nodes, pardiso_start: str = "double", links=None, order=None):
     """A factorization for ``solver``; ``pardiso_start`` is where PARDISO's
-    ``auto`` ladder starts (see ``pardiso_start``)."""
+    ``auto`` ladder starts (see ``pardiso_start``).  ``links``: see
+    ``FreeBlockPattern``.  ``order``: SuperLU's, where ``nodes`` is None."""
     if resolve_solver(solver) == "pardiso":
-        return PardisoFactor(edof, free, ndof, nodes, start=pardiso_start)
-    return SuperLUFactor(edof, free, ndof, nodes)
+        return PardisoFactor(edof, free, ndof, nodes, start=pardiso_start, links=links)
+    return SuperLUFactor(edof, free, ndof, nodes, links, order)

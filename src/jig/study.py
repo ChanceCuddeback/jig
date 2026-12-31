@@ -122,6 +122,15 @@ class Study(Node):
         """Whether something in it can let go, slide or was tightened first."""
         return bool(self.contacts) or any(getattr(s, "tightened", False) for s in self.supports)
 
+    @property
+    def bodies(self) -> list:
+        """The elastic bodies its contacts name (``jig.Body``), each once."""
+        out = {}
+        for b in (b for c in self.contacts for b in (c.of, c.against) if hasattr(b, "supports")):
+            if out.setdefault(b.name, b) is not b and out[b.name].to_dict() != b.to_dict():
+                raise ModelError(f"two different bodies are both called {b.name!r}")
+        return list(out.values())
+
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:
         return [p for p in self.geometry.params() if p.bounds is not None]

@@ -296,7 +296,7 @@ def response_catalog(study, internal=()) -> list:
     """``run.started``'s ``responses``.  ``field`` is left out for a response
     that reads only part of the part (``within``): its limit does not hold for
     the rest of the field."""
-    return [{"label": r.label, "kind": r.kind, "unit": type(r).unit,
+    return [{"label": r.label, "kind": r.kind, "unit": r.unit,
              "internal": r.label in internal,
              **({"field": r.peak_of} if r.peak_of and getattr(r, "within", None) is None else {})}
             for r in study.responses()]
@@ -304,7 +304,7 @@ def response_catalog(study, internal=()) -> list:
 
 def constraint_data(constraints) -> list:
     return [{"label": c.response.label, "sense": c.sense, "limit": c.limit,
-             "unit": type(c.response).unit} for c in constraints]
+             "unit": c.response.unit} for c in constraints]
 
 
 # ---------------------------------------------------------------------------

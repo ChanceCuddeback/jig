@@ -1,5 +1,5 @@
-"""Contact: a part's surface against something rigid that can push it but not
-pull it (theory manual §3.10).
+"""Contact: a part's surface against something that can push it but not pull
+it (theory manual §3.10): a rigid shape, or another elastic ``Body`` (§3.11).
 
     wall = jig.Contact("wall", G.box_between((-10, -50, -50), (0, 50, 50)), friction=0.3)
     study = jig.Study(..., contacts=[wall])
@@ -16,6 +16,7 @@ from typing import ClassVar
 
 import numpy as np
 
+from .bodies import Body
 from .errors import ModelError
 from .expr import Node
 from .geometry import Shape
@@ -24,7 +25,8 @@ from .responses import Response, _case_label
 
 @dataclass(eq=False)
 class Contact(Node):
-    """The part's surface against the rigid body ``against``.
+    """The part's surface against ``against``: a rigid ``Shape``, or a
+    ``Body``, which gives as the part does and is pushed back.
 
     * ``friction``: Coulomb's coefficient; 0 lets the part slide freely.
     * ``within``: only the part's surface inside this shape can touch;
@@ -40,22 +42,33 @@ class Contact(Node):
     obstacle's normal it starts with.  Each load case is applied in one step:
     friction depends on the path of the load, and this is the straight one.
 
-    A preloaded ``Spring`` (a bolt) is tightened before the loads come on."""
+    A preloaded ``Spring`` (a bolt) is tightened before the loads come on.
+
+    * ``of``: the ``Body`` whose surface it is, instead of the part's: one
+      that rests on a floor, or two of them against each other."""
 
     name: str
-    against: Shape
+    against: Shape | Body
     friction: float = 0.0
     within: Shape | None = None
     reach: float | None = None
     stiffness: float | None = None
+    of: Body | None = None
 
     def __post_init__(self):
+        if self.of is not None and isinstance(self.against, Body) and self.of.name == self.against.name:
+            raise ModelError(f"Contact {self.name!r}: a body cannot touch itself")
         if not (np.isfinite(self.friction) and self.friction >= 0):
             raise ModelError(f"Contact {self.name!r}: friction must be 0 or more, not {self.friction}")
         for f in ("reach", "stiffness"):
             v = getattr(self, f)
             if v is not None and not (np.isfinite(v) and v > 0):
                 raise ModelError(f"Contact {self.name!r}: {f} must be positive, not {v}")
+
+    @property
+    def obstacle(self) -> Shape:
+        """The shape it is against."""
+        return self.against.shape if isinstance(self.against, Body) else self.against
 
     def gap(self, x: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
         """The obstacle's distance (n,) from points ``x`` (n, 3), and its
@@ -64,8 +77,8 @@ class Contact(Node):
         for i in range(3):
             d = np.zeros(3)
             d[i] = step
-            g[:, i] = self.against.evaluate(x + d) - self.against.evaluate(x - d)
-        return self.against.evaluate(x), g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-300)
+            g[:, i] = self.obstacle.evaluate(x + d) - self.obstacle.evaluate(x - d)
+        return self.obstacle.evaluate(x), g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-300)
 
 
 class ContactResponse(Response):

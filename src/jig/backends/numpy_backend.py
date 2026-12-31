@@ -34,16 +34,18 @@ from typing import Callable
 import numpy as np
 
 from .. import ad, kernels
+from ..bodies import BodyResponse
 from ..contact import ContactForce, ContactPressure
+from ..errors import ModelError
 from ..expr import EvalContext
 from ..joints import JointResponse
 from ..ops import NUMPY_OPS, in_blocks
 from ..physics.base import INPUTS, Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
-from ..physics.elasticity import ElasticitySolver
+from ..physics.elasticity import ElasticitySolver, state_of
 from ..physics.fem import VON_MISES
 from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
-                         ReactionForce, ReactionMoment, Volume)
+                         ReactionForce, ReactionMoment, StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 # fn(analysis, response) -> (value, {field: gradient}, peak or None)
@@ -80,6 +82,20 @@ class NumpyAnalysis(Analysis):
         # jig's elasticity, whose stresses the stress responses share, if the
         # study has it.
         self.elastic = next((s for s in self.solvers if isinstance(s, ElasticitySolver)), None)
+        #: The study's other elastic bodies: only their responses are read here.
+        self.mates = {}
+        for name, d in disc.mates.items():
+            self.mates[name] = mate = NumpyAnalysis(backend, d.study, d)
+            mate.model = mate.shape_model({}, [])[0]
+
+    def _read_bodies(self) -> None:
+        """Hand the other bodies the displacements just solved for."""
+        for (name, mate), fem in zip(self.mates.items(), self.elastic.touching.joined.fems if self.mates else ()):
+            mate.states = {"displacement": self.states[state_of(name)]}
+            own = mate.elastic.fems["shape"]
+            own.u, own.scale = mate.states["displacement"], fem.scale
+            mate._stresses()
+            mate.peaks = None
 
     # Exposed for response implementations.
     @property
@@ -181,6 +197,7 @@ class NumpyAnalysis(Analysis):
             add_states(self.states, solver.solve(model, self.states))
         if self.elastic is not None:
             self._stresses()
+        self._read_bodies()
         out = {}
         for r in self.study.responses():
             how = self.backend.implementation(type(r))
@@ -325,6 +342,30 @@ def _volume(an, r):
     return np.sum(an.model.vol) * w, {"vol": np.full(an.model.vol.shape, w)}, None
 
 
+@NumpyBackend.implements(BodyResponse)
+def _of_body(an, r):
+    """The response of another body: its shape is given, so only what it
+    owes to that body's displacements has a partial."""
+    if r.body not in an.mates:
+        raise ModelError(f"{r.label}: the study has no body {r.body!r}; it has {list(an.mates)}")
+    mate, inner = an.mates[r.body], r.response
+    scale = an.stress_scales.get(r.label, 1.0)
+    how = an.backend.implementation(type(inner))
+    if how == "evaluate":
+        value, grads, peak = inner.evaluate(ResponseView(mate.discretization, mate.model, mate.states, scale))
+    else:
+        if inner.label in mate.stress_scales:
+            mate.stress_scales[inner.label] = scale
+        value, grads, peak = how(mate, inner)
+    if isinstance(inner, StressResponse):
+        if mate.peaks is None:
+            geometry, u, fill = mate.study.geometry, mate.states["displacement"], mate.model.vol
+            mate.peaks = mate._surface_peaks(geometry, {}, u, fill, mate.discretization.surface_von_mises(
+                geometry, {}, u, fill))[0]
+        peak = mate.peaks[inner.label]
+    return value, {state_of(r.body): grads["displacement"]} if "displacement" in grads else {}, peak
+
+
 @NumpyBackend.implements(Compliance)
 def _compliance(an, r):
     """Sum over the response's load cases of F_c . u_c (theory (7.2)), the
@@ -339,6 +380,10 @@ def _compliance(an, r):
         grads = {"displacement": an.state_rows("displacement", k, F[k] * an.sym_factor)}
         if "force_input" in an.states:
             grads["force_input"] = an.state_rows("force_input", k, u * an.sym_factor)
+        for name, mate in an.mates.items():
+            theirs = mate.discretization.F
+            value += sum(theirs[c] @ mate.states["displacement"][c] for c in k)
+            grads[state_of(name)] = an.state_rows(state_of(name), k, theirs[k] * an.sym_factor)
         return value * an.sym_factor, grads, None
     return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
 
@@ -406,10 +451,11 @@ def _contact(an, r):
         weight = np.zeros(len(p))
         weight[np.argmax(np.where(here, p, -1.0))] = 1.0
     value, by_u, by_point = touching.pressure(an.model, c, weight)
-    grads = {"displacement": an.state_rows("displacement", [c], by_u)}
+    states = ["displacement", *map(state_of, an.mates)]
+    grads = {s: an.state_rows(s, [c], g) for s, g in zip(states, touching.split(by_u))}
     if isinstance(r, ContactForce) and an.model.kind == "shape":
-        fill = np.zeros(an.model.fill.shape)
-        np.add.at(fill.reshape(-1), d.contact.cell, touching.bare * by_point * here * an.sym_factor)
+        fill, own = np.zeros(an.model.fill.shape), touching.of_part
+        np.add.at(fill.reshape(-1), d.contact.cell[own], (touching.bare * by_point * here * an.sym_factor)[own])
         grads["fill"] = fill
     return value, grads, None
 

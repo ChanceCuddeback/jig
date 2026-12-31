@@ -400,6 +400,8 @@ class Joint(Node):
         touching = self.bolts[0].contact
         for b in self.bolts:
             preload, f = b._preload(case), b.fastener
+            # The nut presses as hard on the body behind.
+            crush = min(crushing_strength(m, letter) for m in (material, *([b.through.material] if b.through else [])))
             if not preload > 0:
                 raise ModelError(f"BoltHole {b.name!r} needs its preload"
                                  + (f" in load case {case!r}" if case else "")
@@ -411,7 +413,7 @@ class Joint(Node):
                         case=case)
             A = f.stress_area
             out += [BoltStress(**both, tension_area=f.bearing_area, name=f"bearing[{b.name}]{end}")
-                    <= crushing_strength(material, letter) / self.safety,
+                    <= crush / self.safety,
                     BoltStress(**both, tension_area=A, shear_area=A / math.sqrt(3) if self.slips else 0.0,
                                name=f"bolt_stress[{b.name}]{end}") <= PROOF_STRESS[self.grade] / self.safety,
                     # Lifting by `safety` times the load: clamp >= the preload left x (1 - 1 / safety).

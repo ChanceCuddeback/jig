@@ -62,10 +62,11 @@ from dataclasses import dataclass, field, replace
 import numpy as np
 
 from .backends.base import Evaluation
+from .bodies import BodyResponse
 from .errors import LoadPathError, ModelError, SolverError
 from .limits import not_modelled_note, violation
 from .physics.fem import VON_MISES
-from .physics.tet import (TetConduction, TetElastic, TetMesh, at_gauss, boundary_faces, face_areas,
+from .physics.tet import (TetConduction, TetElastic, TetField, TetMesh, at_gauss, boundary_faces, face_areas,
                           face_loads, face_points, nodal_average, tet10_from_tet4, thermal_load, triangle_functions,
                           TRI_L, TRI_W)
 from .responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxTemperature,
@@ -475,7 +476,8 @@ class MeshModel:
     ``mesh``; ``regions`` (``nodes(region)``, ``faces_of(region)``); ``cases``;
     ``which`` (E,): 0 for the part's elements, i + 1 for inclusion i's;
     ``part``: the mask of the part's elements; ``solver``: the sparse solver
-    to use, or None; ``states``: the physics'
+    to use, or None; ``mates``: the models of the study's other elastic
+    bodies, by name; ``states``: the physics'
     states, (C, n), filled as they are solved; ``solvers``: state -> the
     solver that provided it."""
 
@@ -500,6 +502,7 @@ class MeshModel:
         self.unaveraged: dict[str, float] = {}
         self.nodal: dict[str, np.ndarray] = {}
         self.cache: dict = {}             # what several physics and responses share
+        self.mates: dict[str, MeshModel] = {}
 
     def per_material(self, values: list) -> np.ndarray:
         """``values[which]``: one entry for the part, then one per inclusion;
@@ -525,7 +528,7 @@ class TetElasticity:
     """``Elasticity`` on the mesh: supports, loads and springs mapped from the
     study, thermal strain from ``temperature`` if it was solved."""
 
-    def __init__(self, physics, mm: MeshModel):
+    def __init__(self, physics, mm: MeshModel, alone: bool = True):
         self.physics, self.mm = physics, mm
         study, mesh, regions = mm.study, mm.mesh, mm.regions
         E0, D_hat = study.material.elasticity()
@@ -534,7 +537,8 @@ class TetElasticity:
         self.D = mm.per_material(self.mats)
         ndof = 3 * mesh.n_nodes
         fixed, springs, self.preload = [np.zeros(0, int)], np.zeros(ndof), np.zeros((len(mm.cases), ndof))
-        bc_nodes = []
+        bc_nodes, self.ties, self.tied = [], [], np.zeros(ndof, bool)
+        self.mates = [TetElasticity(physics, m, alone=False) for m in mm.mates.values()]
         for s in study.supports:
             nodes = regions.nodes(s.region)
             bc_nodes.append(nodes)
@@ -545,6 +549,9 @@ class TetElasticity:
                     w[nodes] = 1.0 / nodes.size
                 if s.sleeve is not None:
                     bc_nodes.append(np.flatnonzero(s.sleeve.selector.evaluate(mesh.nodes) <= 0))
+                if s.anchor is not None:
+                    self._tie(s, w)
+                    continue
                 springs.reshape(-1, 3)[:] += np.outer(w, s.stiffness)
                 for c, case in enumerate(mm.cases):
                     self.preload[c] += np.outer(w, s.preload_in(case)).ravel()
@@ -552,11 +559,6 @@ class TetElasticity:
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
         fixed = np.unique(np.concatenate(fixed))
-        self.points = contact_points(study, mm) if study.nonlinear else None
-        self.found, self.brace = [None] * len(mm.cases), [None] * len(mm.cases)
-        base = self.points.base() if self.points else np.zeros(ndof)
-        self.plane_dofs = _symmetry_holds(study, mesh, mm.size, np.union1d(fixed, np.flatnonzero(springs + base)))
-        fixed = np.union1d(fixed, self.plane_dofs)
         F = np.zeros((len(mm.cases), ndof))
         for ld in study.loads:
             k = mm.cases.index(ld.case)
@@ -580,7 +582,50 @@ class TetElasticity:
                     fn = remote_nodal_forces(mesh.nodes[nodes], ld.point, ld.force, ld.moment)
                     for i in range(3):
                         F[k, 3 * nodes + i] += fn[:, i]
+        self.own = TetField(mesh, self.D)
+        self.fixed, self.springs, self.F = fixed, springs, F
+        self.bc_nodes = np.unique(np.concatenate(bc_nodes)) if bc_nodes else np.zeros(0, int)
+        self.found, self.brace, self.points = [None] * len(mm.cases), [None] * len(mm.cases), None
+        if alone:
+            self.points = contact_points(study, mm) if study.nonlinear else None
+            base = self.points.base() if self.points else np.zeros(ndof)
+            for body, b in zip([self, *self.mates], self.parts(base)):
+                body.hold(b)
+
+    def _tie(self, s, w: np.ndarray) -> None:
+        """A ``Spring`` whose other end is on another body: ``w`` (N,) are the
+        nodes' shares of its pull here."""
+        names = list(self.mm.mates)
+        if s.anchor_on.name not in names:
+            raise ModelError(f"spring {s.region.name!r} is anchored on the body {s.anchor_on.name!r}, which no "
+                             "contact of the study names; only the part's own springs can be anchored on a body")
+        mate = self.mates[names.index(s.anchor_on.name)]
+        there = mate.mm.regions.spread(s.anchor)
+        if there is None:
+            raise ModelError(f"region {s.anchor.name!r} holds no surface of the body {s.anchor_on.name!r}")
+        mate.bc_nodes = np.append(mate.bc_nodes, np.flatnonzero(there))
+        a, b = np.flatnonzero(w), np.flatnonzero(there)
+        for i, k in enumerate(s.stiffness):
+            if k:
+                self.ties.append((i, k, (a, w[a]), names.index(s.anchor_on.name) + 1, (b, there[b])))
+                self.tied[3 * a + i] = mate.tied[3 * b + i] = True
+        for c, case in enumerate(self.mm.cases):
+            self.preload[c] += np.outer(w, s.preload_in(case)).ravel()
+            mate.preload[c] -= np.outer(there, s.preload_in(case)).ravel()
+
+    def parts(self, x: np.ndarray) -> list[np.ndarray]:
+        """What is numbered through all bodies (..., ndof), body by body."""
+        return np.split(x, np.cumsum([b.own.ndof for b in [self, *self.mates]])[:-1], axis=-1)
+
+    def hold(self, base: np.ndarray) -> None:
+        """Check that something holds this body, ``base`` being what the
+        contacts could (ndof,), and find what in it is loose."""
         from .physics.discretize import check_held
+        mm, study, mesh = self.mm, self.mm.study, self.mm.mesh
+        fixed, springs, F, ndof = self.fixed, self.springs, self.F, self.own.ndof
+        base = base + self.tied
+        self.plane_dofs = _symmetry_holds(study, mesh, mm.size, np.union1d(fixed, np.flatnonzero(springs + base)))
+        fixed = np.union1d(fixed, self.plane_dofs)
         check_held(mesh.nodes, np.union1d(fixed, np.flatnonzero(springs + base)), mm.size, study.supports)
         held = np.zeros(ndof, bool)
         held[fixed] = True
@@ -591,8 +636,7 @@ class TetElasticity:
         self.loose = loose
         if loose.size:
             fixed = np.unique(np.concatenate([fixed, (3 * loose[:, None] + np.arange(3)).ravel()]))
-        self.fixed, self.springs, self.F = fixed, springs, F
-        self.bc_nodes = np.unique(np.concatenate(bc_nodes)) if bc_nodes else np.zeros(0, int)
+        self.fixed = fixed
 
     def solve(self, states: dict) -> dict:
         mm, mesh = self.mm, self.mm.mesh
@@ -617,7 +661,13 @@ class TetElasticity:
             u = self.model.solve(self.total)
         else:
             u = self.touch()
-        self.gauss = [self.model.gauss_stress(uc, t)[mm.part] for uc, t in zip(u, self.thermal)]
+        self.recover(u, states)
+        return {"displacement": u}
+
+    def recover(self, u: np.ndarray, states: dict) -> None:
+        """The stresses of the displacements ``u`` (C, ndof)."""
+        mm = self.mm
+        self.gauss = [self.own.gauss_stress(uc, t)[mm.part] for uc, t in zip(u, self.thermal)]
         at_nodes = [nodal_average(mm.part_mesh, g)[0] for g in self.gauss]
         mm.nodal["von_mises"] = np.max([VON_MISES.value(s) for s in at_nodes], 0)
         index = next((r for r in mm.study.responses() if isinstance(r, MaxFailureIndex)), None)
@@ -625,39 +675,71 @@ class TetElasticity:
             measure = index.measure(mm.study.material)
             mm.nodal["failure_index"] = np.max([measure.value(s) / f for s, f in zip(
                 at_nodes, _strength_left(index, mm, states))], 0)
-        return {"displacement": u}
 
     def touch(self) -> np.ndarray:
         """The displacements of every load case with the contacts and the
-        tightened springs (``physics/contact.py``)."""
-        from .physics.contact import ContactProblem
+        tightened springs (``physics/contact.py``).  All bodies are solved as
+        one mesh; the others keep their own share."""
+        from .physics.contact import ContactProblem, Ties
+        all_ = [self, *self.mates]
+        for b in self.mates:
+            b.total, b.thermal = b.F, [None] * len(b.F)
+        n, e = ([getattr(b.mm.mesh, what) for b in all_] for what in ("n_nodes", "n_elements"))
+        mesh = TetMesh(np.vstack([b.mm.mesh.nodes for b in all_]),
+                       np.vstack([b.mm.mesh.tets + at for b, at in zip(all_, np.cumsum([0, *n]))]))
+        D = self.D if not self.mates else np.concatenate(
+            [np.broadcast_to(b.D, (m, 6, 6)) for b, m in zip(all_, e)])
+        fixed = np.concatenate([b.fixed + 3 * at for b, at in zip(all_, np.cumsum([0, *n]))])
+        springs, total, preload = (np.concatenate([getattr(b, what) for b in all_], -1)
+                                   for what in ("springs", "total", "preload"))
+
+        ties, start = None, 3 * np.cumsum([0, *n])
+        if self.ties:
+            ties = Ties([(k, [(3 * a + i, wa), (start[m] + 3 * b + i, -wb)])
+                         for i, k, (a, wa), m, (b, wb) in self.ties], int(start[-1]))
 
         def factor(k, extra):
             if self.model is None:
-                self.model = TetElastic(self.mm.mesh, self.D, self.fixed, k, solver=self.mm.solver, extra=extra)
+                self.model = TetElastic(mesh, D, fixed, k, solver=self.mm.solver, extra=extra,
+                                        links=self.points.links)
             else:
                 self.model.refactor(k, extra)
             return self.model.solve
         self.model = None
-        self.problem = ContactProblem(factor, lambda u: self.model.apply(u), self.points, self.springs,
-                                      self.mm.mesh.nodes, self.fixed)
+        self.problem = ContactProblem(factor, lambda u: self.model.apply(u), self.points, springs,
+                                      mesh.nodes, fixed, bodies=n, ties=ties)
         out = []
-        for c, F in enumerate(self.total):
-            path = self.problem.run(F, self.preload[c])
+        for c, F in enumerate(total):
+            path = self.problem.run(F, preload[c])
             self.found[c] = path.found
             # What a small move meets now: a point that slides still resists across its slide.
             self.brace[c] = self.points.symmetric(self.points.law(path.u, path.old)[1])
             out.append(path.u)
-        return np.stack(out)
+        self.together = np.stack(out)
+        u, *theirs = self.parts(self.together)
+        for b, ub in zip(self.mates, theirs):
+            b.mm.states["displacement"], b.mm.solvers["displacement"] = ub, b
+            b.recover(ub, {})
+        return u
 
     def buckling(self, u: np.ndarray) -> tuple[dict, dict]:
         """``(factors, unchecked)`` by load case, for the displacements ``u``:
-        the factor scales all the stress of the case, thermal stress too."""
+        the factor scales all the stress of the case, thermal stress too.
+        With other bodies, it is that of all of them together."""
         from .physics.buckling import critical_factor
         factors, unchecked = {}, {}
-        for case, uc, thermal, brace in zip(self.mm.cases, u, self.thermal, self.brace):
+        for case, uc, thermal, brace in zip(self.mm.cases, self.together if self.mates else u, self.thermal,
+                                            self.brace):
             if brace is not None:           # by what still touches, as it now is
                 self.problem.rebase(brace, 0.0)
+                if self.ties:               # the bolts brace it too
+                    solve, free = self.problem._P, self.model.free
+
+                    def solve_free(r):
+                        full = np.zeros(self.model.ndof)
+                        full[free] = r
+                        return solve(full)[free]
+                    self.model.solve_free = solve_free
             try:
                 factors[case] = critical_factor(self.model, self.model.gauss_stress(uc, thermal))
             except SolverError as e:
@@ -668,7 +750,7 @@ class TetElasticity:
         if not self.plane_dofs.size:
             return 0.0
         u = self.mm.states["displacement"]
-        return float(np.abs(np.stack([self.total[c] - self.model.apply(u[c]) for c in range(len(u))])
+        return float(np.abs(np.stack([self.total[c] - self.own.apply(u[c]) for c in range(len(u))])
                             [:, self.plane_dofs]).max())
 
 
@@ -773,21 +855,34 @@ def validate(study, values: dict | None = None, size: float = 1.0,
     body-fitted reading, is left out, and ``Validation.not_checked`` says
     why for each response: it is never reported as if it had been checked."""
     from .physics.base import add_states, study_physics
-    from .physics.discretize import check_placed, past_domain, placing_params
+    from .physics.discretize import (check_placed, load_case_names, past_domain, placing_params,
+                                     refuse_with_bodies)
     from .physics.sparse import pardiso_start
     t0 = time.perf_counter()
     values = study.initial_values() | dict(values or {})
     check_placed(placing_params(study), values)
     h_m = surface_resolution or 0.5 * size
-    shape = cut_to_domain(solid(study), values, study.domain, size)
-    verts, tris = surface_mesh(shape, values, study.domain, h_m)
-    interfaces = [surface_mesh(inc.shape, values, study.domain, h_m) for inc in study.inclusions]
-    t1 = time.perf_counter()
-    mesh = tet_mesh(shape, values, verts, tris, size, 0.25 * h_m, interfaces)
-    faces, _ = boundary_faces(mesh)
-    t2 = time.perf_counter()
 
-    mm = MeshModel(study, values, mesh, faces, size, solver, shape)
+    def model_of(study):
+        t = time.perf_counter()
+        shape = cut_to_domain(solid(study), values, study.domain, size)
+        verts, tris = surface_mesh(shape, values, study.domain, h_m)
+        interfaces = [surface_mesh(inc.shape, values, study.domain, h_m) for inc in study.inclusions]
+        surfaced = time.perf_counter()
+        mesh = tet_mesh(shape, values, verts, tris, size, 0.25 * h_m, interfaces)
+        return MeshModel(study, values, mesh, boundary_faces(mesh)[0], size, solver, shape), surfaced - t
+    mm, surfaced = model_of(study)
+    mesh, faces, shape = mm.mesh, mm.regions.faces, mm.shape
+    refuse_with_bodies(study)
+    for b in study.bodies:
+        mm.mates[b.name], more = model_of(b.study(study))
+        surfaced += more
+    mm.cases = load_case_names([*study.loads, *(ld for b in study.bodies for ld in b.loads)], study.conditions)
+    for mate in mm.mates.values():
+        mate.cases = mm.cases
+    t2 = time.perf_counter()
+    t1 = t0 + surfaced
+
     missing: dict[str, str] = {}        # state -> why it was not solved
     solvers = []
     physics = study_physics(study)
@@ -834,6 +929,8 @@ def validate(study, values: dict | None = None, size: float = 1.0,
         values=values, design=[], responses=responses, gradients={}, peaks=mm.peaks,
         fields={}, discretization=None, backend="tet10", wrt="params", states=mm.states,
         warnings=past_domain(study.geometry, values, study.domain, size)
+        + [f"body {n!r}: {w}" for n, m in mm.mates.items()
+           for w in past_domain(m.study.geometry, values, m.study.domain, size)]
         + [w for s in solvers for w in getattr(s, "warnings", list)()],
         mesh=mesh, unaveraged=mm.unaveraged, nodal=mm.nodal, not_checked=not_checked,
         buckling=buckling, buckling_unchecked=unchecked, min_buckling_factor=study.min_buckling_factor,
@@ -880,6 +977,20 @@ def _implementation(response_type: type):
     return None
 
 
+@reads(BodyResponse)
+def _of_body(r, mm):
+    """The response on the mesh of the body it names."""
+    if r.body not in mm.mates:
+        raise ModelError(f"{r.label}: the study has no body {r.body!r}; it has {list(mm.mates)}")
+    mate, how = mm.mates[r.body], _implementation(type(r.response))
+    value = how(r.response, mate)
+    if r.response.label in mate.peaks:
+        mm.peaks[r.label] = mate.peaks[r.response.label]
+    if r.response.label in mate.unaveraged:
+        mm.unaveraged[r.label] = mate.unaveraged[r.response.label]
+    return value
+
+
 @reads(Mass)
 def _mass(r, mm):
     return mm.mesh.volumes()[mm.part].sum() * mm.study.material.density * 1e-9
@@ -893,7 +1004,9 @@ def _volume(r, mm):
 @reads(Compliance)
 def _compliance(r, mm):
     F, u = mm.solvers["displacement"].F, mm.states["displacement"]
-    return sum(F[c] @ u[c] for c in mm.case_rows(r))
+    return sum(F[c] @ u[c] for c in mm.case_rows(r)) + sum(
+        m.solvers["displacement"].F[c] @ m.states["displacement"][c] for m in mm.mates.values()
+        for c in mm.case_rows(r))
 
 
 @reads(Displacement)
@@ -903,7 +1016,8 @@ def _displacement(r, mm):
     d = np.asarray(r.direction, float)
     d = d / np.linalg.norm(d)
     if r.point is None:
-        l = (mm.region_share(r.region)[:, None] * d).ravel()
+        w = regions.spread(r.region)       # up to the region's edge, also on a coarse mesh
+        l = ((mm.region_share(r.region) if w is None else w)[:, None] * d).ravel()
         return l @ mm.states["displacement"][c]
     f = regions.faces_of(r.region)
     if len(f):
@@ -925,9 +1039,10 @@ def _reaction(r, mm):
     d = d / np.linalg.norm(d)
     nodes = mm.regions.nodes(r.region)
     # A spring there also holds the nodes just outside, on the faces its edge crosses.
-    share = mm.regions.spread(r.region) if el.springs.any() else None
+    pulled = (el.springs > 0) | el.tied
+    share = mm.regions.spread(r.region) if pulled.any() else None
     if share is not None:
-        nodes = np.union1d(nodes, np.flatnonzero(share * el.springs.reshape(-1, 3).any(1)))
+        nodes = np.union1d(nodes, np.flatnonzero(share * pulled.reshape(-1, 3).any(1)))
     x = mm.mesh.nodes[nodes]
     w = np.zeros((mm.mesh.n_nodes, 3))
     w[nodes] = d if not hasattr(r, "about") else np.cross(d, x - np.asarray(r.about, float))
@@ -935,7 +1050,7 @@ def _reaction(r, mm):
     if not held.reshape(-1, 3)[nodes].any():
         raise ModelError(f"region {r.region.name!r} holds no supported nodes, so it carries "
                          "no reaction; give it a support's region")
-    residual = el.total[c] - el.model.apply(mm.states["displacement"][c])
+    residual = el.total[c] - el.own.apply(mm.states["displacement"][c])
     return (w.ravel() * held) @ residual + r.offset
 
 
@@ -1002,48 +1117,123 @@ def _piece_of_node(mesh: TetMesh) -> np.ndarray:
                                 directed=False)[1]
 
 
+class _Skin:
+    """The quadrature points on a mesh's surface: positions ``x`` (F, Q, 3),
+    outward normals ``out``, areas ``dA`` (F, Q), and how far they lie outside
+    the shape the mesh follows, ``off``."""
+
+    def __init__(self, mm: MeshModel):
+        from .physics.tet import TRI_L, triangle_functions
+        self.mm, mesh, self.faces = mm, mm.mesh, mm.regions.faces
+        self.N, self.x, self.dA = face_points(mesh.nodes, self.faces)
+        X, dN = mesh.nodes[self.faces], triangle_functions(TRI_L)[1]
+        out = np.cross(np.einsum("qa,fai->fqi", dN[:, :, 0], X), np.einsum("qa,fai->fqi", dN[:, :, 1], X))
+        centroid = mesh.nodes[mesh.tets[:, :4]].mean(1)                       # which way is out
+        every, self.owner = boundary_faces(mesh)
+        assert np.array_equal(every, self.faces)
+        # Each face's shape functions on its element's ten nodes.
+        self.place = (mesh.tets[self.owner][:, None, :] == self.faces[:, :, None]).argmax(2)        # (F, 6)
+        side = np.sign(np.einsum("fqi,fqi->fq", out, self.x - centroid[self.owner][:, None]).sum(1))
+        self.out = out * (side[:, None] / np.linalg.norm(out, axis=-1))[..., None]
+        self.off = np.clip(mm.shape.evaluate(self.x.reshape(-1, 3), mm.values).reshape(self.dA.shape),
+                           -0.1 * mm.size, 0.1 * mm.size)
+
+    def at(self, f: np.ndarray, N: np.ndarray):
+        """Nodes (P, 6), element (P,) and its shape functions (P, 10) for face
+        functions ``N`` (P, 6) on the faces ``f``."""
+        local = np.zeros((len(f), 10))
+        np.put_along_axis(local, self.place[f], N, 1)
+        return self.faces[f], self.owner[f], local
+
+    def nearest(self, x: np.ndarray):
+        """The faces nearest to ``x`` (P, 3), and their functions there (P, 6)."""
+        from scipy.spatial import cKDTree
+        from .physics.tet import triangle_functions
+        Q, corners = self.x.shape[1], self.mm.mesh.nodes[self.faces[:, :3]]
+        _, near = cKDTree(self.x.reshape(-1, 3)).query(x, k=min(16, self.x.size // 3))
+        best, face, area = np.full(len(x), np.inf), np.zeros(len(x), int), np.zeros((len(x), 3))
+        for f in (near // Q).T:
+            L = _on_triangle(x, corners[f])
+            d = np.linalg.norm(np.einsum("pa,pai->pi", L, corners[f]) - x, axis=1)
+            closer = d < best
+            best[closer], face[closer], area[closer] = d[closer], f[closer], L[closer]
+        return face, triangle_functions(area)[0]
+
+
+def _on_triangle(x: np.ndarray, T: np.ndarray) -> np.ndarray:
+    """Area coordinates (P, 3) of the point of each triangle ``T`` (P, 3, 3)
+    nearest to ``x`` (P, 3)."""
+    a, b, d = T[:, 1] - T[:, 0], T[:, 2] - T[:, 0], x - T[:, 0]
+    aa, ab, bb = (a * a).sum(1), (a * b).sum(1), (b * b).sum(1)
+    ad, bd = (a * d).sum(1), (b * d).sum(1)
+    det = np.maximum(aa * bb - ab * ab, 1e-300)
+    s, t = (bb * ad - ab * bd) / det, (aa * bd - ab * ad) / det
+    out = np.stack([1 - s - t, s, t], 1)
+    outside = np.flatnonzero(out.min(1) < 0)
+    if outside.size:                      # then it is on one of the edges
+        best = np.full(outside.size, np.inf)
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            p, q = T[outside, i], T[outside, j]
+            r = np.clip(((x[outside] - p) * (q - p)).sum(1) / np.maximum(((q - p) ** 2).sum(1), 1e-300), 0, 1)
+            far = np.linalg.norm(p + r[:, None] * (q - p) - x[outside], axis=1)
+            L = np.zeros((outside.size, 3))
+            L[:, i], L[:, j] = 1 - r, r
+            use = far < best
+            best[use] = far[use]
+            out[outside[use]] = L[use]
+    return out
+
+
 def contact_points(study, mm: MeshModel):
-    """Where the part's surface may touch the study's obstacles: the points of
-    the boundary faces' quadrature that lie within reach of one and face it."""
+    """Where one body's surface may touch what it is against: the points of
+    its boundary faces' quadrature that lie within reach and face it.  Nodes
+    and elements are numbered through all bodies, the part's first."""
     from scipy.sparse import csr_matrix, vstack
     from .physics.contact import PENALTY, Points
-    from .physics.tet import TRI_L, triangle_functions
-    mesh, faces = mm.mesh, mm.regions.faces
-    N, x, dA = face_points(mesh.nodes, faces)
-    X, dN = mesh.nodes[faces], triangle_functions(TRI_L)[1]
-    out = np.cross(np.einsum("qa,fai->fqi", dN[:, :, 0], X), np.einsum("qa,fai->fqi", dN[:, :, 1], X))
-    centroid = mesh.nodes[mesh.tets[:, :4]].mean(1)                       # which way is out
-    every, owner = boundary_faces(mesh)
-    assert np.array_equal(every, faces)
-    # Each face's shape functions on its element's ten nodes.
-    place = (mesh.tets[owner][:, None, :] == faces[:, :, None]).argmax(2)             # (F, 6)
-    side = np.sign(np.einsum("fqi,fqi->fq", out, x - centroid[owner][:, None]).sum(1))
-    out = out * (side[:, None] / np.linalg.norm(out, axis=-1))[..., None]
-    # How far the mesh's faces lie outside the shape they follow.
-    off = np.clip(mm.shape.evaluate(x.reshape(-1, 3), mm.values).reshape(dA.shape), -0.1 * mm.size, 0.1 * mm.size)
-    kn, rows = PENALTY * study.material.elasticity()[0] / mm.size, []
+    models = {"": mm, **mm.mates}
+    start = np.cumsum([0] + [m.mesh.n_nodes for m in models.values()])
+    first = np.cumsum([0] + [m.mesh.n_elements for m in models.values()])
+    index, skins, rows = {n: i for i, n in enumerate(models)}, {}, []
+
+    def skin(name):
+        return skins.setdefault(name, _Skin(models[name])) if name not in skins else skins[name]
+
+    def give(name):
+        return models[name].size / (PENALTY * models[name].study.material.elasticity()[0])
     for i, c in enumerate(study.contacts):
-        gap, normal = (v.reshape(dA.shape + v.shape[1:]) for v in c.gap(x.reshape(-1, 3), 1e-4 * mm.size))
-        gap = gap + off                                                    # of the shape, not of its mesh
-        gap[np.abs(gap) < 1e-6 * mm.size] = 0.0
-        near = (gap <= (c.reach or mm.size)) & ((out * normal).sum(-1) < -0.3)
+        me = c.of.name if c.of is not None else ""
+        other = c.against.name if hasattr(c.against, "supports") else None
+        s, size = skin(me), models[me].size
+        gap, normal = (v.reshape(s.dA.shape + v.shape[1:]) for v in c.gap(s.x.reshape(-1, 3), 1e-4 * size))
+        gap = gap + s.off                                                  # of the shape, not of its mesh
+        gap[np.abs(gap) < 1e-6 * size] = 0.0
+        near = (gap <= (c.reach or size)) & ((s.out * normal).sum(-1) < -0.3)
         if c.within is not None:
-            near &= c.within.evaluate(x.reshape(-1, 3)).reshape(dA.shape) <= 0
+            near &= c.within.evaluate(s.x.reshape(-1, 3)).reshape(s.dA.shape) <= 0
         f, q = np.nonzero(near)
         if not f.size:
-            raise ModelError(f"contact {c.name!r}: no surface of the part lies within {c.reach or mm.size:g} mm of "
-                             "the obstacle and faces it; move one of them, or give a larger reach")
-        k = kn if c.stiffness is None else 1.0 / (1.0 / kn + 1.0 / c.stiffness)
-        P = f.size
-        rows.append((csr_matrix((N[q].ravel(), (np.repeat(np.arange(P), 6), faces[f].ravel())),
-                                shape=(P, mesh.n_nodes)),
-                     dA[f, q], normal[f, q], gap[f, q], np.full(P, k), np.full(P, c.friction), np.full(P, i),
-                     owner[f], np.einsum("pa,pab->pb", N[q], np.eye(10)[place[f]])))
+            raise ModelError(f"contact {c.name!r}: no surface of {me or 'the part'} lies within "
+                             f"{c.reach or size:g} mm of the obstacle and faces it; move one of them, or give a "
+                             "larger reach")
+        soft = give(me) + (give(other) if other else 0.0) + (1.0 / c.stiffness if c.stiffness else 0.0)
+        n, (nodes, element, local) = f.size, s.at(f, s.N[q])
+        N = csr_matrix((s.N[q].ravel(), (np.repeat(np.arange(n), 6), (start[index[me]] + nodes).ravel())),
+                       shape=(n, start[-1]))
+        mate, mate_local = np.full(n, -1), np.zeros((n, 10))
+        if other:
+            o = skin(other)
+            face, No = o.nearest(s.x[f, q] - (gap - s.off)[f, q][:, None] * normal[f, q])
+            nodes, mate, mate_local = o.at(face, No)
+            N = N - csr_matrix((No.ravel(), (np.repeat(np.arange(n), 6), (start[index[other]] + nodes).ravel())),
+                               shape=N.shape)
+            mate = mate + first[index[other]]
+        rows.append((N, s.dA[f, q], normal[f, q], gap[f, q], np.full(n, 1.0 / soft), np.full(n, c.friction),
+                     np.full(n, i), element + first[index[me]], local, mate, mate_local))
     if not rows:                          # only tightened springs
-        rows = [(csr_matrix((0, mesh.n_nodes)), np.zeros(0), np.zeros((0, 3)), *[np.zeros(0)] * 4, np.zeros(0, int),
-                 np.zeros((0, 10)))]
-    return Points(vstack([r[0] for r in rows]).tocsr(), *(np.concatenate([r[j] for r in rows]) for j in range(1, 9)),
-                  size=mm.size)
+        rows = [(csr_matrix((0, start[-1])), np.zeros(0), np.zeros((0, 3)), *[np.zeros(0)] * 4, np.zeros(0, int),
+                 np.zeros((0, 10)), np.zeros(0, int), np.zeros((0, 10)))]
+    N, *rest = (vstack([r[0] for r in rows]).tocsr(), *(np.concatenate([r[j] for r in rows]) for j in range(1, 11)))
+    return Points(N, *rest[:8], size=mm.size, mate=rest[8], mate_local=rest[9])
 
 
 def _loose_pieces(mesh: TetMesh, held: np.ndarray, loaded: np.ndarray,

@@ -285,55 +285,17 @@ def element_stiffness(mesh: TetMesh, D: np.ndarray, elements: slice | np.ndarray
 _GAUSS_TO_CORNER = np.linalg.inv(GAUSS_L)
 
 
-class TetElastic:
-    """Assemble, solve and recover stress on a ``TetMesh``.
+class TetField:
+    """Forces and stresses of displacements on a ``TetMesh``.
 
     ``D``: elasticity (6, 6) in MPa, or one per element (E, 6, 6) (an
-    inclusion of another material).  ``fixed``: held DOFs.  ``springs``:
-    each DOF's stiffness to the ground (N/mm, (ndof,)) or None."""
+    inclusion of another material)."""
 
     CHUNK = 20_000      # elements per block when forming element matrices
 
-    def __init__(self, mesh: TetMesh, D: np.ndarray, fixed: np.ndarray,
-                 springs: np.ndarray | None = None, solver: str | None = None, extra: tuple | None = None):
+    def __init__(self, mesh: TetMesh, D: np.ndarray):
         self.mesh, self.D = mesh, np.asarray(D, float)
-        self.ndof = 3 * mesh.n_nodes
-        self.fixed = np.unique(np.asarray(fixed, np.int64))
-        free = np.ones(self.ndof, bool)
-        free[self.fixed] = False
-        self.free = np.flatnonzero(free)
-        self.springs = None if springs is None else np.asarray(springs, float)
-        if self.fixed.size == 0 and self.springs is None:
-            raise ModelError("no supports: the structure is free to move")
-        self.edof = mesh.element_dofs()
-        self.solver = resolve_solver(solver)
-        self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, None,
-                                   pardiso_start_mode())
-        self.refactor(self.springs, extra)
-
-    def refactor(self, springs: np.ndarray | None, extra: tuple | None = None) -> None:
-        """Factor again with other ``springs``, and ``extra`` element matrices
-        added (``sparse.FreeBlockPattern``)."""
-        self.springs = springs
-        self._factor.pattern.extra = extra
-        entries = np.concatenate([
-            element_stiffness(self.mesh, self.D, slice(i, i + self.CHUNK)).ravel()
-            for i in range(0, self.mesh.n_elements, self.CHUNK)])
-        self._factor.factor(entries, self.springs)
-
-    def solve(self, F: np.ndarray) -> np.ndarray:
-        """Displacements (ndof,) or (C, ndof) for loads ``F`` of the same
-        shape; zero at the held DOFs."""
-        F = np.asarray(F, float)
-        rhs = np.atleast_2d(F)[:, self.free]
-        u = np.zeros((rhs.shape[0], self.ndof))
-        u[:, self.free] = self._factor.solve(rhs.T).T if rhs.shape[0] > 1 else \
-            self._factor.solve(rhs[0])[None]
-        return u[0] if F.ndim == 1 else u
-
-    def solve_free(self, r: np.ndarray) -> np.ndarray:
-        """``K^-1 r`` on the free DOFs, (free.size,), springs included."""
-        return self._factor.solve(r)
+        self.ndof, self.edof = 3 * mesh.n_nodes, mesh.element_dofs()
 
     def apply(self, u: np.ndarray) -> np.ndarray:
         """``K u`` (ndof,) of the elements alone (no springs), all DOFs; the
@@ -362,6 +324,54 @@ class TetElastic:
     def nodal_stress(self, u: np.ndarray):
         """``nodal_average`` of the Gauss-point stress for displacements ``u``."""
         return nodal_average(self.mesh, self.gauss_stress(u))
+
+
+class TetElastic(TetField):
+    """Assemble, solve and recover stress on a ``TetMesh``.
+
+    ``fixed``: held DOFs.  ``springs``: each DOF's stiffness to the ground
+    (N/mm, (ndof,)) or None.  ``links``: pairs of elements that touch
+    (``sparse.FreeBlockPattern``)."""
+
+    def __init__(self, mesh: TetMesh, D: np.ndarray, fixed: np.ndarray,
+                 springs: np.ndarray | None = None, solver: str | None = None, extra: tuple | None = None,
+                 links: np.ndarray | None = None):
+        super().__init__(mesh, D)
+        self.fixed = np.unique(np.asarray(fixed, np.int64))
+        free = np.ones(self.ndof, bool)
+        free[self.fixed] = False
+        self.free = np.flatnonzero(free)
+        self.springs = None if springs is None else np.asarray(springs, float)
+        if self.fixed.size == 0 and self.springs is None:
+            raise ModelError("no supports: the structure is free to move")
+        self.solver = resolve_solver(solver)
+        self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, None,
+                                   pardiso_start_mode(), links)
+        self.refactor(self.springs, extra)
+
+    def refactor(self, springs: np.ndarray | None, extra: tuple | None = None) -> None:
+        """Factor again with other ``springs``, and ``extra`` element matrices
+        added (``sparse.FreeBlockPattern``)."""
+        self.springs = springs
+        self._factor.pattern.extra = extra
+        entries = np.concatenate([
+            element_stiffness(self.mesh, self.D, slice(i, i + self.CHUNK)).ravel()
+            for i in range(0, self.mesh.n_elements, self.CHUNK)])
+        self._factor.factor(entries, self.springs)
+
+    def solve(self, F: np.ndarray) -> np.ndarray:
+        """Displacements (ndof,) or (C, ndof) for loads ``F`` of the same
+        shape; zero at the held DOFs."""
+        F = np.asarray(F, float)
+        rhs = np.atleast_2d(F)[:, self.free]
+        u = np.zeros((rhs.shape[0], self.ndof))
+        u[:, self.free] = self._factor.solve(rhs.T).T if rhs.shape[0] > 1 else \
+            self._factor.solve(rhs[0])[None]
+        return u[0] if F.ndim == 1 else u
+
+    def solve_free(self, r: np.ndarray) -> np.ndarray:
+        """``K^-1 r`` on the free DOFs, (free.size,), springs included."""
+        return self._factor.solve(r)
 
 
 def at_gauss(mesh: TetMesh, x: np.ndarray) -> np.ndarray:

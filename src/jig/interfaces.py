@@ -139,6 +139,10 @@ class BoltHole(Interface):
     touches it, and friction.  The part can then lift, pry and slide.  Give
     ``stiffness`` and ``preload``; ``tension()`` is the bolt's real tension,
     prying included.
+
+    ``through=body`` bolts the part to that ``jig.Body``: the bolt ends in a
+    nut that bears on the body ``nut`` mm behind the face, and squeezes the
+    two together.  Give the body its clearance hole (``shank()``).
     """
 
     name: str
@@ -155,6 +159,8 @@ class BoltHole(Interface):
     stiffness: float = 0.0       # bolt's axial stiffness, N/mm; 0 = no bolt spring
     preload: float | dict = 0.0  # bolt tension, N (or per load case)
     contact: bool = False        # held by the bolt's pull on a jig.Contact, not by its face
+    through: Node | None = None  # with contact: the jig.Body it is bolted to, instead of fixed ground
+    nut: float = 0.0             # with through: how far behind the face the nut bears on that body, mm
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
@@ -180,6 +186,9 @@ class BoltHole(Interface):
         if self.contact and not (self.stiffness > 0 and any(pre)):
             raise ModelError(f"BoltHole {self.name!r}: with contact=True only the bolt holds the part, so it needs "
                              "stiffness and preload")
+        if self.through is not None and not (self.contact and self.nut > 0):
+            raise ModelError(f"BoltHole {self.name!r}: a bolt through a Body needs contact=True and nut=, how far "
+                             "behind the face the nut bears on it, mm")
         if self.seat < 0:
             raise ModelError(f"BoltHole {self.name!r}: seat must not be negative, got {self.seat}")
         if self.fastener.countersunk and self.depth < self.fastener.countersink_depth + self.seat:
@@ -245,10 +254,25 @@ class BoltHole(Interface):
         return Region(f"{self.name}.seat", G.Difference(disk, hole))
 
     @property
+    def nut_region(self) -> Region:
+        """What the nut bears on, on the body ``through``: as large as the head."""
+        letter, n = _axis(self.axis)
+        c = tuple(np.asarray(self.at) + n * self.nut)
+        return Region(f"{self.name}.nut", G.Difference(G.Cylinder(c, self.fastener.bearing_diameter / 2, 1.0, letter),
+                                                       G.Cylinder(c, self.clearance / 2, 2.0, letter)))
+
+    def shank(self) -> Shape:
+        """The clearance hole through the body ``through``, to cut from it."""
+        letter, n = _axis(self.axis)
+        c = tuple(np.asarray(self.at) + n * self.nut / 2)
+        return G.Cylinder(c, self.clearance / 2, self.nut + 2.0, letter)
+
+    @property
     def grip(self) -> float:
-        """The bolt's clamp length: the boss, and the washer under the head."""
+        """The bolt's clamp length: the boss, the body it goes ``through``, and
+        the washer under the head."""
         from .fasteners import WASHER
-        return self.depth + (WASHER[self.size][1] if self.fastener.washer else 0.0)
+        return self.depth + self.nut + (WASHER[self.size][1] if self.fastener.washer else 0.0)
 
     def supports(self):
         if not self.fixed:
@@ -262,7 +286,9 @@ class BoltHole(Interface):
                 tuple(self.preload * n)
             c = tuple(np.asarray(self.at) - n * self.depth / 2)
             sleeve = Region(f"{self.name}.sleeve", G.Cylinder(c, self.outer_radius, self.depth + 1.0, letter))
-            return [Spring(self.seat_region, k, pull, sleeve)]
+            if self.through is None:
+                return [Spring(self.seat_region, k, pull, sleeve)]
+            return [Spring(self.seat_region, k, pull, sleeve, self.through, self.nut_region)]
         return [Fixed(self.region), Spring(self.seat_region, k)]
 
     def _preload(self, case: str) -> float:
@@ -667,7 +693,7 @@ class Part(Node):
         lo, hi = np.array(self.domain.lo), np.array(self.domain.hi)
         x = np.stack(np.meshgrid(*[np.linspace(a, b, 25) for a, b in zip(lo, hi)], indexing="ij"), -1).reshape(-1, 3)
         return [s for i in self.interfaces if (s := i.void()) is not None] + [
-            c.against for c in self.all_contacts() if c.against.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
+            c.obstacle for c in self.all_contacts() if c.of is None and c.obstacle.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
 
     def all_contacts(self) -> list:
         return [c for i in self.interfaces for c in i.contacts()] + list(self.contacts)

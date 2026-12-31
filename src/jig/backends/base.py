@@ -195,7 +195,9 @@ class Analysis(ABC):
         """Whether an explicit shape reaches past the domain.  A density field
         cannot, and the shape stage crops its shapes."""
         from ..physics.discretize import past_domain
-        return past_domain(self.study.geometry, values, self.study.domain) if wrt == "params" else []
+        return (past_domain(self.study.geometry, values, self.study.domain) if wrt == "params" else []) + [
+            f"body {n!r}: {w}" for n, d in self.discretization.mates.items()
+            for w in past_domain(d.study.geometry, {}, d.study.domain)]
 
     def _strength_warnings(self, states: dict, vol: np.ndarray) -> list[str]:
         """Failure indices judged outside what is known of the strength."""

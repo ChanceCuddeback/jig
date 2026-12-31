@@ -323,29 +323,40 @@ def solve_buckling(nodes, tets, D, fixed, load, modes: int = 4,
 
 
 def solve_contact(nodes, tets, D, base: float, stiffness: float, friction: float, stick: float, loads,
-                  workdir: Path) -> np.ndarray:
+                  workdir: Path, under: tuple | None = None, held=()) -> np.ndarray:
     """A part that stands on a rigid floor at ``z = base``, held by nothing
     but CalculiX's face-to-face penalty contact: the displacements after each
     of ``loads`` (S, ndof), applied one after the other, (S, 3 N).  Pressure is
     ``stiffness`` (MPa/mm) times the overlap; friction is ``stick`` (MPa/mm)
-    times the slide, up to ``friction`` times the pressure."""
-    (x0, y0), (x1, y1) = nodes[:, :2].min(0) - 10.0, nodes[:, :2].max(0) + 10.0
-    floor = [(x, y, z) for z in (base - 5.0, base) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-    n, block = len(nodes), len(tets) + 1
-    sides = ((0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0))                # S1 to S4 of a tetrahedron
+    times the slide, up to ``friction`` times the pressure.
+
+    ``under``: ``(nodes, tets, D, fixed DOFs)`` of a body whose top is at
+    ``base``, in place of the floor; its displacements then follow the part's.
+    ``held``: DOFs of the part that are fixed.  CalculiX begins without
+    friction, and on an elastic body it needs some to stop it sliding."""
+    n, m = len(nodes), len(tets)
+    if under is None:
+        (x0, y0), (x1, y1) = nodes[:, :2].min(0) - 10.0, nodes[:, :2].max(0) + 10.0
+        below = np.array([(x, y, z) for z in (base - 5.0, base) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))])
+        fixed = np.arange(24)
+        lower = ["*ELEMENT, TYPE=C3D8, ELSET=FLOOR", f"{m + 1}, " + ", ".join(str(n + i + 1) for i in range(8)),
+                 "*MATERIAL, NAME=R", "*ELASTIC", "1e9, 0.3"]
+        top = [f"{m + 1}, S2"]
+    else:
+        below, tets2, D2, fixed = under
+        lower = ["*ELEMENT, TYPE=C3D10, ELSET=FLOOR",
+                 *(f"{m + e + 1}, " + ", ".join(str(n + i + 1) for i in t) for e, t in enumerate(tets2)),
+                 "*MATERIAL, NAME=R", "*ELASTIC, TYPE=ANISO", _lines([D2[i, j] for i, j in _ANISO_IJ])]
+        top = _faces_at(below, tets2, base, m)
     out = ["*HEADING", "jig: check of contact", "*NODE, NSET=NALL"]
-    out += [f"{i + 1}, {x:.13e}, {y:.13e}, {z:.13e}" for i, (x, y, z) in enumerate([*nodes, *floor])]
+    out += [f"{i + 1}, {x:.13e}, {y:.13e}, {z:.13e}" for i, (x, y, z) in enumerate([*nodes, *below])]
     out.append("*ELEMENT, TYPE=C3D10, ELSET=EALL")
     out += [f"{e + 1}, " + ", ".join(str(i + 1) for i in t) for e, t in enumerate(tets)]
-    out += ["*ELEMENT, TYPE=C3D8, ELSET=FLOOR", f"{block}, " + ", ".join(str(n + i + 1) for i in range(8)),
-            "*SURFACE, NAME=UNDER, TYPE=ELEMENT"]
-    out += [f"{e + 1}, S{i + 1}" for e, t in enumerate(tets) for i, side in enumerate(sides)
-            if np.allclose(nodes[t[list(side)], 2], base)]
-    out += ["*SURFACE, NAME=TOP, TYPE=ELEMENT", f"{block}, S2",
+    out += [*lower, "*SURFACE, NAME=UNDER, TYPE=ELEMENT", *_faces_at(nodes, tets, base, 0),
+            "*SURFACE, NAME=TOP, TYPE=ELEMENT", *top,
             "*MATERIAL, NAME=M", "*ELASTIC, TYPE=ANISO", _lines([D[i, j] for i, j in _ANISO_IJ]),
-            "*SOLID SECTION, ELSET=EALL, MATERIAL=M",
-            "*MATERIAL, NAME=R", "*ELASTIC", "1e9, 0.3", "*SOLID SECTION, ELSET=FLOOR, MATERIAL=R",
-            "*BOUNDARY", *(f"{n + i + 1}, 1, 3" for i in range(8)),
+            "*SOLID SECTION, ELSET=EALL, MATERIAL=M", "*SOLID SECTION, ELSET=FLOOR, MATERIAL=R",
+            "*BOUNDARY", *(f"{d // 3 + 1}, {d % 3 + 1}, {d % 3 + 1}" for d in [*held, *(np.asarray(fixed) + 3 * n)]),
             "*SURFACE INTERACTION, NAME=I", "*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=LINEAR", f"{stiffness:.13e}",
             "*FRICTION", f"{friction}, {stick:.13e}",
             "*CONTACT PAIR, INTERACTION=I, TYPE=SURFACE TO SURFACE", "UNDER, TOP"]
@@ -355,7 +366,15 @@ def solve_contact(nodes, tets, D, base: float, stiffness: float, friction: float
         out += ["*NODE PRINT, NSET=NALL", "U", "*END STEP"]
     (Path(workdir) / "contact.inp").write_text("\n".join(out) + "\n")
     run_ccx("contact", Path(workdir))
-    return read_dat(Path(workdir) / "contact.dat", n + 8, 0)[0][:, :3 * n]
+    u = read_dat(Path(workdir) / "contact.dat", n + len(below), 0)[0]
+    return u if under is not None else u[:, :3 * n]
+
+
+def _faces_at(nodes, tets, z: float, offset: int) -> list[str]:
+    """The faces of 10-node tetrahedra that lie at ``z``, as CalculiX names them."""
+    sides = ((0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0))                # S1 to S4
+    return [f"{offset + e + 1}, S{i + 1}" for e, t in enumerate(tets) for i, side in enumerate(sides)
+            if np.allclose(nodes[t[list(side)], 2], z)]
 
 
 def solve_heat(nodes, tets, k, fixed, held, power, workdir: Path) -> np.ndarray:
