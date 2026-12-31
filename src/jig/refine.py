@@ -19,6 +19,7 @@ import numpy as np
 
 from . import ad, spline
 from . import geometry as G
+from .bodies import Body
 from .correct import Design
 from .errors import ModelError
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
@@ -28,7 +29,7 @@ from .ops import NUMPY_OPS
 from .optimizers import ConstraintInfo, MMAOptimizer, Phase, Problem
 from .physics.discretize import Discretization
 from .printing import check_print
-from .responses import Maximize
+from .responses import BucklingIndex, Maximize, StressResponse
 from .thickness import MIN_VOXELS, THIN_TOL, MinThickness
 from .threads import serial_blas
 from .topology import GenerationResult, _value, compose, correct, generated_field, split_stress
@@ -191,16 +192,23 @@ class SplineShape:
 # ---------------------------------------------------------------------------
 
 INIT_BLUR = 0.5          # blur of the starting distance, in spacings
+#: The buckling factor the stage keeps where the part asks for none, or what
+#: it started with if that is less: a lean shape loses it first, unasked.
+KEEP_BUCKLING = 3.0
+#: What the stage aims above it, for the check's error (theory §11.4).
+OVER_BUCKLING = 1.3
 
 
 def stage_voxel(part, check_voxel: float | None) -> float:
-    """Default grid of the shape stage: 1.5 mm, or the part's own voxel if
-    finer, but never finer than the check (design note §10)."""
-    return max(min(1.5, part.domain.voxel), check_voxel or 0.0)
+    """Default grid of the shape stage: the check's, so that it optimizes
+    what it is judged on, but no finer than half the part's own voxel, for
+    the time each step takes.  Without a check 1.5 mm, or the part's own
+    voxel if finer (design note §10)."""
+    return max(check_voxel, 0.5 * part.domain.voxel) if check_voxel else min(1.5, part.domain.voxel)
 
 
 @serial_blas()
-def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: float | None = None,
+def refine(result: GenerationResult, backend="auto", iters: int = 30, voxel: float | None = None,
            spacing: float | None = None, check_voxel: float | None = None, check_rounds: int = 3,
            round_iters: int = 20, check_tol: float = 0.02, stress_regions: int = 8,
            min_thickness: float | None = None, reinit_every: int | None = None, move: float = 0.05, tol: float = 0.01, verbose: bool = True,
@@ -211,7 +219,7 @@ def refine(result: GenerationResult, backend="auto", iters: int = 60, voxel: flo
     (``geometry.BSplineField``) whose coefficients, ``spacing`` mm apart
     (default: the density grid's voxel), are the design variables.  The
     finite-cell model analyses it on a ``voxel`` mm grid (default
-    ``stage_voxel``: 1.5 mm, never finer than ``check_voxel``), and MMA
+    ``stage_voxel``: ``check_voxel``, no finer than half the density grid's), and MMA
     optimizes it against the part's objective and constraints, stress
     constraints split into ``stress_regions`` regions as in ``generate``.
 
@@ -283,6 +291,11 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     study = from_dict(part.to_study().to_dict())
     study.domain.voxel = voxel
+    # Every case's buckling, where the voxel grid has a model of it.
+    cases = list(dict.fromkeys(ld.case for ld in study.loads)) if study.loads and not any(
+        isinstance(c.against, Body) for c in study.contacts) else []
+    buckles = [BucklingIndex(case=c) for c in cases]
+    study.monitor = [*study.monitor, *buckles]
     # The regions are the density stage's; which of them have anything to read
     # is asked of this stage's grid: an element that no sample puts in
     # material even with the whole domain solid has no room for any.
@@ -315,6 +328,17 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     c = c + 0.5 * (lo + hi)
     bound = 4.0 * hs                                     # coefficients farther out do not matter
     z = np.clip(ss.design(c), -bound, bound)
+    # Round the interfaces the stress is not read (``ignore_near_bcs``), so
+    # nothing would keep the stage from cutting them loose: what holds them
+    # may grow, not shrink.
+    top = np.full(z.size, bound)
+    solids = part.solids()
+    if solids:
+        at = np.stack(np.meshgrid(*[origin[a] + hs * np.arange(cshape[a]) for a in range(3)], indexing="ij"), -1)
+        away = np.min([s.evaluate(at.reshape(-1, 3)) for s in solids], 0).reshape(cshape)
+        reach = max([hs] + [r.ignore_near_bcs for r in study.responses() if isinstance(r, StressResponse)])
+        held = ss.design(away) < reach
+        top[held] = z[held]
 
     obj = study.objective.response.label
     sign = -1.0 if isinstance(study.objective, Maximize) else 1.0
@@ -325,11 +349,13 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                       constraints=tuple(ConstraintInfo(r.label, type(r).__name__, sense, i)
                                         for i, r, sense in internal)
                       + ((ConstraintInfo("thickness", "MinThickness", ">=", len(part.constraints)),)
-                         if thin else ())))
+                         if thin else ())
+                      + tuple(ConstraintInfo(b.label, "BucklingIndex", "<=", len(part.constraints) + 1)
+                              for b in buckles)))
     targets = [c_.limit for c_ in part.constraints]
     history = list(result.history)
     first = len(history)
-    state = {"f_ref": None, "scales": None, "round": 0, "since_reinit": 0, "reinits": []}
+    state = {"f_ref": None, "scales": None, "round": 0, "since_reinit": 0, "reinits": [], "index": {}}
     grid = emit.grid("shape", disc.grid, "shape", sym)
 
     def targets_by_label():
@@ -343,19 +369,34 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             an.recalibrate(ev, lab, 1.0 if state["f_ref"] is None else damping,
                            grads if gradients else None)
         ev.require_finite(steering, grads)
+        for b in buckles:                  # the most each case may read
+            mu = ev.responses[b.label]
+            if b.label not in state["index"] and np.isfinite(mu):
+                least = part.min_buckling_factor
+                keep = least if least > 1 else min(KEEP_BUCKLING, max(1.0 / mu if mu else np.inf, 1.0) / OVER_BUCKLING)
+                state["index"][b.label] = 1.0 / (OVER_BUCKLING * max(keep, 1.0))
         return ev, grads
+
+    def buckling_over(ev):
+        """How far each case's index is over its limit, a fraction of it; one
+        that did not converge says nothing."""
+        return [ev.responses[b.label] / state["index"][b.label] - 1.0
+                if np.isfinite(ev.responses[b.label]) and b.label in state["index"] else -1.0 for b in buckles]
 
     def meets_targets(ev, thickness):
         """Every constraint met on the stage's own model, within check_tol of
         its target this round."""
-        return thickness <= 0.0 and all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
+        return thickness <= 0.0 and all(v <= check_tol for v in buckling_over(ev)) and all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
                    for i, c_ in enumerate(part.constraints))
 
     def iterate(z, n_iters):
         """Up to ``n_iters`` steps from ``z``.  Returns the best design that
         met the targets on the stage's model, or the last one if none did."""
         change, best = np.inf, None
-        for _ in range(n_iters):
+        for k in range(n_iters):
+            # Full steps, then smaller ones: at the full step the design goes
+            # on jumping across its limits.
+            stride = move * hs * (1.0 if 2 * k < n_iters else 0.5 if 4 * k < 3 * n_iters else 0.25)
             if reinit_every and state["since_reinit"] >= reinit_every:
                 z = np.clip(ss.design(spline.redistance(ss.coefficients(z), origin, hs)),
                             -bound, bound)
@@ -380,8 +421,12 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             if thin:
                 g.append(t)
                 dg.append(dt)
+            for b, over in zip(buckles, buckling_over(ev)):
+                g.append(over)
+                dg.append(grads[b.label] / state["index"][b.label] if over > -1.0 else np.zeros(z.size))
             dg = np.vstack(dg) if dg else np.zeros((0, z.size))
-            z_new = opt.step(z, f0, df0, np.array(g, float), dg)
+            z_new = z + np.clip(opt.step(z, f0, df0, np.array(g, float), dg) - z, -stride, stride)
+            z_new = np.minimum(z_new, top)
             change = float(np.abs(z_new - z).max())
             z = z_new
             state["since_reinit"] += 1
@@ -408,7 +453,13 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
     def made(z, n_iters, rnd=0):
         z, converged, message = iterate(z, n_iters)
         final, shape = finish(z)
-        return Design(z, 1.0, final, shape, converged, message, round=rnd)
+        return Design(z, 1.0, final, shape, converged, message, round=rnd, level=0.0)
+
+    def at_level(design, level):
+        """The surface moved in by ``level``, in the density stage's units."""
+        z = np.minimum(np.clip(design.z + 2.0 * dm.radius * (level - design.level), -bound, bound), top)
+        final, shape = finish(z)
+        return replace(design, z=z, final=final, shape=shape, level=level, validation=None, failure=None)
 
     def again(design, rnd):
         state["round"] = rnd
@@ -422,7 +473,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                          scales=state["scales"], history=history, rows=checks,
                          check_voxel=check_voxel, check_rounds=check_rounds, check_tol=check_tol,
                          validate=validate, validate_rounds=validate_rounds, stage="shape",
-                         rho=result.rho)
+                         rho=result.rho, at_level=at_level)
         chosen = design.round
     shape = design.shape
 

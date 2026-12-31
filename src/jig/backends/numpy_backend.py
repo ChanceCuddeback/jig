@@ -36,15 +36,17 @@ import numpy as np
 from .. import ad, kernels
 from ..bodies import BodyResponse
 from ..contact import ContactForce, ContactPressure
-from ..errors import ModelError
+from ..errors import ModelError, SolverError
 from ..expr import EvalContext
 from ..joints import JointResponse
 from ..ops import NUMPY_OPS, in_blocks
 from ..physics.base import INPUTS, Model, ResponseView, add_states, prepare_physics
 from ..physics.discretize import Discretization
+from ..physics.contact import FLOOR
 from ..physics.elasticity import ElasticitySolver, state_of
 from ..physics.fem import VON_MISES
-from ..responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
+from ..physics.voxel_buckling import VoxelBuckling
+from ..responses import (BucklingIndex, Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
                          ReactionForce, ReactionMoment, StressResponse, Volume)
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
@@ -84,6 +86,7 @@ class NumpyAnalysis(Analysis):
                 raise NotImplementedError(f"numpy backend has no implementation of {r.kind}")
         self._init_stress_scales()
         self.gradients = True           # whether the run at hand needs any: responses may skip their partials
+        self._buckling, self.buckling_unchecked = None, {}
         self.solvers = prepare_physics(disc)
         # jig's elasticity, whose stresses the stress responses share, if the
         # study has it.
@@ -401,6 +404,32 @@ def _compliance(an, r):
     if not an.gradients:
         return value * an.sym_factor, {}, None
     return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
+
+
+@NumpyBackend.implements(BucklingIndex)
+def _buckling(an, r):
+    """The largest eigenvalue ``mu`` of a case, and its partials (theory
+    §11.4), which leave out the temperature's part in the stress."""
+    if an.model.kind != "shape" or an.mates:
+        return np.nan, {}, None
+    c, d = an.discretization.response_cases(r)[0], an.discretization
+    if an._buckling is None:
+        an._buckling = VoxelBuckling(d)
+    brace, touching = None, an.elastic.touching
+    if touching is not None:                 # what a small move meets now
+        path, pts, problem = touching.paths["shape"][c], d.contact, touching.problem
+        still = pts.symmetric(pts.law(path.u, path.old)[1])
+        brace = problem.springs.k + FLOOR * problem.all, pts.blocks(still)
+    scale, sig = an.model.scale, an.sig[c]
+    try:
+        mu, mode, fem = an._buckling.solve(an.fem, scale, sig, brace)
+    except SolverError as e:
+        an.buckling_unchecked[r.case] = str(e)
+        return np.nan, {}, None
+    if not an.gradients or not mu:
+        return mu, {}, None
+    dscale, du = an._buckling.partials(mu, mode, fem, scale, sig)
+    return mu, {"scale": dscale, "displacement": an.state_rows("displacement", [c], du)}, None
 
 
 @NumpyBackend.implements(Displacement)

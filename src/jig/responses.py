@@ -278,6 +278,24 @@ class Compliance(Response):
 
 
 @dataclass(eq=False)
+class BucklingIndex(Response):
+    """One load case's load over the load that buckles the part, 1 at
+    collapse: the inverse of its buckling factor, and 0 where no mode is
+    below ``buckling.FACTOR_MAX``.  Only a shape has one, and not beside
+    another elastic body: NaN there.  jig adds it where a check or the shape
+    stage looks at ``min_buckling_factor``; the limit itself goes there."""
+
+    unit: ClassVar[str] = ""
+    reads: ClassVar[tuple] = ("displacement",)
+    name: str = ""
+    case: str = ""
+
+    def __post_init__(self):
+        if not self.name:
+            self.name = _case_label(self, "buckling_index")
+
+
+@dataclass(eq=False)
 class Displacement(Response):
     """Mean displacement (mm) of a region along a direction.  With several
     load cases, ``case`` says which one; one constraint per case keeps a

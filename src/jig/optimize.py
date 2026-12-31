@@ -26,11 +26,13 @@ from scipy.optimize import minimize
 
 from .errors import ModelError
 from .backends import Analysis, AnalysisBackend, Evaluation
-from .errorbars import check_twice, of_constraints, shown, verdict, worst_case
+from .errorbars import (buckling_data, buckling_rows, check_twice, keeps_buckling, least_buckling, of_constraints,
+                        shown, stands, verdict, worst_case)
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
                      reference, retarget, unread_buckling_note)
-from .responses import Maximize
+from .physics.base import study_physics
+from .responses import BucklingIndex, Maximize
 from .study import Study
 from .threads import serial_blas
 
@@ -71,11 +73,13 @@ class OptResult:
         """Every constraint met within ``tol`` (default ``check_tol``; a
         fraction of the limit, or in the response's unit if the limit is 0):
         on the check grid, error included, if there was a check, else on the optimization grid.
-        False for a study with a ``min_buckling_factor`` above 1, which no voxel
-        grid checks: ask ``jig.validate``."""
+        The check also asks for one piece that keeps its ``min_buckling_factor``;
+        without a check, a study with one above 1 is False: nobody looked."""
         tol = self.check_tol if tol is None else tol
         resp = worst_case(self.study.constraints, self.checked, self.errors) or self.final.responses
-        return self.study.min_buckling_factor <= 1 and all(
+        row = self.checks[self.chosen_round] if self.checks else {}
+        looked = self.study.min_buckling_factor <= 1 or bool((row.get("buckling") or {}).get("factors"))
+        return looked and stands(row, tol) and all(
             over_limit(c, resp[c.response.label]) <= tol for c in self.study.constraints)
 
     def report(self) -> str:
@@ -100,9 +104,12 @@ class OptResult:
             rows.append(f"  [{tag}] {c.response.label} = {shown(v, error)} {c.sense} {c.limit:g}{note}")
         rows += [f"  OUTSIDE ITS RANGE: {w}" for w in (
             self.checks[self.chosen_round].get("warnings", []) if self.checks else self.final.warnings)]
-        rows += unread_buckling_note(s, "it takes the body-fitted check, "
-                                     "jig.validate(study, result.values)")
-        rows += not_modelled_note(self.final)
+        row = self.checks[self.chosen_round] if self.checks else {}
+        if row.get("pieces", 1) > 1:
+            rows.append(f"  [VIOLATED] one piece: the shape is in {row['pieces']} pieces, each held by its own support")
+        rows += buckling_rows(row, self.check_tol) or unread_buckling_note(
+            s, "it takes a check: check_voxel, or jig.validate(study, result.values)")
+        rows += not_modelled_note(self.final, bool((row.get("buckling") or {}).get("factors")))
         for row in self.checks:
             rows.append(f"  check {row['round']} after {row['iterations']} evaluations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -130,10 +137,12 @@ def warned(ev: Evaluation) -> dict:
 
 @serial_blas()
 def verify(study: Study, values: dict, voxel: float,
-           backend: "str | AnalysisBackend" = "auto") -> Evaluation:
+           backend: "str | AnalysisBackend" = "auto", buckling: bool = False) -> Evaluation:
     """Re-analyse a design on a different (normally finer) grid, reporting the
     true peak stress.  The study itself is not modified.  Verifying on a
     different backend from the one that optimized is a cheap cross-check.
+    ``buckling``: look for every load case's buckling factor too
+    (``Evaluation.buckling``; theory §11.4).
 
     A check solves one right-hand side per load case, where PARDISO's
     single-precision factor (with conjugate gradients back to double
@@ -143,10 +152,22 @@ def verify(study: Study, values: dict, voxel: float,
     from .physics.sparse import pardiso_start
     check = from_dict(study.to_dict())
     check.domain.voxel = float(voxel)
+    look = {}
+    if buckling and "displacement" in {p for s in study_physics(check) for p in s.provides}:
+        look = {c: BucklingIndex(case=c) for c in dict.fromkeys(ld.case for ld in check.loads)}
+        check.monitor = [*check.monitor, *look.values()]
     with pardiso_start("single"):
         an = check.analysis(backend)
         ev = an.run(values, gradients=False)
     calibrate_stress(an, ev)
+    for case, r in look.items():
+        mu = ev.responses.pop(r.label)
+        ev.gradients.pop(r.label, None)
+        if np.isnan(mu):
+            ev.buckling_unchecked[case] = an.buckling_unchecked.get(case, "the voxel grid has no model of it "
+                                                                   "beside another elastic body")
+        else:
+            ev.buckling[case] = 1.0 / mu if mu > 0 else np.inf
     return ev
 
 
@@ -318,17 +339,22 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
             checked = dict(on_check.responses)
             error = of_constraints(study.constraints, errors)
             worst = worst_case(study.constraints, checked, error)
-            feasible = all(over_limit(c, worst[c.response.label]) <= check_tol for c in study.constraints)
+            pieces = on_check.discretization.pieces()
+            feasible = all(over_limit(c, worst[c.response.label]) <= check_tol for c in study.constraints) \
+                and keeps_buckling(least_buckling(on_check), study.min_buckling_factor, check_tol) \
+                and (pieces is None or (pieces.held <= 1 and not pieces.lost))
+            extra = buckling_data(on_check, study.min_buckling_factor) | (
+                {} if pieces is None else {"pieces": pieces.held, "loose_volume": float(sum(pieces.loose))})
             checks.append({"round": rnd, "iterations": len(history), "voxel": check_voxel,
                            "targets": list(targets), "values": vals_of(x), "model": model,
-                           "check": checked, "error": error, "feasible": feasible, **warned(on_check)})
+                           "check": checked, "error": error, "feasible": feasible, **extra, **warned(on_check)})
             if emit.active:
                 cgrid = emit.grid(f"check@{check_voxel:g}", on_check.discretization.grid, "check",
                                   study.domain.symmetry)
                 emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
                                     "grid": cgrid, "values": vals_of(x), "targets": by_label(),
                                     "model": model, "shape": checked, "error": error, "feasible": feasible,
-                                    **warned(on_check)},
+                                    **extra, **warned(on_check)},
                           fields_of(on_check))
             score = sign * checked[obj_label]
             if feasible and (best is None or score < best[0]):

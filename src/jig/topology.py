@@ -41,8 +41,10 @@ from .errors import ModelError
 from . import geometry as G
 from . import spline
 from .backends import AnalysisBackend, Evaluation
+from .bodies import Body
 from .correct import Design, Loop
-from .errorbars import check_twice, of_constraints, shown, verdict, worst_case
+from .errorbars import (buckling_data, buckling_rows, check_twice, keeps_buckling, least_buckling, of_constraints,
+                        shown, verdict, worst_case)
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
@@ -434,6 +436,13 @@ class GenerationResult:
             elif dropped:
                 rows.append(f"  [VIOLATED] load path: {dropped} loaded node(s) reach no support "
                             "through material")
+            row = self.checks[self.chosen_round] if self.checks and self.validation is None else {}
+            if row.get("pieces", 1) > 1:
+                rows.append(f"  [VIOLATED] one piece: the shape is in {row['pieces']} pieces, each held by its own "
+                            "support" + (f" ({', '.join(row['apart'])} apart from the rest)" if "apart" in row else "")
+                            + ".  Join them (a jig.KeepIn plate, say), or leave out the interfaces that carry nothing")
+            if row.get("loose_volume"):
+                rows.append(f"  LOOSE: {row['loose_volume']:.4g} mm^3 in pieces that touch no support")
             if self.checks:
                 rows += [f"  OUTSIDE ITS RANGE: {w}"
                          for w in self.checks[self.chosen_round].get("warnings", [])]
@@ -443,9 +452,11 @@ class GenerationResult:
                             "that touch each other nowhere, each held by its own support.  Join them (a "
                             "jig.KeepIn plate, say), or leave out the interfaces that carry nothing")
             rows += self.validation.buckling_rows(self.check_tol)
+        elif self.checks and self.checks[self.chosen_round].get("buckling"):
+            rows += buckling_rows(self.checks[self.chosen_round], self.check_tol)
         else:
             rows += unread_buckling_note(p, "it takes the body-fitted check (result.validate())")
-        rows += not_modelled_note(self.validation or self.final)
+        rows += not_modelled_note(self.validation or self.final, self._buckling_checked())
         for row in self.checks:
             rows.append(f"  round {row['round']} after {row['iterations']} iterations"
                         f"{' (returned)' if row['round'] == self.chosen_round else ''}: "
@@ -479,12 +490,17 @@ class GenerationResult:
                 "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
                 "chosen_round": self.chosen_round, "internal": self.internal,
                 "message": self.message, "history": self.history, "seconds": self.seconds,
-                "backend": self.backend, "not_modelled": not_modelled(self.validation or self.final),
+                "backend": self.backend, "not_modelled": not_modelled(self.validation or self.final, self._buckling_checked()),
                 **({"stage": self.stage} if self.stage else {}),
                 **({"validation": self.validation_data()} if self.validation is not None else {}),
                 **({"validation_failure": self.validation_failure}
                    if self.validation_failure else {}),
                 **({"print_check": self.print_check.to_dict()} if self.print_check is not None else {})}
+
+    def _buckling_checked(self) -> bool:
+        """Whether the voxel check, where it is the verdict, read the factors."""
+        b = (self.checks[self.chosen_round].get("buckling") or {}) if self.checks and self.validation is None else {}
+        return bool(b.get("factors")) and not b.get("not_checked")
 
     def validation_data(self) -> dict:
         """The body-fitted check as plain data, with ``feasible``: every
@@ -556,19 +572,32 @@ def _value(ev: Evaluation, label: str) -> float:
     return ev.peaks.get(label, ev.responses[label])
 
 
-def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | None = None) -> dict:
+def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | None = None,
+                least_factor: float = 1.0, interfaces=()) -> dict:
     """A shape check's verdict: the shape's values, how many loaded nodes
     reach no support through material (``Discretization.unsupported_loads``),
-    and ``feasible``: every constraint met within ``check_tol``, also if its
-    value is off by its error (``errorbars``), and every load
+    what it falls into (``Discretization.pieces``), its buckling factors,
+    and ``feasible``: every constraint met within ``check_tol``, and every
+    factor at least ``least_factor``, also if their values are off by their
+    errors (``errorbars``), in one piece, and every load
     carried to a support (and every heat source to a sink).  A shape that
-    drops a load fails whatever its numbers say."""
+    drops a load fails whatever its numbers say.  ``interfaces``: a Part's,
+    to name those on a piece of their own."""
     shape_vals = {k: _value(ev, k) for k in ev.responses}
-    unsupported = ev.discretization.unsupported_loads(ev.fields["rho"])
+    unsupported, pieces, extra = ev.discretization.unsupported_loads(ev.fields["rho"]), ev.discretization.pieces(), {}
+    if pieces is not None:
+        unsupported = max(unsupported, pieces.lost)
+        extra = {"pieces": pieces.held, "loose_volume": float(sum(pieces.loose))}
+        apart = [i.name for _, held, loaded, pts in pieces.others if held or loaded
+                 for i in interfaces if (s := i.solid()) is not None and (s.evaluate(pts) < 0).any()]
+        if apart:
+            extra["apart"] = list(dict.fromkeys(apart))
     worst = worst_case(constraints, shape_vals, errors)
-    feasible = unsupported == 0 and all(
-        over_limit(c, worst[c.response.label]) <= check_tol for c in constraints)
+    feasible = unsupported == 0 and extra.get("pieces", 1) <= 1 \
+        and keeps_buckling(least_buckling(ev), least_factor, check_tol) \
+        and all(over_limit(c, worst[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
+            **extra, **buckling_data(ev, least_factor),
             "error": of_constraints(constraints, errors),
             **warned(ev)}
 
@@ -615,7 +644,8 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
             emit.emit("note", {"level": "warning", "text": note})
         model = {c.response.label: _value(design.final, c.response.label) for c in part.constraints}
         row = {"round": len(rows), "iterations": len(history), "targets": list(targets),
-               "model": model, **judge_check(part.constraints, ev, check_tol, errors)}
+               "model": model, **judge_check(part.constraints, ev, check_tol, errors, part.min_buckling_factor,
+                                             part.interfaces)}
         rows.append(row)
         if emit.active:
             grid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", part.domain.symmetry)
@@ -623,6 +653,7 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
                                 "grid": grid, **({} if stage else {"level": design.level}),
                                 "targets": by_label(targets), "model": model, "shape": row["check"],
                                 "feasible": row["feasible"], "error": row["error"],
+                                **{k: row[k] for k in ("pieces", "loose_volume", "apart", "buckling") if k in row},
                                 "unsupported_loads": row["unsupported_loads"], **warned(ev)},
                       fields_of(ev))
 
@@ -636,7 +667,8 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
                 lambda d: body_fitted_check(part, d.shape, validate, d.rho if rho is None else rho,
                                             part.domain.voxel), announce, rows,
                 at_level if isinstance(part.objective, Minimize)
-                and isinstance(part.objective.response, (Mass, Volume)) else None)
+                and isinstance(part.objective.response, (Mass, Volume)) else None,
+                trim=not stage)        # the shape stage's optimizer has done it, and keeps more than the check asks
     best = loop.run(design, check_rounds, validate_rounds)
     if best.round != len(rows) - 1:
         best.message += f"; returning the design from check round {best.round}"
@@ -715,8 +747,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
              check_rounds: int = 3, refine_iters: int = 60, check_tol: float = 0.02,
              stress_regions: int = 8, verbose: bool = True, on_event=None,
              run_id: str | None = None,
-             optimizer: "str | Optimizer" = "mma", shape_stage: bool = False,
-             shape_iters: int = 60, shape_voxel: float | None = None,
+             optimizer: "str | Optimizer" = "mma", shape_stage: "bool | None" = None,
+             shape_iters: int = 30, shape_voxel: float | None = None,
              shape_spacing: float | None = None,
              validate: "bool | float" = True, validate_rounds: int = 2) -> GenerationResult:
     """Topology-optimize ``part``: one density variable per free voxel.
@@ -764,13 +796,15 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     changed.  ``jig.optimizers`` defines the protocol.  ``move`` is
     shorthand for the MMA option of that name.
 
-    **The shape stage** (``shape_stage=True``; off by default while it is
-    being validated) follows the density stage with ``jig.refine``: the
+    **The shape stage** (``shape_stage``; by default wherever there is a
+    ``check_voxel``, unless the part touches another elastic body) follows
+    the density stage with ``jig.refine``: the
     shape becomes a smooth B-spline level set (coefficients
     ``shape_spacing`` mm apart, default the voxel), optimized for
     ``shape_iters`` iterations with the finite-cell model on a
-    ``shape_voxel`` grid (default 1.5 mm, never finer than
-    ``check_voxel``).  The shape check then judges the spline shape, and
+    ``shape_voxel`` grid (default ``check_voxel``, the check's own model, but
+    no finer than half the density grid's voxel).
+    The shape check then judges the spline shape, and
     the density stage runs no checks of its own.
 
     **The body-fitted check** (``validate``, on by default: ``True`` for
@@ -815,6 +849,8 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
                     init=init, check_voxel=check_voxel, check_rounds=check_rounds,
                     refine_iters=refine_iters, check_tol=check_tol, stress_regions=stress_regions,
                     validate=validate_size, validate_rounds=validate_rounds)
+    if shape_stage is None:
+        shape_stage = check_voxel is not None and not any(isinstance(c.against, Body) for c in part.all_contacts())
     if shape_stage:
         settings["stage"] = dict(iters=shape_iters, voxel=shape_voxel, spacing=shape_spacing)
     try:

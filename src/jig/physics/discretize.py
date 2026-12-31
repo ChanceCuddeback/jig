@@ -19,6 +19,7 @@ explicit shape; both backends report it as the true peak of a
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -320,6 +321,22 @@ def past_domain(shape, values: dict, domain, spacing: float | None = None) -> li
     return ["the shape reaches past the domain, where it is not analysed but an exported mesh can "
             f"keep part of it: {'; '.join(found)}.  Enlarge the Domain, crop the shape to it, or name the "
             "face in Domain(cuts=...) if the cut is meant"]
+
+
+@dataclass
+class Pieces:
+    """What a shape falls into (``Discretization.pieces``).  ``held``: how
+    many pieces of the whole part something holds; more than one is no single
+    part.  ``lost``: loaded nodes on a piece that nothing holds.  ``others``:
+    ``(volume mm^3, held, loaded, its sample points)`` of all but the largest."""
+    held: int
+    lost: int
+    others: list
+
+    @property
+    def loose(self) -> list:
+        """The volumes (mm^3) of the pieces that nothing holds."""
+        return [v for v, held, _, _ in self.others if not held]
 
 
 class Discretization:
@@ -845,6 +862,14 @@ class Discretization:
             lost += self._lost_input(fill, "heat_input", self.load_paths["temperature"][1], solid)
         if not self.has_elasticity:
             return lost
+        held, loaded = self._held_and_loaded()
+        if "force_input" in self.inputs:
+            lost += self._lost_input(fill, "force_input", held, solid)
+        return lost + self.unreached(fill, loaded, held, solid)
+
+    def _held_and_loaded(self) -> tuple[np.ndarray, np.ndarray]:
+        """The nodes (n,) that something holds, other than the symmetry
+        plane, and those that a load acts on."""
         n = self.grid.n_nodes
         held = np.zeros(self.ndof, bool)
         held[self.fixed] = True
@@ -854,11 +879,42 @@ class Discretization:
         a = self.symmetry_axis
         if a is not None:
             held[3 * np.flatnonzero(self._on_plane()) + a] = False
-        loaded = np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
-        held = held.reshape(-1, 3).any(1)
-        if "force_input" in self.inputs:
-            lost += self._lost_input(fill, "force_input", held, solid)
-        return lost + self.unreached(fill, loaded, held, solid)
+        return held.reshape(-1, 3).any(1), np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
+
+    def pieces(self) -> "Pieces | None":
+        """What the shape last analysed falls into, read on its sub-cell
+        samples (theory §12.2): two sub-cells are joined when they share a
+        face.  The voxel model joins what shares a node, so it carries force
+        across any gap thinner than an element.  None without elasticity, or
+        before a shape was analysed."""
+        if self._sdf_memo is None or not self.has_elasticity:
+            return None
+        from scipy import ndimage
+        m, shape = self.cells, tuple(self.cells * int(k) for k in self.grid.shape)
+        at = tuple(np.floor((self.sub_points - np.asarray(self.grid.origin)) * m / self.grid.h).astype(int).T)
+        solid = np.zeros(shape, bool)
+        solid[at] = self._sdf_memo[2] < 0
+        label, count = ndimage.label(solid)
+        # A node is on the pieces that its eight sub-cells belong to.
+        i = np.rint((self.nodes - np.asarray(self.grid.origin)) * m / self.grid.h).astype(int)
+        padded = np.pad(label, 1)
+        round_node = np.stack([padded[tuple((i + 1 - np.array(o)).T)] for o in np.ndindex(2, 2, 2)], 1)   # (n, 8)
+        held, loaded = self._held_and_loaded()
+        holds, carries = np.zeros(count + 1, bool), np.zeros(count + 1, bool)
+        holds[round_node[held].ravel()] = True
+        carries[round_node[loaded].ravel()] = True
+        holds[0] = carries[0] = False
+        size = np.bincount(label.ravel(), minlength=count + 1) * (self.grid.h / m) ** 3
+        twice = np.ones(count + 1, int)
+        a = self.symmetry_axis
+        if a is not None:                    # what does not reach the plane is there twice
+            twice[1:] = 2
+            twice[np.unique(np.take(label, 0, axis=a))] = 1
+        order = np.argsort(-size[1:]) + 1
+        lost = int((loaded & ~(holds[round_node].any(1)) & (round_node > 0).any(1)).sum())
+        return Pieces(int(twice[holds].sum()), lost, [
+            (float(size[k] * twice[k]), bool(holds[k]), bool(carries[k]),
+             self.sub_points[label[at] == k]) for k in order[1:20]])
 
     def record_inputs(self, states: dict) -> None:
         """Keep what ``unsupported_loads`` needs of a run's ``INPUTS``."""
@@ -1089,6 +1145,7 @@ class Discretization:
         base = self.contact_base
         if self.alone and not any(f.size for f in fixed) and not springs.any() and not base.any() and not self.ties:
             raise ModelError("no supports: the structure is free to move")
+        self.fixed_by_supports = np.unique(np.concatenate(fixed))
         if a is not None:  # mirror plane: no normal displacement
             fixed.append(3 * np.flatnonzero(self._on_plane()) + a)
         held = np.unique(np.concatenate(fixed))

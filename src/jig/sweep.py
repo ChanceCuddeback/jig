@@ -48,7 +48,7 @@ from pathlib import Path
 
 from .errors import ModelError
 from .interfaces import Part
-from .errorbars import worst_case
+from .errorbars import stands, worst_case
 from .limits import over_limit
 from .responses import Maximize
 from .study import Study
@@ -199,19 +199,20 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
     for c in obj.constraints:
         lab = c.response.label
         violations[lab] = max(over_limit(c, worst[lab]), violations.get(lab, -float("inf")))
-    # A shape check that drops a load fails whatever its numbers say (the
-    # body-fitted check refuses such a shape outright).
-    load_path = not (isinstance(obj, Part) and result.validation is None and (
-        result.validation_failure
-        or (result.checks and result.checks[result.chosen_round].get("unsupported_loads"))))
-    # Only the body-fitted check sees buckling; a factor asked for needs it.
+    # A shape in two pieces, or that drops a load or buckles, fails whatever
+    # its numbers say (the body-fitted check refuses a dropped load outright).
     validation = result.validation if isinstance(obj, Part) else None
-    stands = validation.one_piece and validation.buckling_met(tol) if validation is not None else obj.min_buckling_factor <= 1
+    row = result.checks[result.chosen_round] if isinstance(obj, Part) and result.checks else {}
+    if validation is not None:
+        sound = validation.one_piece and validation.buckling_met(tol)
+    else:
+        looked = obj.min_buckling_factor <= 1 or bool((row.get("buckling") or {}).get("factors"))
+        sound = looked and stands(row, tol) and not (isinstance(obj, Part) and result.validation_failure)
     objective = obj.objective.response.label
     return {"objective": {"label": objective, "value": values[objective],
                           "sense": "max" if isinstance(obj.objective, Maximize) else "min"},
             "responses": values, "violations": violations,
-            "feasible": load_path and stands and all(v <= tol and k not in unread
+            "feasible": sound and all(v <= tol and k not in unread
                                           for k, v in violations.items()),
             "judged_on": judged_on}
 

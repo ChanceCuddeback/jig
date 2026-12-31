@@ -69,6 +69,13 @@ class Evaluation:
     #: Where the run left what its model is valid for, one sentence each: a
     #: physics outside its range, a shape that reaches past the domain.
     warnings: list = field(default_factory=list)
+    #: Load case -> its buckling factor (``inf``: no mode below
+    #: ``buckling.FACTOR_MAX``), or -> why there is none; both empty if the
+    #: run did not look.
+    buckling: dict = field(default_factory=dict)
+    buckling_unchecked: dict = field(default_factory=dict)
+    #: ... and how much less it may be (``errorbars.check_twice``).
+    buckling_error: dict = field(default_factory=dict)
 
     @property
     def rho(self) -> np.ndarray:

@@ -70,9 +70,10 @@ def critical_factor(model: TetElastic, stress: np.ndarray) -> float:
     return 1.0 / mu if mu > 0 else np.inf
 
 
-def _largest(apply, solve, n: int, floor: float) -> float:
+def _largest(apply, solve, n: int, floor: float, vector: bool = False):
     """The largest eigenvalue ``mu`` of ``G v = mu K v`` (``apply``: G v,
-    ``solve``: K^-1 r), or 0 if none exceeds ``floor``.
+    ``solve``: K^-1 r), or 0 if none exceeds ``floor``.  ``vector``: ``(mu, v)``
+    with ``v K v = 1``, or ``(0, None)``.
 
     Lanczos with full reorthogonalization, in K's inner product: beside each
     basis vector ``v_j`` its ``z_j = K v_j`` is kept, so K is never applied.
@@ -84,6 +85,8 @@ def _largest(apply, solve, n: int, floor: float) -> float:
     T = np.zeros((steps + 1, steps + 1))
     z = np.random.default_rng(0).standard_normal(n)
     v = solve(z)
+    if not v @ z > 0:
+        raise SolverError("the stiffness is not positive: something in the model is loose")
     beta = np.sqrt(v @ z)
     for j in range(steps):
         V[j], Z[j] = v / beta, z / beta
@@ -100,9 +103,7 @@ def _largest(apply, solve, n: int, floor: float) -> float:
             break
         done = beta <= 1e-13 * np.abs(w).max() or j + 1 == n     # the basis holds every mode there is
         if theta > floor and (r <= TOL * theta or done):
-            return float(theta)
-        if theta + r <= floor and (j + 1 >= MIN_STEPS or done):
-            return 0.0
-        if done:
-            return 0.0
+            return (float(theta), S[:, -1] @ V[:j + 1]) if vector else float(theta)
+        if done or (theta + r <= floor and j + 1 >= MIN_STEPS):
+            return (0.0, None) if vector else 0.0
     raise SolverError(f"the buckling eigenvalue did not converge in {steps} steps")

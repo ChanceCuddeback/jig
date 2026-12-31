@@ -26,27 +26,27 @@ _ROUND_OFF = 1e-6
 
 #: Ways a part can fail that jig has no model of, whatever the constraints
 #: say.  Every verdict on a loaded part names them.  Buckling has one, in the
-#: body-fitted check only: a verdict that rests on it leaves buckling out.
+#: checks: a verdict that rests on one leaves buckling out.
 NOT_MODELLED = ("buckling", "creep", "fatigue", "vibration")
 
 
-def not_modelled(ev) -> list[str]:
+def not_modelled(ev, buckling: bool = False) -> list[str]:
     """``NOT_MODELLED`` if ``ev`` analysed a loaded part, less buckling where
     ``ev`` checked it in every load case, else nothing (a study of heat alone
-    passes no judgement on strength)."""
-    checked = getattr(ev, "buckling", None) and not ev.buckling_unchecked
+    passes no judgement on strength).  ``buckling``: a check looked for it."""
+    checked = buckling or (ev.buckling and not ev.buckling_unchecked)
     return [n for n in NOT_MODELLED if not (checked and n == "buckling")] if "displacement" in ev.states else []
 
 
-def not_modelled_note(ev) -> list[str]:
+def not_modelled_note(ev, buckling: bool = False) -> list[str]:
     """That as a report's line: at most one."""
-    names = not_modelled(ev)
+    names = not_modelled(ev, buckling)
     if not names:
         return []
     if "buckling" not in names:
         return [f"  [NOT CHECKED] {', '.join(names)}: jig has no model of them"]
     return [f"  [NOT CHECKED] {', '.join(names)}: nothing here looked at them.  A slender member in "
-            "compression can buckle well below its stress limit; jig.validate checks that"]
+            "compression can buckle well below its stress limit; check_voxel and jig.validate check that"]
 
 
 def check_min_buckling_factor(owner) -> None:
