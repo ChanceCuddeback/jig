@@ -621,7 +621,7 @@ class TetElasticity:
         factors, unchecked = {}, {}
         for case, uc, thermal, found in zip(self.mm.cases, u, self.thermal, self.found):
             if found is not None:           # brace it by what still touches, as it now is
-                self.problem.rebase(self.points.base(found))
+                self.problem.rebase(self.points.base(found), 0.0)
             try:
                 factors[case] = critical_factor(self.model, self.model.gauss_stress(uc, thermal))
             except SolverError as e:

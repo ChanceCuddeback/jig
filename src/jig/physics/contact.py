@@ -151,9 +151,10 @@ class ContactProblem:
         self.all = points.base()
         self.rebase(self.all)
 
-    def rebase(self, base: np.ndarray) -> None:
-        """Factor again with ``base`` in place of the contacts."""
-        self.base = np.maximum(base, FLOOR * self.all)
+    def rebase(self, base: np.ndarray, floor: float = FLOOR) -> None:
+        """Factor again with ``base`` in place of the contacts, and ``floor``
+        of the full one where they let go."""
+        self.base = np.maximum(base, floor * self.all)
         self._P = None                       # let the old factor go first
         self._P = self.factor(self.base + self.springs)
 
