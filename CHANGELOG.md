@@ -13,14 +13,15 @@
 * **Bolts that pull.** `Spring(preload=)` is tightened before the load, and
   `BoltHole(contact=True)` holds its part by that pull on a `Contact` instead of
   gluing its face: prying, lifting and slip come out of the model, and
-  `tension()` is the bolt's real tension. The PLA bracket designed with glued
-  faces sags 1.012 mm on a real wall, over its 1 mm limit. Event schema 1.15.
+  `tension()` is the bolt's real tension. Event schema 1.15.
 * **Contact between two parts that both give.** `Contact(against=jig.Body(...))`:
   a second elastic body with its own material, supports, loads and mesh, in
   `optimize`, `generate` and the body-fitted check. Within 0.2% of CalculiX on
   meshes that do not match. `body.response(...)` reads displacement, reactions
   and stress off it, `BoltHole(through=body, nut=)` bolts the part to it, and
-  `Spring(anchor_on=, anchor=)` is the spring between two bodies. Event schema 1.16.
+  `Spring(anchor_on=, anchor=)` is the spring between two bodies. The PLA
+  bracket designed for a rigid wall sags 1.38 mm on a 6 mm PLA panel, past its
+  1 mm limit; designed for the panel, 0.96 mm at 55 g against 42 g. Event schema 1.16.
 * On the voxel grid a contact point no longer forms at an obstacle's sharp edge,
   past its face: a block overhanging a beam read 108 N of contact for 100 N of load.
 * The body-fitted check averages a region's displacement up to the region's

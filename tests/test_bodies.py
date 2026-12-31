@@ -172,7 +172,7 @@ def test_the_two_models_read_the_same_bodies():
     body = plate()
     s = bolted_arm(body, voxel=1.5, monitor=readings(body))
     a, b = s.evaluate(AT, backend="numpy").responses, jig.validate(s, AT, 2.0)
-    for k, tol in (("bolt", 0.03), ("plate.back", 0.03), ("sag", 0.1), ("plate.push", 0.1)):
+    for k, tol in (("bolt", 0.03), ("plate.back", 0.03), ("sag", 0.1), ("plate.push", 0.25)):     # a 4 um dent: 3 to 17% by mesh
         assert a[k] == pytest.approx(b.responses[k], rel=tol), k
     assert b.buckling[""] > 5 and b.unaveraged["plate.max_von_mises"] > 0
 
@@ -325,7 +325,11 @@ def test_a_part_is_generated_bolted_to_an_elastic_body():
                     constraints=[jig.Volume() <= 8000.0, stress <= 100.0], contacts=[jig.Contact("joint", base, friction=0.2)],
                     monitor=[bolt.tension(), jig.ContactForce("joint")])
     solid = part.to_study(G.Difference(B((0, 0, 0), (60, 20, 10)), bolt.void()))
-    r = solid.evaluate(gradients=False, backend="numpy").responses
+    an = solid.analysis("numpy")
+    mask, at = (an.discretization.mates["base"].stress_mask(4.0), an.discretization.mates["base"].centers)
+    under_nut = np.hypot(at[:, 0] - 30, at[:, 1] - 10) < 6
+    assert not mask[under_nut & (at[:, 2] < -3)].any() and mask[at[:, 0] == 16.25].any()
+    r = an.run({}, gradients=False).responses
     assert r["tension[b]"] - 100.0 == pytest.approx(r["contact_force[joint]"], rel=1e-6)
     pad.force = (0.0, 0.0, 200.0)
     r = part.to_study(solid.geometry).evaluate(gradients=False, backend="numpy").responses

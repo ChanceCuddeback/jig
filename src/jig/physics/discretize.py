@@ -706,6 +706,7 @@ class Discretization:
                 bc = [self.region_nodes(at, allow_mirrored=True) for s in self.study.supports
                       for at in (s.region, getattr(s, "sleeve", None)) if at is not None]
                 bc += [self.region_nodes(ld.region, allow_mirrored=True) for ld in self.study.loads]
+                bc += [np.flatnonzero(self.tied.reshape(-1, 3).any(1))]      # and bolts from another body
                 bc = np.unique(np.concatenate(bc))
                 if bc.size:
                     d, _ = cKDTree(self.nodes[bc]).query(self.centers)
@@ -1116,6 +1117,8 @@ class Discretization:
                 continue
             self.ties.append((i, k * w.sum(), (nodes, w / w.sum()), s.anchor_on.name, (there, wt / wt.sum())))
             self.tied[3 * nodes + i] = mate.tied[3 * there + i] = True
+            for key in [k for k in mate._region_cache if isinstance(k, tuple) and k[0] == "stress_mask"]:
+                del mate._region_cache[key]
             for c, case in enumerate(self.cases):
                 self.preload[c, 3 * nodes + i] += s.preload_in(case)[i] * w
                 mate.preload[c, 3 * there + i] -= s.preload_in(case)[i] * wt

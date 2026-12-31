@@ -693,7 +693,8 @@ class Part(Node):
         lo, hi = np.array(self.domain.lo), np.array(self.domain.hi)
         x = np.stack(np.meshgrid(*[np.linspace(a, b, 25) for a, b in zip(lo, hi)], indexing="ij"), -1).reshape(-1, 3)
         return [s for i in self.interfaces if (s := i.void()) is not None] + [
-            c.obstacle for c in self.all_contacts() if c.of is None and c.obstacle.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
+            c.obstacle for c in self.all_contacts()
+            if c.of is None and c.obstacle.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
 
     def all_contacts(self) -> list:
         return [c for i in self.interfaces for c in i.contacts()] + list(self.contacts)

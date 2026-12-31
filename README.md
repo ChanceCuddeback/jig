@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 905 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 925 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -1094,12 +1094,22 @@ body-fitted check's, at 2.5 mm, with contact:
 
 | Designed with | Mass | Bolts at 1500 N | Bolts at 750 N |
 |---|---|---|---|
-| bolt faces glued | 36.2 g | sag 1.012 mm, **fails** (its own check, glued: 0.977) | not run |
-| contact | 42.4 g | sag 0.835 mm, index 0.53 | slides: sag 6.7 mm, index 2.1, **fails** |
-| contact, both preloads as load cases | 44.1 g | sag 0.632 mm, index 0.55 | sag 0.663 mm |
+| bolt faces glued | 36.2 g | sag 0.993 mm, index 0.56: no margin left (its own check, glued: 0.964) | not run |
+| contact | 42.4 g | sag 0.830 mm, index 0.53 | slides: sag 6.7 mm, index 2.1, **fails** |
+| contact, both preloads as load cases | 44.1 g | sag 0.626 mm, index 0.54 | sag 0.657 mm |
 
 At 300 N per bolt nothing holds the part, and jig says so: friction carries
-160 N. None of these has met a physical test.
+160 N.
+
+The same bracket bolted through a second print, a 120 × 80 × 6 mm `PLA_FFF`
+panel that is held at its rim (body-fitted check at 2.9 to 3 mm):
+
+| Designed for | Mass | On the panel |
+|---|---|---|
+| a rigid wall | 42.3 g | sag 1.378 mm, **fails**; panel's index 0.32 |
+| the panel | 54.9 g | sag 0.960 mm, index 0.41; panel's index 0.22 |
+
+The second took 13 min on two cores. None of these has met a physical test.
 
 The maths is in [theory §3.10](docs/theory.md#310-contact-friction-and-preload)
 and [§3.11](docs/theory.md#311-contact-between-elastic-bodies).
