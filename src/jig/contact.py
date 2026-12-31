@@ -79,12 +79,15 @@ class ContactResponse(Response):
         """From the points' ``pressure`` (MPa), ``shear`` (P, 3) and ``area`` (mm^2)."""
         raise NotImplementedError
 
+    def index(self, names: list) -> int:
+        """Which of the study's contacts ``names`` it reads."""
+        if self.contact not in names:
+            raise ModelError(f"{self.label}: the study has no contact {self.contact!r}; it has {names}")
+        return names.index(self.contact)
+
     def check_body_fitted(self, mm) -> float:
         el = mm.solvers["displacement"]
-        k = [c.name for c in mm.study.contacts]
-        if self.contact not in k:
-            raise ModelError(f"{self.label}: the study has no contact {self.contact!r}; it has {k}")
-        here = el.points.which == k.index(self.contact)
+        here = el.points.which == self.index([c.name for c in mm.study.contacts])
         found = el.found[mm.case_rows(self)[0]]
         return self.read(found.pressure[here], found.shear[here], el.points.area[here])
 

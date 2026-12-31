@@ -271,6 +271,9 @@ class FreeBlockPattern:
         self.indptr = indptr.astype(np.int32)
         self.diag_dest = np.full(ndof, self.nnz, np.int32)
         self.diag_dest[new >= 0] = diag[new[new >= 0]]
+        #: Element matrices added to those of ``values``: (elements, (n, k, k)),
+        #: or None.  What a contact stiffens (``physics/contact.py``).
+        self.extra: tuple | None = None
 
     def values(self, entries: np.ndarray, diag: np.ndarray | None = None,
                weights: np.ndarray | None = None) -> np.ndarray:
@@ -285,6 +288,10 @@ class FreeBlockPattern:
                                              np.ascontiguousarray(entries, dtype=float), self.nnz)
         if diag is not None:
             data += np.bincount(self.diag_dest, weights=diag, minlength=self.nnz + 1)
+        if self.extra is not None:
+            els, ke = self.extra
+            data += np.bincount(self.dest.reshape(len(self.dest), -1)[els].ravel(), weights=ke.ravel(),
+                                minlength=self.nnz + 1)
         return data[:self.nnz]
 
     def csr(self, entries: np.ndarray, diag: np.ndarray | None = None,

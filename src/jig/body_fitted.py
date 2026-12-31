@@ -600,18 +600,19 @@ class TetElasticity:
         tightened springs (``physics/contact.py``)."""
         from .physics.contact import ContactProblem
 
-        def factor(k):
+        def factor(k, extra):
             if self.model is None:
-                self.model = TetElastic(self.mm.mesh, self.D, self.fixed, k, solver=self.mm.solver)
+                self.model = TetElastic(self.mm.mesh, self.D, self.fixed, k, solver=self.mm.solver, extra=extra)
             else:
-                self.model.refactor(k)
+                self.model.refactor(k, extra)
             return self.model.solve
         self.model = None
         self.problem = ContactProblem(factor, self.points, self.springs, self.mm.mesh.nodes, self.fixed)
         out = []
         for c, F in enumerate(self.total):
-            u, self.found[c], _ = self.problem.run(F, self.preload)
-            out.append(u)
+            path = self.problem.run(F, self.preload)
+            self.found[c] = path.found
+            out.append(path.u)
         return np.stack(out)
 
     def buckling(self, u: np.ndarray) -> tuple[dict, dict]:
@@ -621,7 +622,7 @@ class TetElasticity:
         factors, unchecked = {}, {}
         for case, uc, thermal, found in zip(self.mm.cases, u, self.thermal, self.found):
             if found is not None:           # brace it by what still touches, as it now is
-                self.problem.rebase(self.points.base(found), 0.0)
+                self.problem.rebase(self.points.stuck(found), 0.0)
             try:
                 factors[case] = critical_factor(self.model, self.model.gauss_stress(uc, thermal))
             except SolverError as e:
@@ -975,6 +976,8 @@ def contact_points(study, mm: MeshModel):
     centroid = mesh.nodes[mesh.tets[:, :4]].mean(1)                       # which way is out
     every, owner = boundary_faces(mesh)
     assert np.array_equal(every, faces)
+    # Each face's shape functions on its element's ten nodes.
+    place = (mesh.tets[owner][:, None, :] == faces[:, :, None]).argmax(2)             # (F, 6)
     side = np.sign(np.einsum("fqi,fqi->fq", out, x - centroid[owner][:, None]).sum(1))
     out = out * (side[:, None] / np.linalg.norm(out, axis=-1))[..., None]
     # How far the mesh's faces lie outside the shape they follow.
@@ -995,10 +998,12 @@ def contact_points(study, mm: MeshModel):
         P = f.size
         rows.append((csr_matrix((N[q].ravel(), (np.repeat(np.arange(P), 6), faces[f].ravel())),
                                 shape=(P, mesh.n_nodes)),
-                     dA[f, q], normal[f, q], gap[f, q], np.full(P, k), np.full(P, c.friction), np.full(P, i)))
+                     dA[f, q], normal[f, q], gap[f, q], np.full(P, k), np.full(P, c.friction), np.full(P, i),
+                     owner[f], np.einsum("pa,pab->pb", N[q], np.eye(10)[place[f]])))
     if not rows:                          # only tightened springs
-        rows = [(csr_matrix((0, mesh.n_nodes)), np.zeros(0), np.zeros((0, 3)), *[np.zeros(0)] * 4)]
-    return Points(vstack([r[0] for r in rows]).tocsr(), *(np.concatenate([r[j] for r in rows]) for j in range(1, 7)),
+        rows = [(csr_matrix((0, mesh.n_nodes)), np.zeros(0), np.zeros((0, 3)), *[np.zeros(0)] * 4, np.zeros(0, int),
+                 np.zeros((0, 10)))]
+    return Points(vstack([r[0] for r in rows]).tocsr(), *(np.concatenate([r[j] for r in rows]) for j in range(1, 9)),
                   size=mm.size)
 
 

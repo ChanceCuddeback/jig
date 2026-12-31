@@ -269,6 +269,7 @@ class LinearVoxel:
         self.ndof = per_node * grid.n_nodes
         self.fixed = np.zeros(0, int)
         self.springs = None
+        self.extra = None             # (elements, matrices) added to K, see sparse.FreeBlockPattern
         self.F = np.zeros(self.ndof)
         self.u = None
 
@@ -300,6 +301,7 @@ class LinearVoxel:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
             self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes,
                                        self.pardiso_start)
+        self._factor.pattern.extra = self.extra
         self._factor.factor(self.E * self.basis, self.springs, weights=scale)
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:

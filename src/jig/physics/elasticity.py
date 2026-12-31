@@ -59,6 +59,7 @@ class ElasticitySolver(PhysicsSolver):
         }
         for fem in self.fems.values():
             fem.set_bcs(disc.fixed, disc.F, disc.springs)
+        self.touching = Touching(self, disc) if disc.contact is not None else None
         self.expansion = thermal_expansion(physics, disc)
 
     def shapes(self):
@@ -66,10 +67,13 @@ class ElasticitySolver(PhysicsSolver):
 
     def solve(self, model, states):
         fem = self.fems[model.kind]
-        fem.factorize(model.scale)
         F = self.external(states)
         if self.expansion is not None:
             F = F + self.expansion.load(model.kind, model.scale, states["temperature"])
+        if self.touching is not None:
+            fem.u = self.touching.solve(fem, model, F)
+            return {"displacement": fem.u}
+        fem.factorize(model.scale)
         fem.u = fem.solve_rhs(F)
         return {"displacement": fem.u}
 
@@ -92,19 +96,78 @@ class ElasticitySolver(PhysicsSolver):
             out["force_input"] = np.zeros(g.shape)
         if not len(r_of):
             return out
-        lam = fem.solve_rhs(g[r_of, c_of])
+        if self.touching is not None:
+            lam, more = self.touching.vjp(fem, model, r_of, c_of, g)
+            dscale += more["scale"]
+            out["fill"] = more["fill"]
+        else:
+            lam = fem.solve_rhs(g[r_of, c_of])
         if "force_input" in out:
             out["force_input"][r_of, c_of] = lam
         for r in np.unique(r_of):
             rows = r_of == r
             c = c_of[rows]
-            dscale[r] = -fem.contract(lam[rows], u[c])
+            dscale[r] -= fem.contract(lam[rows], u[c])
             if self.expansion is not None:
                 ds, dT = self.expansion.load_vjp(model.kind, model.scale, states["temperature"][c],
                                                  lam[rows])
                 dscale[r] += ds
                 out["temperature"][r, c] = dT
         return out
+
+
+class Touching:
+    """Contacts and preloads on the voxel grid (``contact.py``, theory manual
+    §3.10): each load case's path, kept from one design to the next so that
+    the next starts from it."""
+
+    def __init__(self, solver: ElasticitySolver, disc):
+        self.disc, self.bare = disc, disc.contact.area.copy()
+        self.springs = np.zeros(disc.ndof) if disc.springs is None else disc.springs
+        self.paths, self.problem = {}, None
+
+    def weights(self, model) -> np.ndarray:
+        """The share of each point's area that has material: a shape's fill.
+        The density model needs none: its void is too soft to push with."""
+        return model.fill.ravel()[self.disc.contact.cell] if model.kind == "shape" else np.ones(self.bare.size)
+
+    def solve(self, fem, model, F) -> np.ndarray:
+        from .contact import ContactProblem
+        d, points = self.disc, self.disc.contact
+        points.area = self.bare * self.weights(model)
+
+        def factor(k, extra):
+            fem.springs, fem.extra = k, extra
+            fem.factorize(model.scale)
+            return fem.solve_rhs
+        before = self.paths.get(model.kind)
+        start = None if before is None else points.stuck(before[0].found)
+        self.problem = ContactProblem(factor, points, self.springs, d.nodes, d.fixed, start)
+        self.paths[model.kind] = [self.problem.run(f, d.preload, before and before[c]) for c, f in enumerate(F)]
+        return np.stack([p.u for p in self.paths[model.kind]])
+
+    def pressure(self, model, c: int, weight: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        """``sum weight p`` over the points of case ``c``, its partial by the
+        displacements, and the pressures (P,)."""
+        points, path = self.disc.contact, self.paths[model.kind][c]
+        p = path.found.pressure
+        pull = -(weight * points.kn * (path.found.gap <= 0))[:, None] * points.normal
+        return float(weight @ p), points.BT @ pull.ravel(), p
+
+    def vjp(self, fem, model, r_of, c_of, g):
+        lam, dscale = np.zeros((len(r_of), self.disc.ndof)), np.zeros((len(g),) + model.scale.shape)
+        dfill = np.zeros((len(g),) + model.fill.shape)
+        for c in np.unique(c_of):
+            path, at = self.paths[model.kind][c], np.flatnonzero(c_of == c)
+            lam[at], tight = self.problem.adjoint(path, g[r_of[at], c])
+            for k, i in enumerate(at):
+                r, l0 = r_of[i], None if tight is None else tight[k]
+                if l0 is not None:
+                    dscale[r] -= fem.contract(l0, path.tight)
+                if model.kind == "shape":
+                    np.add.at(dfill[r].reshape(-1), self.disc.contact.cell,
+                              self.bare * self.problem.by_area(path, lam[i], l0))
+        return lam, {"scale": dscale, "fill": dfill}
 
 
 def thermal_expansion(physics: Elasticity, disc) -> "ThermalExpansion | None":

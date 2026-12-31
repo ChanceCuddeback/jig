@@ -157,3 +157,73 @@ def test_a_contact_that_nothing_can_reach_is_refused():
     s.contacts = [jig.Contact("far", B((-9, -9, -30), (20, 20, -10)))]
     with pytest.raises(jig.ModelError, match="'far'.*no surface of the part lies within"):
         jig.validate(s, {}, 3.0)
+
+
+# -- on the voxel grid, with gradients -------------------------------------------------------------
+
+def bolted_arm(mu=0.3, preload=300.0, load=20.0, symmetry=None, voxel=3.0):
+    """An arm on a plate that one bolt holds to a wall."""
+    t, r = jig.Param("t", 5.3, bounds=(3, 8)), jig.Param("r", 3.1, bounds=(1, 5))
+    part = G.union(B((0, 0, 0), (t, 12, 36)), G.Capsule((2, 6, 30), (26, 6, 30), r), blend=2.0)
+    seat = jig.Region("seat", B((2.9, 2.9, 14.9), (3.1, 9.1, 18.1)))
+    tip = jig.Region("tip", B((23.9, 2.9, 26.9), (24.1, 9.1, 33.1)))
+    held = [] if mu else [jig.Fixed(jig.Region("foot", B((-0.1, -1, -1), (0.1, 13, 0.1))), "yz")]
+    return jig.Study(part, PLASTIC, jig.Domain((0, 0, 0), (30, 12, 36), voxel, symmetry=symmetry),
+                     [jig.Spring(seat, (2e4, 0, 0), preload=(-preload, 0, 0)), *held],
+                     [jig.Force(tip, (0, 0, -load))], jig.Minimize(jig.Mass()),
+                     contacts=[jig.Contact("wall", B((-20, -20, -20), (0, 40, 60)), friction=mu)],
+                     monitor=[jig.ContactForce("wall"), jig.ReactionForce(seat, (1, 0, 0), name="bolt"),
+                              jig.Displacement(tip, (0, 0, -1), name="sag"), jig.Compliance(),
+                              jig.MaxVonMises(ignore_near_bcs=3)])
+
+
+AT = {"t": 5.317, "r": 3.137}
+
+
+@pytest.mark.parametrize("mu, preload, load", [(0.3, 300.0, 20.0), (0.4, 60.0, 8.0), (0.15, 300.0, 30.0)])
+def test_shape_gradients_go_through_contact_friction_and_the_tightening(mu, preload, load):
+    """Some of the wall lets go and some of it slips; the last case is near
+    sliding off."""
+    an = bolted_arm(mu, preload, load).analysis("numpy")
+    e, h = an.run(AT), 1e-4
+    found = an.elastic.touching.paths["shape"][0].found
+    assert 0 < (found.gap <= 0).sum() < len(found.gap) and found.slips.any()
+    assert e.responses["contact_force[wall]"] == pytest.approx(e.responses["bolt"], rel=1e-6)
+    for i, n in enumerate(e.design):
+        up, down = (an.run({**AT, n: AT[n] + s * h}, gradients=False).responses for s in (1, -1))
+        for k, g in e.gradients.items():
+            fd = (up[k] - down[k]) / (2 * h)
+            assert g[i] == pytest.approx(fd, rel=2e-3, abs=2e-3 * abs(e.responses[k])), (k, n)
+
+
+def test_density_gradients_and_a_warm_start_agree():
+    an = bolted_arm().analysis("numpy")
+    rng = np.random.default_rng(0)
+    solid = an.run(AT, gradients=False).fields["rho"]
+    rho = 0.8 * solid + 0.15 + 0.05 * rng.random(solid.size)
+    e, d, h = an.run_density(rho), rng.standard_normal(solid.size) * (rho < 0.95), 2e-4
+    up, down = (an.run_density(rho + s * h * d, gradients=False).responses for s in (1, -1))
+    for k, g in e.gradients.items():
+        assert g @ d == pytest.approx((up[k] - down[k]) / (2 * h), rel=5e-3, abs=1e-6), k
+    fresh = bolted_arm().analysis("numpy").run_density(rho, gradients=False).responses
+    again = an.run_density(rho, gradients=False).responses
+    assert again == pytest.approx(fresh, rel=1e-6)
+
+
+def test_the_half_model_is_the_full_one():
+    full, half = (bolted_arm(symmetry=s, voxel=2.0).evaluate(AT, backend="numpy") for s in (None, "y"))
+    for k in ("contact_force[wall]", "bolt", "sag", "compliance"):
+        assert half.responses[k] == pytest.approx(full.responses[k], rel=1e-6)
+        np.testing.assert_allclose(half.gradients[k], full.gradients[k], rtol=1e-5)
+    one_sided = bolted_arm(symmetry="y")
+    one_sided.contacts = [jig.Contact("wall", B((-20, -20, -20), (0, 6, 60)), friction=0.3)]
+    with pytest.raises(jig.ModelError, match="mirror-symmetric"):
+        one_sided.evaluate(AT, backend="numpy")
+
+
+@needs_mesher
+def test_the_two_models_read_the_same_joint():
+    s = bolted_arm(voxel=1.5)
+    a, b = s.evaluate(AT, gradients=False, backend="numpy").responses, jig.validate(s, AT, 2.0).responses
+    assert a["bolt"] == pytest.approx(b["bolt"], rel=0.01)
+    assert a["sag"] == pytest.approx(b["sag"], rel=0.1)           # the seat's own give differs

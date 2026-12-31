@@ -34,6 +34,7 @@ from typing import Callable
 import numpy as np
 
 from .. import ad, kernels
+from ..contact import ContactForce, ContactPressure
 from ..expr import EvalContext
 from ..joints import JointResponse
 from ..ops import NUMPY_OPS, in_blocks
@@ -325,11 +326,12 @@ def _compliance(an, r):
     """Sum over the response's load cases of F_c . u_c (theory (7.2)), the
     work of the applied loads, the surface's pressures included.  Thermal
     strain adds to u but is not work of theirs, so with it u is no longer its
-    own adjoint; nor is it where the loads follow the shape."""
+    own adjoint; nor is it where the loads follow the shape, or something
+    touches or was tightened."""
     fem, k = an.fem, an.discretization.response_cases(r)
     u, F = fem.u[k], an.elastic.external(an.states)
     value = sum(F[c] @ fem.u[c] for c in k)
-    if an.elastic.expansion is not None or "force_input" in an.states:
+    if an.elastic.expansion is not None or "force_input" in an.states or an.elastic.touching:
         grads = {"displacement": an.state_rows("displacement", k, F[k] * an.sym_factor)}
         if "force_input" in an.states:
             grads["force_input"] = an.state_rows("force_input", k, u * an.sym_factor)
@@ -383,6 +385,29 @@ def _support_forces(an, c):
         grads["displacement"] = an.state_rows("displacement", [c], -fem.apply(l))
         return grads
     return F - fem.apply(u), partials
+
+
+@NumpyBackend.implements(ContactForce)
+@NumpyBackend.implements(ContactPressure)
+def _contact(an, r):
+    """The pressures of one contact in one load case: their integral, or the
+    highest (whose partials are those of the point it is at)."""
+    d, touching = an.discretization, an.elastic.touching
+    names, c = [k.name for k in an.study.contacts], d.response_cases(r)[0]
+    here = d.contact.which == r.index(names)
+    if isinstance(r, ContactForce):
+        weight = d.contact.area * here * an.sym_factor
+    else:
+        p = touching.paths[an.model.kind][c].found.pressure * (d.contact.area > 0)
+        weight = np.zeros(len(p))
+        weight[np.argmax(np.where(here, p, -1.0))] = 1.0
+    value, by_u, by_point = touching.pressure(an.model, c, weight)
+    grads = {"displacement": an.state_rows("displacement", [c], by_u)}
+    if isinstance(r, ContactForce) and an.model.kind == "shape":
+        fill = np.zeros(an.model.fill.shape)
+        np.add.at(fill.reshape(-1), d.contact.cell, touching.bare * by_point * here * an.sym_factor)
+        grads["fill"] = fill
+    return value, grads, None
 
 
 @NumpyBackend.implements(JointResponse)

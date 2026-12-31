@@ -295,7 +295,7 @@ class TetElastic:
     CHUNK = 20_000      # elements per block when forming element matrices
 
     def __init__(self, mesh: TetMesh, D: np.ndarray, fixed: np.ndarray,
-                 springs: np.ndarray | None = None, solver: str | None = None):
+                 springs: np.ndarray | None = None, solver: str | None = None, extra: tuple | None = None):
         self.mesh, self.D = mesh, np.asarray(D, float)
         self.ndof = 3 * mesh.n_nodes
         self.fixed = np.unique(np.asarray(fixed, np.int64))
@@ -309,11 +309,13 @@ class TetElastic:
         self.solver = resolve_solver(solver)
         self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, None,
                                    pardiso_start_mode())
-        self.refactor(self.springs)
+        self.refactor(self.springs, extra)
 
-    def refactor(self, springs: np.ndarray | None) -> None:
-        """Factor again with other ``springs``."""
+    def refactor(self, springs: np.ndarray | None, extra: tuple | None = None) -> None:
+        """Factor again with other ``springs``, and ``extra`` element matrices
+        added (``sparse.FreeBlockPattern``)."""
         self.springs = springs
+        self._factor.pattern.extra = extra
         entries = np.concatenate([
             element_stiffness(self.mesh, self.D, slice(i, i + self.CHUNK)).ravel()
             for i in range(0, self.mesh.n_elements, self.CHUNK)])
