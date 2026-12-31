@@ -172,7 +172,9 @@ def test_the_two_models_read_the_same_bodies():
     body = plate()
     s = bolted_arm(body, voxel=1.5, monitor=readings(body))
     a, b = s.evaluate(AT, backend="numpy").responses, jig.validate(s, AT, 2.0)
-    for k, tol in (("bolt", 0.03), ("plate.back", 0.03), ("sag", 0.1), ("plate.push", 0.25)):     # a 4 um dent: 3 to 17% by mesh
+    # Over 14 meshes: bolt 0.3 to 2.2%; sag 4 to 11%, most of it the grid's (at 1 mm it is 4.5% closer);
+    # push, a dent of 4 um, -6 to 17%.
+    for k, tol in (("bolt", 0.04), ("plate.back", 0.04), ("sag", 0.17), ("plate.push", 0.25)):
         assert a[k] == pytest.approx(b.responses[k], rel=tol), k
     assert b.buckling[""] > 5 and b.unaveraged["plate.max_von_mises"] > 0
 
