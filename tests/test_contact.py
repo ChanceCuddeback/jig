@@ -162,6 +162,12 @@ def test_a_column_that_only_leans_on_a_wall_buckles_as_if_it_were_not_there():
     assert factor(0.0, -5.0) > 3 * euler
 
 
+@needs_mesher
+def test_a_part_about_to_slide_is_not_said_to_buckle():
+    """Every point slides, but still resists across its slide."""
+    assert jig.validate(pushed_cube(299.0), {}, 3.0).buckling[""] > 5
+
+
 # -- declarations ----------------------------------------------------------------------------------
 
 def test_contacts_are_declared_saved_and_refused():

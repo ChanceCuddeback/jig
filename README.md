@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 878 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 905 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -1067,7 +1067,22 @@ What to know:
 * The voxel grid takes the part to fit the obstacle. Clearance and
   interference (a press fit) show only in the body-fitted check.
 * Small sliding, one step per load case: loads that come and go are not followed.
-* An analysis with contact costs several times one without.
+* It is slower: the bracket below took 21 min on two cores that also ran other
+  work, against 2 min with its faces glued.
+
+**What it changed.** The generative bracket in `PLA_FFF`, 300 N at its tip, on
+four M6 bolts with washers at 1500 N, friction 0.2 / 1.5, a 5 mm grid checked at
+2.5 mm, limits 1 mm of sag and a failure index of 0.667. Every number is the
+body-fitted check's, at 2.5 mm, with contact:
+
+| Designed with | Mass | Bolts at 1500 N | Bolts at 750 N |
+|---|---|---|---|
+| bolt faces glued | 36.2 g | sag 1.012 mm, **fails** (its own check, glued: 0.977) | not run |
+| contact | 42.4 g | sag 0.835 mm, index 0.53 | slides: sag 6.7 mm, index 2.1, **fails** |
+| contact, both preloads as load cases | 44.1 g | sag 0.632 mm, index 0.55 | sag 0.663 mm |
+
+At 300 N per bolt nothing holds the part, and jig says so: friction carries
+160 N. None of these has met a physical test.
 
 The maths is in [theory §3.10](docs/theory.md#310-contact-friction-and-preload).
 

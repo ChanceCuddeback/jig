@@ -3385,6 +3385,11 @@ solve has both kinds. The pins of §11.3 must not brace it, so only the
 rigid motions that the supports leave free are pinned. A column thin across
 the plane read 4 times its factor with all three pins.
 
+**Contact.** Contacts brace the part with the symmetric part of their stiffness
+$\mathbf C$ (3.14) as it is under the load: a point that has let go gives
+none, and one that slides resists pressing and moves across its slide, not
+along it. Contacts that a buckle would open or close are not followed.
+
 **Verdict.** The factor must be at least `min_buckling_factor` of the
 `Part` or `Study`, within `check_tol`, and never below 1. The default is
 1: the part does not collapse under its load. It is a condition on the

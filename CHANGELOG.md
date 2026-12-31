@@ -13,7 +13,8 @@
 * **Bolts that pull.** `Spring(preload=)` is tightened before the load, and
   `BoltHole(contact=True)` holds its part by that pull on a `Contact` instead of
   gluing its face: prying, lifting and slip come out of the model, and
-  `tension()` is the bolt's real tension. Event schema 1.15.
+  `tension()` is the bolt's real tension. The PLA bracket designed with glued
+  faces sags 1.012 mm on a real wall, over its 1 mm limit. Event schema 1.15.
 * On the body-fitted mesh a `Spring` now pulls through the middle of its
   region: faces that the region's edge crosses count with the part inside.
   On a 3 mm mesh a bolt's pull was up to 2 mm off its axis, and a lever's

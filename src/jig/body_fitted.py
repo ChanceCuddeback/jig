@@ -553,7 +553,7 @@ class TetElasticity:
                 fixed.append(3 * nodes + AXES[ax])
         fixed = np.unique(np.concatenate(fixed))
         self.points = contact_points(study, mm) if study.nonlinear else None
-        self.found = [None] * len(mm.cases)
+        self.found, self.brace = [None] * len(mm.cases), [None] * len(mm.cases)
         base = self.points.base() if self.points else np.zeros(ndof)
         self.plane_dofs = _symmetry_holds(study, mesh, mm.size, np.union1d(fixed, np.flatnonzero(springs + base)))
         fixed = np.union1d(fixed, self.plane_dofs)
@@ -645,6 +645,8 @@ class TetElasticity:
         for c, F in enumerate(self.total):
             path = self.problem.run(F, self.preload[c])
             self.found[c] = path.found
+            # What a small move meets now: a point that slides still resists across its slide.
+            self.brace[c] = self.points.symmetric(self.points.law(path.u, path.old)[1])
             out.append(path.u)
         return np.stack(out)
 
@@ -653,9 +655,9 @@ class TetElasticity:
         the factor scales all the stress of the case, thermal stress too."""
         from .physics.buckling import critical_factor
         factors, unchecked = {}, {}
-        for case, uc, thermal, found in zip(self.mm.cases, u, self.thermal, self.found):
-            if found is not None:           # brace it by what still touches, as it now is
-                self.problem.rebase(self.points.stuck(found), 0.0)
+        for case, uc, thermal, brace in zip(self.mm.cases, u, self.thermal, self.brace):
+            if brace is not None:           # by what still touches, as it now is
+                self.problem.rebase(brace, 0.0)
             try:
                 factors[case] = critical_factor(self.model, self.model.gauss_stress(uc, thermal))
             except SolverError as e:

@@ -205,7 +205,8 @@ class Path:
 class ContactProblem:
     """``factor(k, extra)`` factors ``P = K + diag(k) + `` the element matrices
     ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones;
-    ``apply(u)`` is ``K u``; ``springs`` (ndof,) the real ones; ``nodes`` (n, 3) and the ``fixed`` DOFs, to tell when nothing holds the part."""
+    ``apply(u)`` is ``K u``; ``springs`` (ndof,) the real ones; ``nodes`` (n, 3)
+    and the ``fixed`` DOFs, to tell when nothing holds the part."""
 
     def __init__(self, factor, apply, points: Points, springs: np.ndarray, nodes: np.ndarray, fixed: np.ndarray,
                  base: np.ndarray | None = None):
