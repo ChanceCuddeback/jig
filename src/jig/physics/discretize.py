@@ -1028,15 +1028,24 @@ class Discretization:
         readable, counted, idx, el, xi, slivers = surf
         Q = self.xi_sub.shape[0]
         u, quad = self._corrected(slivers, u)
-        ue = u[self.edof]
-        sig = np.einsum("ei,qai->eqa", ue, self.DB_sub).reshape(-1, 6)
+        # Only the elements that are read, numbered among themselves.
+        on = np.flatnonzero(readable & counted.reshape(-1, Q).any(axis=1))
+        number = np.full(len(readable), -1)
+        number[on] = np.arange(on.size)
+        if idx.size:
+            use = number[el] >= 0
+            el, xi = number[el[use]], xi[use]
+            idx = el * Q + idx[use] % Q
+        ue = u[self.edof[on]]
+        sig = np.tensordot(ue, self.DB_sub, ([1], [2])).reshape(-1, 6)
         if idx.size:
             sig[idx] = stress_at(ue[el], xi, self.grid.h, self.D0)
         if slivers.els.size:
-            at = (slivers.els[:, None] * Q + np.arange(Q)).ravel()
+            at = (number[slivers.els][:, None] * Q + np.arange(Q)).ravel()
             sig[at] += slivers.strain(quad, slivers.points).reshape(-1, 6) @ self.D0.T
 
         def at_points(nodal):                       # (Ne, 8) at the samples, moved as they are
+            nodal = nodal[on]
             at = (nodal @ shape_functions(self.xi_sub).T).ravel()
             if idx.size:
                 at[idx] = np.einsum("na,na->n", shape_functions(xi), nodal[el])
@@ -1046,8 +1055,10 @@ class Discretization:
         vm = measure.value(sig, floor=0.0)
         if hot is not None:
             vm /= hot[1].strength_factor(at_points(np.asarray(hot[0])[self.element_nodes]))
-        vm *= counted
-        return vm.reshape(-1, Q).max(axis=1) * readable
+        vm *= counted.reshape(-1, Q)[on].ravel()
+        peak = np.zeros(len(readable))
+        peak[on] = vm.reshape(-1, Q).max(axis=1, initial=0.0)
+        return peak
 
     # -- supports and loads ------------------------------------------------------
     def _boundary_conditions(self):

@@ -318,6 +318,7 @@ class NumpyAnalysis(Analysis):
         d = self.discretization
         phi = np.asarray(phi, float)
         model, (da_dphi, dws_dphi) = self.sdf_model(phi)
+        d.remember_sdf(geometry, {}, phi)
         out, fields = self._physics(model, {}, gradients, geometry=geometry)
         Ne, Q = model.scale.shape
 

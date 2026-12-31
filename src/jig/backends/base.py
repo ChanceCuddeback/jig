@@ -161,13 +161,16 @@ class Analysis(ABC):
         from ..physics.fem import VON_MISES
         from ..responses import StressResponse
         d, peaks, fields = self.discretization, {}, {"von_mises": vm_cases.max(axis=0)}
+        read = {(id(VON_MISES), id(None)): vm_cases}        # the regions of one limit share a measure
         for r in self.study.responses():
             if isinstance(r, StressResponse):
                 m = self.stress_measures[r.label]
                 hot = self.hot_strength.get(r.label)
-                field = vm_cases if m is VON_MISES else d.surface_stress(
-                    geometry, values, u, fill, m, thermal,
-                    None if hot is None else (np.asarray(temperature), hot))
+                field = read.get((id(m), id(hot)))
+                if field is None:
+                    field = read[id(m), id(hot)] = d.surface_stress(
+                        geometry, values, u, fill, m, thermal,
+                        None if hot is None else (np.asarray(temperature), hot))
                 keep = d.stress_mask(r.ignore_near_bcs, r.within)
                 peaks[r.label] = float(np.max(keep * field[d.response_cases(r)]))
                 if r.label == self.index_label:
@@ -182,7 +185,15 @@ class Analysis(ABC):
         # Every failure index is the same measure; the first one gives the field.
         self.index_label = next((r.label for r in stress if isinstance(r, MaxFailureIndex)), None)
         self.aggregate_bases = {r.label: r.aggregate_base(self.study) for r in peaks}
-        self.stress_measures = {r.label: self.discretization.stress_measure(r) for r in stress}
+        self.stress_measures, seen = {}, []
+        for r in stress:                    # equal measures as one object
+            m = self.discretization.stress_measure(r)
+            same = next((k for k in seen if np.array_equal(k.M, m.M) and (
+                (k.m is None and m.m is None) or (k.m is not None and m.m is not None
+                                                  and np.array_equal(k.m, m.m)))), None)
+            self.stress_measures[r.label] = m if same is None else same
+            if same is None:
+                seen.append(m)
         # label -> the Thermal whose strength table it is judged with
         self.hot_strength, self._cold_strength = {}, []
         if any("temperature" in p.provides for p in self.discretization.physics):
