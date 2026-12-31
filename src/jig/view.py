@@ -418,9 +418,17 @@ class RunView:
             rows.append("targets: " + ", ".join(f"{k} {_fmt(v)}" for k, v in self.targets.items()))
         return "\n".join(rows)
 
+    def _check_verdict(self, d: dict) -> str:
+        if d["feasible"]:
+            return "meets the limits"
+        tol = self.start["settings"].get("check_tol", 0.02)
+        met = all((d["shape"][c["label"]] - c["limit"]) * (1 if c["sense"] == "<=" else -1)
+                  <= tol * (abs(c["limit"]) or 1.0) for c in self.start["constraints"])
+        return "too close to a limit to be sure" if met and not d.get("unsupported_loads") else "VIOLATES a limit"
+
     def _check_title(self) -> str:
         d = self.check.data
-        verdict = "meets the limits" if d["feasible"] else "VIOLATES a limit"
+        verdict = self._check_verdict(d)
         chosen = (self.finished.data.get("result") or {}).get("chosen_round") \
             if self.finished is not None else None
         returned = ", the returned design" if chosen == d["round"] else ""
@@ -446,7 +454,7 @@ class RunView:
         if self.check is not None:
             c = self.check.data
             rows.append(f"shape check {c['round']} ({c['voxel']:g} mm): "
-                        + ("meets the limits" if c["feasible"] else "VIOLATES a limit"))
+                        + self._check_verdict(c))
         return "\n".join(rows)
 
     def _update_chart(self):

@@ -155,6 +155,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\hat{\mathbf b},\ \psi_{\text{oh}}$ | Build direction of a print; overhang angle of a surface, from the vertical (9.5) |
 | $\xi_e,\ s_e,\ \mathcal N_e$ | Printed density of a voxel, how well it is held up, and the five voxels that hold it up (§9.6; unrelated to the natural coordinates $\boldsymbol\xi$) |
 | $P_\xi,\ Q_\xi,\ c_\xi$ | Constants of the AM filter's smooth maximum and minimum (9.6), (9.7) |
+| $\Delta_i,\ t$ | Error of a voxel check's value of $g_i$, and the least thickness of the part's members (12.4) |
 | $\mathcal S_\downarrow,\ U$ | Required solids that generated material has to hold up, and their shortfall (9.9) |
 
 ---
@@ -817,6 +818,13 @@ $$
 
 is solved for $\mathbf x = \mathbf u_S$ by GMRES (Saad & Schultz 1986), one solve per
 iteration, and $\mathbf P_{\text f}$ is factored again when that takes more than 40.
+Once it has taken half as many solves as $S$ has unknowns, or did for the last
+design, the block $(\mathbf P_{\text f}^{-1})_{SS}$ is solved for whole instead
+(static condensation). (3.14) is then a dense system of the size of $S$, solved
+exactly for every state of the contacts and every adjoint without another
+factor. On the design grid of a bracket $S$ has a few hundred unknowns.
+Where the dense matrix's reciprocal condition number is below $10^{-11}$ GMRES
+takes over again.
 Where every point slides at once Newton can lose its way. The fallback holds
 friction's limit at $\mu_{\text f}$ times the last pressure. Equilibrium is then
 the least of a convex energy, which Newton steps with an exact line search
@@ -1159,6 +1167,18 @@ $$
 
 This separation of geometry (fields) from physics (field partials) is the
 architectural core: the physics never sees $\boldsymbol\theta$.
+
+**What is left out.** An element none of whose stress samples has a weight
+$\omega$ above $10^{-3}$ holds no material: it leaves the system, and with it the
+nodes that only such elements touch, which are at rest. Its stress is not
+sampled either and its partials are 0. The test is on $\omega$ and not on
+$\mathbf v$, because an element that is almost empty can still have its stress
+read, which would be far off without its stiffness. Elements where a load, a
+spring or a preload acts, and no other element holds, stay in with $\epsilon$, so
+that a load on nothing shows as a huge displacement. Next to $\epsilon = 10^{-6}$ the
+omission changes a response by less than $2\times10^{-4}$, and on a generated
+bracket it leaves a quarter to a third of the unknowns. The density model keeps every
+element: its gradient in the void is what grows material there.
 
 ### 5.5 Inclusions
 
@@ -3503,7 +3523,9 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
 `generate` repeats the following for rounds $t = 0, 1, \dots, n_{\text{rounds}}$:
 
 1. Extract $\Omega_\tau$ (§11) and analyse it with model A at $h_c$, which
-   gives $g^A_i$ with the recovered stress peak (8.5).
+   gives a value with the recovered stress peak (8.5), and at $2h_c$, which gives
+   that value's error $\Delta_i$ (12.4). From here on $g^A_i$ is the value moved
+   by its error towards the limit, value $+\ \sigma_i\Delta_i$.
 2. Record the round. Mark it feasible if every constraint has violation
    $v_i = \sigma_i(g^A_i - \bar g_i)/|\bar g_i| \le t_{\text{check}}$
    and every load reaches a support. A zero limit has no fraction to take:
@@ -3552,16 +3574,62 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    vanishes as in (10.0) it means $\sigma_i(\hat g_i - g_i^B) \le 0.2\,\bar s_i$.
 4. If no target moved, or this was the last round, stop. Otherwise reset the
    MMA history and run `refine_iters` (60) more iterations at the current
-   $\beta$.
+   $\beta$, always from the best design so far. That is the feasible one with the
+   least objective, or while none is feasible the one whose largest $v_i$ is
+   least. A round that comes out worse than it is undone: the targets
+   go back to that design's, and the next round moves them half as far as (12.2)
+   and (12.3) ask, then a quarter. Below that, or after a feasible round that
+   gained less than 0.5% of the objective, stop.
+5. If the objective is mass or volume, land the best design on its limits by the
+   level $\tau$ alone. A higher $\tau$ leaves less material, and $\tau$ takes a check
+   to try and no optimizing. From the level of the volume match (11.3) it moves by
+   0.01, 0.02, … (at most 0.08) towards less material if the design is
+   feasible, else towards more, until the largest $v_i$ changes sign, and is then
+   bisected, four checks in all. Only a design with every $v_i \le 0$ replaces a
+   feasible one: $t_{\text{check}}$ forgives, and is not something to aim at. The
+   offset from the volume match is kept in the rounds of §12.3.
 
 `generate` and the shape stage take the slack branch only in a round whose
 shape is feasible: loosening one limit while another is violated undid the
 correction, and a stress went 0.87, 1.44, 0.46, 1.15 times its strength over
 four rounds.
 
-The best feasible round by objective goes on to §12.3. If no round was
-feasible, it is the one whose largest $v_i$ is least (over $\bar s_i$ for a zero
-limit). `optimize` applies the same update to its parametric designs (§10.2),
+**The check's error.** With $g_i(h_c)$ and $g_i(2h_c)$ the values on the two grids
+and $t$ the least thickness of the part's members (`Process.min_feature` or
+`min_thickness`, at least $1.5h$),
+
+$$
+\Delta_i =
+\begin{cases}
+\max\bigl(\tfrac13|g_i(h_c) - g_i(2h_c)|,\ \min(6\,h_c^2/t^2,\ \tfrac14)\,|g_i(h_c)|\bigr) & \text{a peak stress of a generated shape}\\[1mm]
+\tfrac13\,|g_i(h_c) - g_i(2h_c)| & \text{any other response.}
+\end{cases}
+\tag{12.4}
+$$
+
+The third is Richardson's estimate for an error that falls as $h^2$. For the
+peak stress of a generated shape it is not enough. Where the grid's planes cut a
+notch moves the peak as much as the voxel size does, and two grids can agree by
+luck. On four generated PLA brackets ($t = 12.5$ mm) at $h_c$ = 2.5, 1.875 and
+1.25 mm, against the mean of the finest grids and the tetrahedra, even the whole
+difference covered the error in only 6 of 12 cases and was twice more than 13
+times too small. The floor is fitted to those four brackets: with it 11 of 12
+are covered, and the other reads 24.4% low where the floor allows 24.0%. It is a
+rule from few shapes, not a bound.
+A parametric part's fillets are smoother: two designs of `examples/bracket` at
+$h_c = 2.5$ mm were within 5% and 1% of finer grids (to 1.25 mm), where the third
+gives 18% and 7%, and the whole difference would have made the part a quarter
+heavier for nothing.
+For the deflection the difference covered 11 of 12, and the other was 0.1%
+off. Where the part does not hold together at $2h_c$, or a region is lost there,
+only the floor is left, the run says so, and other responses are judged by
+their value alone. `optimize` knows no $t$, so it has no floor.
+
+A constraint that its value meets, but not its value and error together,
+is reported as `UNSURE`, and the design is not feasible.
+
+The best round goes on to §12.3 (violations of a zero limit are compared over
+$\bar s_i$). `optimize` applies the same update to its parametric designs (§10.2),
 with the slack branch in every round, and returns its last design if none is
 feasible; all three call `retarget`.
 
@@ -3866,7 +3934,7 @@ tetrahedra unless the table says otherwise):
 |---|---|---|---|
 | Block pressed on a floor, then pulled at one end until 29 to 45% of the points slide and up to 57% let go | 10 × 3 × 4 boxes of tetrahedra | displacement within 0.1% of the largest | CalculiX 2.24, face-to-face contact, the same mesh, stiffness, friction and two steps |
 | Block on a soft bed, load off centre by 0, 0.1, 0.25 and 0.33 of its length | $h_t = 4$ mm | peak pressure 0, −0.6, −1.0, −1.8% | statics (no tension) |
-| Cylinder on a plane, peak pressure at one point | $h_t = 0.6$ mm, contact 1.8 mm wide | +0.9 to +10%, median +2%, over 11 random meshes | Hertz |
+| Cylinder on a plane, peak pressure at one point | $h_t = 0.6$ mm, contact 1.8 mm wide | -2 to +15% over 19 random meshes, median +2% over the first 11 | Hertz |
 | Pin too big for its hole | | −2.1, −1.4% | Lamé |
 | Tightened bolt, joint closed and open | | within 1% | joint diagram |
 | Lever: a strap pulled at its end, its bolt in the middle, pivoting on the far edge | $h_t = 3$ mm, four meshes; voxels, $h = 2.5$ mm | bolt tension −0.9 to −1.0%; −0.7% | twice the pull |
@@ -4266,6 +4334,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | GCMMA (§10.4) | `mma.py` `GCMMA` | Svanberg 2007 | Adapted, kept and documented: a candidate is accepted when the shortfall is within $10^{-7}(1 + \lvert f(\hat{\mathbf x})\rvert)$, where Svanberg 2007 states the exact test $\tilde f_i \ge f_i$; the tolerance keeps rounding from holding the inner loop | The same cantilever |
 | Optimality criteria (§10.3) | `OCOptimizer` | Andreassen et al. 2011 (top88) | Adapted, kept and documented: a variable at 0 can grow again ($\max(z, 10^{-3})$, where top88's stays at 0); bisection on the linearized constraint (10.4), which is top88's when the constraint is linear (density filter, no projection) and is needed once projection makes it nonlinear | One step against top88's update with the density filter |
 | Check and correct (12.2), §12.3 | `retarget`, `correct.Loop` | none | jig's own | `test_generative.py`, `test_events.py`, `test_correct.py` |
+| Error of a voxel check (12.4) | `errorbars.check_twice` | textbook (Richardson's extrapolation) | Adapted: used as an error bar, not to extrapolate; the floor for stress is jig's own | `test_errorbars.py`; four brackets, §12.2 |
 | Reinitialization of a generated shape (11.1b) | `spline.redistance_samples` | Osher & Fedkiw 2003 (signed distance by reinitialization); Sethian 1999 (crossings along grid lines); Maurer, Qi & Raghavan 2003 (exact EDT, SciPy) | Standard: first-order distance next to the surface, capped at the interpolated crossing; exact distance transform elsewhere | Scaled sphere to $h/2$ (to $0.01h$ next to the surface); a thin ridge keeps its width; a grey gap reads far outside |
 | Load path of a shape check (§12.2) | `Discretization.unsupported_loads` | none | jig's own: connected components of the elements $\ge 5\%$ full | A cut beam, whole and half model; the two-piece cantilever |
 | Marching cubes (§11.1) | `contour.marching_cubes` | Lewiner et al. 2003; Lorensen & Cline 1987 | Standard (scikit-image) | `test_surfaces.py` |
@@ -4277,7 +4346,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
 | Joint checks (9.1b), (9.1c) | `joints.py` `BoltStress`, `PreloadNeeded` | textbook statics, in the manner of VDI 2230 (which was not consulted for them) | Adapted: slip as a preload needed, `safety` on the load; $\chi$ from Tome 2000, $\mu_{\text f}$ assumed | `test_joints.py`, by statics |
 | Contact by penalty, Coulomb friction with an elastic stick (3.11), (3.12) | `physics/contact.py` `Points.law` | Wriggers 2006 | Standard; the voxel grid's points at the obstacle (sub-cells just outside it) are jig's own | CalculiX's face-to-face contact, Hertz, Lamé |
-| Contact solved on the touching unknowns by GMRES (3.14) | `ContactProblem`, `gmres` | Saad & Schultz 1986 | GMRES is standard, without restarts; when to factor again is jig's own | The same tests |
+| Contact solved on the touching unknowns by GMRES or condensed (3.14) | `ContactProblem`, `gmres`, `ContactProblem.direct` | Saad & Schultz 1986; static condensation: textbook | GMRES is standard, without restarts; when to factor again and when to condense is jig's own | The same tests; the condensed solve against a dense one |
 | Contact between elastic bodies (3.17) | `body_fitted.contact_points`, `discretize.contact_points`, `physics/joined.py` | Wriggers 2006 | Standard: one side's points against the other's surface | CalculiX's face-to-face contact |
 | Slip of a bolt group (9.1d), (9.1e) | `least_preload`, `ring_speed` | textbook (the kinematic theorem of limit analysis) | jig's own use of it: friction on the bore's edge, solved for the preload | Couples and eccentric forces by hand, a sweep of motions, finite differences |
 | Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
@@ -4366,6 +4435,7 @@ was a strict `xfail` and now passes.
 | $\mathcal S_\downarrow$, $U$ (9.9), (9.10) | `OverhangFilter.seats`, `.unsupported`; `problem_values` in `_generate` | `printing.py`, `topology.py` |
 | The exact filter on $\tilde{\boldsymbol\rho}$ (§9.6) | `OverhangFilter.printable`, `print_sweep_exact`; `DesignMap.surface` | `printing.py`, `kernels.py`, `topology.py` |
 | $\hat g_i$; (12.2), (12.3) | `targets`; `retarget` | `generate`, `refine`, `optimize`; `limits.py` |
+| $\Delta_i$, $t$ (12.4) | `check_twice`, `stress_floor`; `member_size` | `errorbars.py`; `topology.py` |
 | the rounds of §12.2 and §12.3; $\eta$ | `Loop`; `INSIDE` | `correct.py` |
 | (10.0): $f_i$ and its gradient, $\bar s_i$; $v_i$ | `normalized`, `normalized_gradient`, `reference`; `over_limit` | `limits.py` |
 | $\mu_i$ | `checks[r]["check"] / checks[r]["model"]` | `GenerationResult.checks`, `OptResult.checks` |

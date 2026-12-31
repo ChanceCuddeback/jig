@@ -61,7 +61,7 @@ def test_optimizer_reduces_mass_and_meets_constraints():
 
 def test_a_violating_check_tightens_the_target_by_its_ratio():
     """``optimize(check_voxel=...)``: a constraint the finer grid reads over
-    its limit is re-aimed at model x limit / check for the next pass, and the
+    its limit is re-aimed at model x limit / (check + its error) for the next pass, and the
     report judges the design on the check grid."""
     study = build_study(voxel=8.0)
     study.constraints[0].limit = 60.0     # tight, so the 4 mm check reads it over
@@ -70,7 +70,8 @@ def test_a_violating_check_tightens_the_target_by_its_ratio():
     lab = study.constraints[0].response.label
     assert first["check"][lab] > 60.0 * 1.02, "test needs a violated first check"
     assert len(res.checks) == 2
-    assert res.checks[1]["targets"][0] == pytest.approx(first["model"][lab] * 60.0 / first["check"][lab])
+    assert res.checks[1]["targets"][0] == pytest.approx(
+        first["model"][lab] * 60.0 / (first["check"][lab] + first["error"][lab]))
     assert res.checked == res.checks[res.chosen_round]["check"]
     assert "check grid" in res.report()
     assert res.feasible() == res.checks[res.chosen_round]["feasible"]

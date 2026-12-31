@@ -91,6 +91,11 @@ class Spy(O.Optimizer):
         return {"step_size": self.step_size}
 
 
+def optimized_rounds(res):
+    """The correction rounds that optimized: the last may only move the surface."""
+    return len({c["iterations"] for c in res.checks}) - 1
+
+
 def test_a_new_optimizer_plugs_in_through_the_hooks(monkeypatch):
     monkeypatch.setitem(O._OPTIMIZERS, "spy", Spy)
     seen = []
@@ -100,7 +105,7 @@ def test_a_new_optimizer_plugs_in_through_the_hooks(monkeypatch):
     assert start["settings"]["optimizer"] == {"name": "spy", "step_size": 0.05}
     assert start["settings"]["move"] is None
     evals = [e for e in seen if e.type == "evaluation"]
-    assert len(evals) == len(res.history) == 5 + 2 * (len(res.checks) - 1)
+    assert len(evals) == len(res.history) == 5 + 2 * optimized_rounds(res)
     assert all(e.data["optimizer"]["step_size"] == 0.05 for e in evals)
     # every probe the optimizer made is counted on its step's event
     assert all(e.data["optimizer"]["probes"] >= 2 for e in evals)
@@ -127,7 +132,7 @@ def test_hooks_are_called_in_order_with_the_problem(monkeypatch):
     # doubling every 2 iterations from beta 1, refinement rounds included, up to beta_max
     assert [b[1] for b in betas] == [2.0, 4.0, 8.0, 16.0][:len(betas)] and len(betas) >= 2
     rounds = [p for p in phases if p[0] == "round"]
-    assert len(rounds) == len(res.checks) - 1 >= 1    # one per check that re-aimed targets
+    assert len(rounds) == optimized_rounds(res) >= 1    # one per check that re-aimed targets
     assert [r[2] for r in rounds] == list(range(1, len(rounds) + 1))
     assert sum(1 for c in calls if c[0] == "step") == len(res.history)
 

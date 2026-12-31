@@ -3,17 +3,17 @@ manual §12.2).
 
 A check on one grid gives a number and no hint of its error.  ``check_twice``
 runs a second one with voxels twice as large, which costs about a tenth more,
-and takes the difference for the error of the finer: all of it for a peak
-stress, whose error falls about as h, a third for the rest, whose error falls
-as h^2.
+and takes a third of the difference for the error of the finer, as for an error
+that falls as h^2.
 
-For a stress that is not enough.  Two grids can agree by luck, since where the
-grid's planes cut a notch moves the peak as much as the voxel size does: on
-generated brackets the difference was once a tenth of the error.  So a stress's
-error is never taken for less than ``STRESS_FLOOR (h / t)^2`` of its value,
-``t`` being the thickness of the part's members, which bounds what was measured
-on four brackets against finer grids and tetrahedra (§13.1).  It is an estimate from
-those, not a guarantee."""
+For the peak stress of a generated shape that is not enough.  Two grids can
+agree by luck, since where the grid's planes cut a notch moves the peak as much
+as the voxel size does: on generated brackets the whole difference was once a
+fourteenth of the error.  So there the error is never taken for less than
+``STRESS_FLOOR (h / t)^2`` of the value, ``t`` being the thickness of the part's
+members, which covers 11 of the 12 readings of four brackets against finer
+grids and tetrahedra, and the last within 0.4% of its value.  It is an estimate
+from those, not a guarantee.  A parametric part has no known ``t``, and no floor."""
 
 from __future__ import annotations
 
@@ -38,17 +38,17 @@ def check_twice(study, values: dict, voxel: float, backend="auto", member: float
     peak = {r.label for r in study.responses() if getattr(r, "aggregate", False)}
     errors = {}
     for lab, v in ev.responses.items():
-        apart = abs(v - coarse[lab]) if coarse else None
-        if lab in peak and (coarse or member):
-            errors[lab] = float(max(apart or 0.0, stress_floor(voxel, member) * abs(v)))
+        third = abs(v - coarse[lab]) / 3.0 if coarse else 0.0
+        if lab in peak and member:
+            errors[lab] = float(max(third, stress_floor(voxel, member) * abs(v)))
         elif coarse:
-            errors[lab] = float(apart / 3.0)
+            errors[lab] = float(third)
     return ev, errors, note
 
 
-def stress_floor(voxel: float, member: float | None) -> float:
+def stress_floor(voxel: float, member: float) -> float:
     """The least relative error a peak stress is taken to have."""
-    return min(STRESS_FLOOR * (voxel / member) ** 2, STRESS_FLOOR_MOST) if member else 0.0
+    return min(STRESS_FLOOR * (voxel / member) ** 2, STRESS_FLOOR_MOST)
 
 
 def worst_case(constraints, values: dict, errors: dict | None) -> dict:

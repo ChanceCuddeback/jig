@@ -192,6 +192,7 @@ parametric design at its current values.
 | `model` | object | label → the analysis grid's value for each constraint (the density model's in `generate`) |
 | `shape` | object | label → the design's value on the check grid, for every response |
 | `feasible` | boolean | Every constraint met on the check grid within `check_tol` (a fraction of the limit's magnitude, or for a limit of 0 an amount in the response's unit) and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
+| `error` | object, *opt.* | (1.17) label → how far each constraint's value on the check grid may be off, in its unit, from a second analysis with voxels twice as large ([theory §12.2](theory.md)). A label is missing where that cannot be told. Consumers SHOULD show it beside the value. (1.17) `feasible` holds each constraint to its value moved by this towards the limit |
 | `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 | `warnings` | array of strings, *opt.* | (1.8) As for `evaluation` (§4.5). `feasible` does not depend on them, so consumers SHOULD show them beside it |
@@ -473,6 +474,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.14 | `pieces` in `validation`'s `mesh`, and its `feasible` false above 1 (§4.7). |
 | 1.15 | Contact: `definition`'s `Study` and `Part` have `contacts`, its `Spring` has `preload` and `sleeve`, and its `BoltHole` has `contact`. |
 | 1.16 | Contact between bodies: in `definition`, a `Contact`'s `against` can be a `Body`, and it has `of`; `Spring` has `anchor_on` and `anchor`, `BoltHole` has `through` and `nut`. A response read off a body has the label `body.label` and the kind `BodyResponse`. |
+| 1.17 | `error` in `check` (§4.6) and in an entry of the result's `checks`, and `feasible` counts it. In `generate` with a least-mass or least-volume objective, the last rounds may move only the surface level: such a round has `round.started` with an empty `retargeted` and its `check`, and no `evaluation`. A round that was worse than an earlier one is undone, so a round's `targets` may start from any earlier round's. |
 
 ## 11. Building on this interface (informative)
 

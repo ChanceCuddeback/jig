@@ -31,18 +31,18 @@ def test_verdict(value, error, tag):
 def test_a_stress_never_reads_exact():
     """Two grids can agree by luck, so its error has a floor, which falls
     with the voxels across a member."""
-    assert stress_floor(2.5, None) == 0.0 and stress_floor(2.5, 5.0) == STRESS_FLOOR_MOST
+    assert stress_floor(2.5, 5.0) == STRESS_FLOOR_MOST
     assert stress_floor(1.0, 12.0) == pytest.approx(stress_floor(2.0, 12.0) / 4)
 
 
-def test_the_error_is_the_difference_of_two_grids():
+def test_the_error_is_a_third_of_the_difference_of_two_grids():
     part = stress_part()
     study = part.to_study(G.box_between((0, 0, 0), (100, 100, 100)))     # the full domain
     ev, errors, note = check_twice(study, {}, 1.25)
     coarse = jig.verify(study, {}, 2.5)
     assert note is None and set(errors) == set(ev.responses)
-    assert errors["s"] == pytest.approx(abs(ev.responses["s"] - coarse.responses["s"]))
-    assert errors["mass"] == pytest.approx(abs(ev.responses["mass"] - coarse.responses["mass"]) / 3, abs=1e-12)
+    for k in errors:
+        assert errors[k] == pytest.approx(abs(ev.responses[k] - coarse.responses[k]) / 3, abs=1e-12)
     floor = check_twice(study, {}, 1.25, member=2.5)[1]["s"]
     assert floor == pytest.approx(max(errors["s"], 0.25 * ev.responses["s"]))
 

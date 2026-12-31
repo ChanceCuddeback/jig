@@ -22,6 +22,19 @@
   `Spring(anchor_on=, anchor=)` is the spring between two bodies. The PLA
   bracket designed for a rigid wall sags 1.38 mm on a 6 mm PLA panel, past its
   1 mm limit; designed for the panel, 0.96 mm at 55 g against 42 g. Event schema 1.16.
+* **Checks carry an error bar.** Each voxel check runs a second time with voxels
+  twice as large, and takes a third of the difference for its error (`result.checks[k]["error"]`,
+  `0.465 +- 0.11` in reports). The stress of a generated part has a floor on
+  it, fitted to four PLA brackets, because two grids can agree by luck. A limit that is met only without
+  the error reads `UNSURE`, and the design is not feasible: designs that sat
+  on their limit come out slightly heavier. Event schema 1.17.
+* **Correction rounds that keep the best design.** A round that comes out worse is
+  undone and the next goes half as far. A least-mass design is last moved onto its
+  limits by its surface level, without optimizing.
+* **Faster.** A shape's analysis leaves out the space without material (9.2 to
+  0.7 s for a bracket at 2.5 mm, half the memory), and contact is condensed
+  onto the unknowns that touch (3 to 0.6 s per design). The PLA bracket takes
+  79 s instead of 108, with bolts and wall contact 338 s instead of 1255 (2 cores).
 * On the voxel grid a contact point no longer forms at an obstacle's sharp edge,
   past its face: a block overhanging a beam read 108 N of contact for 100 N of load.
 * The body-fitted check averages a region's displacement up to the region's

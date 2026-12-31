@@ -28,7 +28,7 @@ def analysed(study, **kw):
 
 def test_the_empty_elements_leave_the_system():
     an, ev = analysed(bar(), gradients=False)
-    assert an.fem.active.sum() == ev.discretization.grid.n_elements // 3           # 4 of 12 layers
+    assert an.fem.active.sum() == 5 * 16 * 4       # of 12 layers: the bar's 4, and one its ramp reaches
     assert ev.responses["sag"] > 0
 
 
