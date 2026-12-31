@@ -608,22 +608,22 @@ def member_size(part: Part) -> float:
     return max(part.process.min_feature, part.process.min_thickness, 1.5 * part.domain.voxel)
 
 
-def better(density: dict, shape: dict) -> bool:
-    """Whether the density stage's check says more for it than the shape
-    stage's does: only if that left limits unmet, or the part in pieces."""
-    return density["feasible"] and not shape["feasible"]
+def better(density: dict, shape: dict, objective) -> bool:
+    """Whether the density stage's design comes out of its check better than
+    the shape stage's: it meets the limits, and the other does not or has the
+    worse objective."""
+    return density["feasible"] and (not shape["feasible"] or objective(density) < objective(shape))
 
 
 def _density_design(part, result, design, checks, chosen, hidden, dm, validate) -> "GenerationResult":
-    """``result`` with the density stage's design in place of a shape stage's
-    that fails its check."""
+    """``result`` with the density stage's design in place of the shape stage's."""
     v = failure = None
     if validate:
         v, failure = body_fitted_check(part, design.shape, validate, design.rho, part.domain.voxel)
     return replace(result, shape=design.shape, final=design.final, level=design.level, checks=checks,
                    chosen_round=chosen, validation=v, validation_failure=failure, internal=hidden, stage=None,
                    density_shape=None, print_check=check_print(part, design.shape, dm),
-                   message=f"{design.message}; the shape stage did not meet the limits, so this is the "
+                   message=f"{design.message}; the shape stage did not improve on it, so this is the "
                            "density stage's design")
 
 
@@ -1060,7 +1060,8 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                          reinit_every=None, move=0.05, tol=0.01, validate=validate,
                          validate_rounds=validate_rounds)
         grid = "shape"
-        if check_voxel and better(checks[chosen], result.checks[result.chosen_round]):
+        if check_voxel and better(checks[chosen], result.checks[result.chosen_round],
+                                  lambda row: sign * row["check"][obj]):
             result = _density_design(part, result, design, checks, chosen, hidden, dm, validate)
             grid = "analysis"
     if validate:

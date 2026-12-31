@@ -20,7 +20,8 @@ import numpy as np
 from . import geometry as G
 
 P_THIN = 8          # the exponent of ``MinThickness``'s mean: near its worst point
-THIN_TOL = 0.1      # how much of the thickness it may miss, in that mean
+THIN_TOL = 0.1      # how much of the thickness its thinnest neck may miss
+MOST_SCALE = 5.0    # of the mean, to the thinnest neck
 MIN_VOXELS = 2.0    # the thinnest member, in voxels, that the stage is let use
 FACING = np.cos(np.radians(45.0))      # a face this far off is an edge, not a member's other side
 OPPOSITE = np.cos(np.radians(25.0))    # what ``thinnest`` reads: at its narrowest a neck's faces are parallel
@@ -47,6 +48,7 @@ class MinThickness:
         self.voids = G.Union(voids) if voids else None
         steps = max(int(np.ceil(self.t / self.w)), 2)
         self.depths = self.t * np.arange(1, steps + 1) / steps
+        self.scale = 1.0                # the worst neck's shortfall over the mean's
 
     def thinnest(self, c: np.ndarray) -> float | None:
         """The thinnest member (mm) at the coefficients ``c`` last given to
@@ -94,10 +96,15 @@ class MinThickness:
         short = np.where(ended, phi, 0.0) / self.t
         total = K * share.sum()
         mean = float(((share * short ** P_THIN).sum() / total) ** (1.0 / P_THIN))
-        value = mean / THIN_TOL - 1.0
+        # A mean over the whole surface hides one neck, so it is scaled to
+        # read the thinnest one, as a stress aggregate is to its peak.
+        if gradient and mean > 0.0:
+            necks = short * (along.reshape(K, -1) > OPPOSITE)
+            self.scale = max(0.5 * (self.scale + min(necks.max() / mean, MOST_SCALE)), 1.0)
+        value = self.scale * mean / THIN_TOL - 1.0
         if not gradient or mean == 0.0:
             return value, np.zeros(s.n_design)
-        dphi = share * short ** (P_THIN - 1) / (total * mean ** (P_THIN - 1) * self.t * THIN_TOL)
+        dphi = self.scale * share * short ** (P_THIN - 1) / (total * mean ** (P_THIN - 1) * self.t * THIN_TOL)
         near = np.zeros(len(s.points))
         near[on] = (dphi * along.reshape(K, -1)).sum(0)          # this face: y moves with it
         g = s.chain(near, 1.0)[0]

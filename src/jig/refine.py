@@ -397,6 +397,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             # Full steps, then smaller ones: at the full step the design goes
             # on jumping across its limits.
             stride = move * hs * (1.0 if 2 * k < n_iters else 0.5 if 4 * k < 3 * n_iters else 0.25)
+            if state["round"]:             # a correction starts from a design that is close
+                stride *= 0.4
             if reinit_every and state["since_reinit"] >= reinit_every:
                 z = np.clip(ss.design(spline.redistance(ss.coefficients(z), origin, hs)),
                             -bound, bound)
@@ -439,7 +441,7 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                                      "responses": ev.responses,
                                      "optimizer": {**opt.info(), "probes": 0}},
                       fields_of(ev) if emit.active else None)
-            if change < tol * hs:
+            if change < min(tol * hs, 0.9 * stride):         # not only for want of stride
                 return z, True, f"shape stage converged (max change {change:.4f} mm)"
         message = f"shape stage stopped after {n_iters} iterations (max change {change:.3f} mm)"
         if best is not None:
