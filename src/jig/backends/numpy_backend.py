@@ -259,6 +259,10 @@ class NumpyAnalysis(Analysis):
             return total
         return self._evaluation(out, fields, chain, vals, design, "params")
 
+    def amount(self, rho, response) -> float:
+        self.model = self.density_model(rho)
+        return float(self.backend.implementation(type(response))(self, response)[0])
+
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
         d = self.discretization

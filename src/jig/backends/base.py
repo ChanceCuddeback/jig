@@ -127,6 +127,11 @@ class Analysis(ABC):
         bypassing the geometry.  Gradients are per element, shape (Ne,).
         This is what topology optimization (``jig.generate``) drives."""
 
+    def amount(self, rho: np.ndarray, response) -> float:
+        """``Mass`` or ``Volume`` of a density field.  It may skip the
+        physics, which an empty design can leave without a solution."""
+        return self.run_density(rho, gradients=False).responses[response.label]
+
     def run_sdf(self, phi: np.ndarray, geometry, gradients: bool = True,
                 hold_weights: bool = False) -> Evaluation:
         """Analyse a shape given by its signed distance ``phi`` at the

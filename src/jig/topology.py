@@ -540,9 +540,8 @@ def _initial_fraction(part, an, dm) -> float:
     """Start from the density that meets a mass/volume budget, if there is one."""
     for c in part.constraints:
         if isinstance(c.response, (Mass, Volume)) and c.sense == "<=":
-            lab = c.response.label
-            empty = an.run_density(dm(np.zeros(dm.n), 1.0)[0], gradients=False).responses[lab]
-            full = an.run_density(dm(np.ones(dm.n), 1.0)[0], gradients=False).responses[lab]
+            empty = an.amount(dm(np.zeros(dm.n), 1.0)[0], c.response)
+            full = an.amount(dm(np.ones(dm.n), 1.0)[0], c.response)
             return float(np.clip((c.limit - empty) / max(full - empty, 1e-30), 0.05, 0.95))
     if isinstance(part.objective, Minimize) and isinstance(part.objective.response, (Mass, Volume)):
         return 1.0   # least material under stiffness/stress limits: start feasible, carve away

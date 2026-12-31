@@ -471,6 +471,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.12 | Buckling: `validation`'s optional field `buckling`, and its `feasible` (§4.7); `not_modelled` without `"buckling"` where it was checked (§4.9). `definition`'s `Study` and `Part` have `min_buckling_factor`. `not_modelled` names `"creep"`. Printing: `print_check` in the result (§4.9). `definition`'s `Process` has `build` and `max_overhang`. |
 | 1.13 | Correction by the body-fitted check: `generate`'s setting `validate_rounds` (§4.2), `body_fitted` on `round.started` (§4.4), and in an entry of the result's `checks` (label → value, or `null` if that check refused the shape because a load reaches no support). `chosen_round` of a run in which no round passed is the round closest to passing, not the last. |
 | 1.14 | `pieces` in `validation`'s `mesh`, and its `feasible` false above 1 (§4.7). |
+| 1.15 | Contact: `definition`'s `Study` and `Part` have `contacts`, its `Spring` has `preload` and `sleeve`, and its `BoltHole` has `contact`. |
 
 ## 11. Building on this interface (informative)
 

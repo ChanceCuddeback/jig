@@ -330,7 +330,7 @@ class Discretization:
         self.contact = contact_points(self) if study.nonlinear else None
         #: What stands in for the contacts: they carry a reaction as a spring does.
         self.contact_base = self.contact.base() if self.contact is not None else np.zeros(self.ndof)
-        self.preload = np.zeros(self.ndof)
+        self.preload = np.zeros((len(self.cases), self.ndof))
         if self.has_elasticity:
             self.fixed, self.F, self.springs = self._boundary_conditions()     # F: (C, ndof)
         else:
@@ -619,7 +619,8 @@ class Discretization:
             keep = np.ones(self.grid.n_elements)
             if margin > 0:
                 from scipy.spatial import cKDTree
-                bc = [self.region_nodes(s.region, allow_mirrored=True) for s in self.study.supports]
+                bc = [self.region_nodes(at, allow_mirrored=True) for s in self.study.supports
+                      for at in (s.region, getattr(s, "sleeve", None)) if at is not None]
                 bc += [self.region_nodes(ld.region, allow_mirrored=True) for ld in self.study.loads]
                 bc = np.unique(np.concatenate(bc))
                 if bc.size:
@@ -975,7 +976,8 @@ class Discretization:
                 nodes, w = self.region_weights(s.region)
                 for i, k in enumerate(s.stiffness):
                     springs[3 * nodes + i] += k * w
-                    self.preload[3 * nodes + i] += s.preload[i] * w
+                    for c, case in enumerate(self.cases):
+                        self.preload[c, 3 * nodes + i] += s.preload_in(case)[i] * w
                 continue
             nodes = self.held_nodes(s.region)
             snap = self._snap(s.region)

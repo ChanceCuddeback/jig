@@ -69,11 +69,16 @@ class Spring(Node):
 
     ``preload`` is the force (N, a vector) the springs put on the part once
     they are tightened and before any load comes on: a bolt's pull on its
-    seat.  It takes a ``Contact`` for the part to be pressed against."""
+    seat, which presses the part on a ``Contact``.  A dict of load case name
+    -> vector tightens it differently in each, such as new and crept.
+    ``sleeve`` is what it squeezes on the way there: stress responses leave
+    it out with the supports (``ignore_near_bcs``), since no shape of the
+    part can lower the stress in it."""
 
     region: Region
     stiffness: tuple | float = 0.0
-    preload: tuple = (0.0, 0.0, 0.0)
+    preload: tuple | dict = (0.0, 0.0, 0.0)
+    sleeve: Region | None = None
 
     def __post_init__(self):
         k = self.stiffness
@@ -82,10 +87,21 @@ class Spring(Node):
         if len(self.stiffness) != 3 or min(self.stiffness) < 0 or not any(self.stiffness):
             raise ModelError(f"Spring {self.region.name!r}: stiffness is the total N/mm along x, "
                              f"y and z, none negative and not all zero, not {k!r}")
-        self.preload = tuple(float(v) for v in self.preload)
-        if len(self.preload) != 3 or any(f and not k for f, k in zip(self.preload, self.stiffness)):
-            raise ModelError(f"Spring {self.region.name!r}: preload is a force (N) along axes that have "
-                             f"stiffness, not {self.preload!r}")
+        by_case = isinstance(self.preload, dict)
+        each = {str(c): tuple(float(v) for v in f) for c, f in (self.preload if by_case else {"": self.preload}).items()}
+        for f in each.values():
+            if len(f) != 3 or any(v and not k for v, k in zip(f, self.stiffness)):
+                raise ModelError(f"Spring {self.region.name!r}: preload is a force (N) along axes that have "
+                                 f"stiffness, not {f!r}")
+        self.preload = each if by_case else each[""]
+
+    def preload_in(self, case: str) -> tuple:
+        """The preload in load case ``case``."""
+        return self.preload.get(case, (0.0, 0.0, 0.0)) if isinstance(self.preload, dict) else self.preload
+
+    @property
+    def tightened(self) -> bool:
+        return any(any(f) for f in self.preload.values()) if isinstance(self.preload, dict) else any(self.preload)
 
     @property
     def dofs(self) -> str:

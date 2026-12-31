@@ -322,6 +322,42 @@ def solve_buckling(nodes, tets, D, fixed, load, modes: int = 4,
     return [float(r[1]) for r in rows if len(r) == 2 and r[0].isdigit()]
 
 
+def solve_contact(nodes, tets, D, base: float, stiffness: float, friction: float, stick: float, loads,
+                  workdir: Path) -> np.ndarray:
+    """A part that stands on a rigid floor at ``z = base``, held by nothing
+    but CalculiX's face-to-face penalty contact: the displacements after each
+    of ``loads`` (S, ndof), applied one after the other, (S, 3 N).  Pressure is
+    ``stiffness`` (MPa/mm) times the overlap; friction is ``stick`` (MPa/mm)
+    times the slide, up to ``friction`` times the pressure."""
+    (x0, y0), (x1, y1) = nodes[:, :2].min(0) - 10.0, nodes[:, :2].max(0) + 10.0
+    floor = [(x, y, z) for z in (base - 5.0, base) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+    n, block = len(nodes), len(tets) + 1
+    sides = ((0, 1, 2), (0, 3, 1), (1, 3, 2), (2, 3, 0))                # S1 to S4 of a tetrahedron
+    out = ["*HEADING", "jig: check of contact", "*NODE, NSET=NALL"]
+    out += [f"{i + 1}, {x:.13e}, {y:.13e}, {z:.13e}" for i, (x, y, z) in enumerate([*nodes, *floor])]
+    out.append("*ELEMENT, TYPE=C3D10, ELSET=EALL")
+    out += [f"{e + 1}, " + ", ".join(str(i + 1) for i in t) for e, t in enumerate(tets)]
+    out += ["*ELEMENT, TYPE=C3D8, ELSET=FLOOR", f"{block}, " + ", ".join(str(n + i + 1) for i in range(8)),
+            "*SURFACE, NAME=UNDER, TYPE=ELEMENT"]
+    out += [f"{e + 1}, S{i + 1}" for e, t in enumerate(tets) for i, side in enumerate(sides)
+            if np.allclose(nodes[t[list(side)], 2], base)]
+    out += ["*SURFACE, NAME=TOP, TYPE=ELEMENT", f"{block}, S2",
+            "*MATERIAL, NAME=M", "*ELASTIC, TYPE=ANISO", _lines([D[i, j] for i, j in _ANISO_IJ]),
+            "*SOLID SECTION, ELSET=EALL, MATERIAL=M",
+            "*MATERIAL, NAME=R", "*ELASTIC", "1e9, 0.3", "*SOLID SECTION, ELSET=FLOOR, MATERIAL=R",
+            "*BOUNDARY", *(f"{n + i + 1}, 1, 3" for i in range(8)),
+            "*SURFACE INTERACTION, NAME=I", "*SURFACE BEHAVIOR, PRESSURE-OVERCLOSURE=LINEAR", f"{stiffness:.13e}",
+            "*FRICTION", f"{friction}, {stick:.13e}",
+            "*CONTACT PAIR, INTERACTION=I, TYPE=SURFACE TO SURFACE", "UNDER, TOP"]
+    for F in loads:
+        out += ["*STEP, INC=1000", "*STATIC", "1., 1.", "*CLOAD, OP=NEW"]
+        out += [f"{d // 3 + 1}, {d % 3 + 1}, {F[d]:.13e}" for d in np.flatnonzero(F)]
+        out += ["*NODE PRINT, NSET=NALL", "U", "*END STEP"]
+    (Path(workdir) / "contact.inp").write_text("\n".join(out) + "\n")
+    run_ccx("contact", Path(workdir))
+    return read_dat(Path(workdir) / "contact.dat", n + 8, 0)[0][:, :3 * n]
+
+
 def solve_heat(nodes, tets, k, fixed, held, power, workdir: Path) -> np.ndarray:
     """Steady temperatures (N,) of a 10-node tetrahedral model from CalculiX:
     conductivity ``k`` (3,) along x, y and z, the nodes ``fixed`` at

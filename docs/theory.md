@@ -145,6 +145,10 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $A_{ek},\ \mathbf A_{ek}$ | Area of the part's own surface in sub-cell $(e,k)$, and the same as a vector into the material (§5.6) |
 | $\Delta_{\mathbf c},\ \hat\alpha$ | Jump of the fill across sub-cell corner $\mathbf c$ (a vector); the fill of any material, $\alpha^{\text{p}} + \beta$ (5.7) |
 | $p_\Gamma,\ \mathbf f_\Gamma,\ C_p$ | Pressure on the surface, its nodal forces, pressure coefficient (3.10) |
+| $\phi_O,\ \hat{\mathbf n}_j,\ \delta_j,\ A_j,\ \mathbf N_j$ | An obstacle's SDF; at contact point $j$ its normal, the gap, the area and the interpolation of the displacement (3.11) |
+| $p^{\text c}_j,\ \mathbf t_j,\ \mathbf t^*_j$; $k_{\text n},\ k_{\text t},\ k_O$; $\mathbf c$ | Contact pressure, traction on the part and trial shear; penalty, stick and obstacle stiffness; the contacts' nodal forces (3.12) |
+| $\mathbf u^0,\ \mathbf f_{\text{pre}},\ \boldsymbol\lambda^0$ | Displacements once the bolts are tightened, the preload's nodal forces, and that state's adjoint (3.13), (3.15) |
+| $\mathbf C,\ \mathbf C_{\text f},\ \mathbf P_{\text f},\ S$ | The contacts' stiffness, the one in the factored matrix, that matrix, and the unknowns that touch (3.14) |
 | $\varphi(\Theta)$ | Fraction of the strength left at temperature $\Theta$ (§8.8) |
 | $\hat{\mathbf b},\ \psi_{\text{oh}}$ | Build direction of a print; overhang angle of a surface, from the vertical (9.5) |
 | $\xi_e,\ s_e,\ \mathcal N_e$ | Printed density of a voxel, how well it is held up, and the five voxels that hold it up (§9.6; unrelated to the natural coordinates $\boldsymbol\xi$) |
@@ -741,6 +745,108 @@ cuts the part, there is no surface, and no pressure acts on the cut.
 input `force_input` (N), and heat can be put into conduction as `heat_input`
 (mW). Any physics may provide either. They are summed, and the sum is added
 to $\mathbf f$ in §3.4 or $\mathbf q$ in (3.9).
+
+### 3.10 Contact, friction and preload
+
+A `Contact` is a rigid obstacle that the part may press on, slide along and
+leave: a wall, a pin, a rail. It is any shape of §4, with signed distance
+$\phi_O$, and belongs to no particular kind of part. A `Spring` with a
+`preload` is a bolt that is tightened before the load comes on.
+
+**Contact points.** The surface that may touch is sampled at points $j$, each
+with an area $A_j$, the obstacle's outward normal
+$\hat{\mathbf n}_j = \nabla\phi_O$, a gap $\delta_j^0 = \phi_O$ before anything moves,
+and the interpolation $\mathbf N_j$ of its displacement from the nodes'. On
+the tetrahedra they are the quadrature points of the boundary faces that lie
+within `reach` of the obstacle and face it; $\delta_j^0$ is corrected by the
+distance between the mesh and the shape it follows. On the voxel grid they
+are the sub-cells whose centres lie within one sub-cell outside the obstacle,
+with $A_j = \alpha_{ek}\,(h/n_c)^2$ for a shape and the full area for a density,
+whose void is too soft to push, and $\delta_j^0 = 0$. The voxel model thus takes the part to
+fit the obstacle: it sees no clearance and no interference. The tetrahedra do.
+
+**Law.** Displacements are small, so points and normals stay where they are:
+
+$$
+\delta_j = \delta_j^0 + \hat{\mathbf n}_j\cdot\mathbf N_j\mathbf u, \qquad
+p^{\text c}_j = k_{\text n}\max(-\delta_j, 0), \qquad k_{\text n} = 10\,E_0/h .
+\tag{3.11}
+$$
+
+$1/k_{\text n}$ is the give of a tenth of an element. An obstacle with a
+`stiffness` $k_O$ (MPa/mm) of its own gives $1/k_{\text n} + 1/k_O$. Friction is
+Coulomb's, with an elastic stick of stiffness $k_{\text t} = 0.4\,k_{\text n}$: with
+$\mathbf P_j = \mathbf I - \hat{\mathbf n}_j\hat{\mathbf n}_j^{\mathsf T}$, and
+$\mathbf t^0_j$ the shear at the displacements $\mathbf u^0$ that it was last computed at,
+
+$$
+\mathbf t^*_j = \mathbf t^0_j - k_{\text t}\mathbf P_j\mathbf N_j(\mathbf u - \mathbf u^0), \qquad
+\mathbf t_j = p^{\text c}_j\hat{\mathbf n}_j + \mathbf t^*_j\min\!\Bigl(1, \frac{\mu_{\text f}\,p^{\text c}_j}{\lvert\mathbf t^*_j\rvert}\Bigr),
+\qquad
+\mathbf c(\mathbf u;\mathbf u^0) = \sum_j A_j\mathbf N_j^{\mathsf T}\mathbf t_j .
+\tag{3.12}
+$$
+
+**Tightening, then loading.** Friction remembers, so the order matters. The
+bolts pull first, with a force $\mathbf f_{\text{pre}}$ that a wrench controls, and
+only then does the load come on, against the springs as they were set:
+
+$$
+\mathbf K\mathbf u^0 = \mathbf f_{\text{pre}} + \mathbf c(\mathbf u^0;\mathbf 0), \qquad
+(\mathbf K + \mathbf K_s)\,\mathbf u = \mathbf f + \mathbf f_{\text{pre}} + \mathbf K_s\mathbf u^0 + \mathbf c(\mathbf u;\mathbf u^0) .
+\tag{3.13}
+$$
+
+A bolt's tension is $\mathbf f_{\text{pre}} - \mathbf K_s(\mathbf u - \mathbf u^0)$ summed over its
+seat, prying included. Without a preload there is only the second equation,
+with $\mathbf u^0 = \mathbf 0$. Each load case is one step from the tightened state: a load that
+comes and goes, or several in turn, is not followed.
+
+**Solution.** Newton's method, with $\mathbf C = -\partial\mathbf c/\partial\mathbf u$, needs a
+new matrix at each step, but only the unknowns $S$ that touch change. With
+$\mathbf P_{\text f} = \mathbf K + \mathbf K_s + \mathbf C_{\text f}$ factored for some
+earlier state of the contacts and $\mathbf E = \mathbf C - \mathbf C_{\text f}$,
+
+$$
+\mathbf x + \bigl(\mathbf P_{\text f}^{-1}\mathbf E\,\mathbf x\bigr)_S = \bigl(\mathbf P_{\text f}^{-1}\mathbf b\bigr)_S, \qquad
+\mathbf u = \mathbf P_{\text f}^{-1}(\mathbf b - \mathbf E\mathbf x),
+\tag{3.14}
+$$
+
+is solved for $\mathbf x = \mathbf u_S$ by GMRES (Saad & Schultz 1986), one solve per
+iteration, and $\mathbf P_{\text f}$ is factored again when that takes more than 40.
+Where every point slides at once Newton can lose its way. The fallback holds
+friction's limit at $\mu_{\text f}$ times the last pressure. Equilibrium is then
+the least of a convex energy, which Newton steps with an exact line search
+reach, and the limits are updated in turn. If that energy falls without end,
+nothing holds the part, and jig refuses the model instead of returning a
+displacement. A joint that slides off therefore has no result rather than a
+bad one: a safety factor on slip goes on $\mu_{\text f}$.
+
+**Sensitivities.** Exact for the discrete equations wherever no point is just
+at the edge of touching or slipping. With $\boldsymbol\lambda$ the adjoint of
+the loaded state and $\boldsymbol\lambda^0$ that of the tightened one,
+
+$$
+(\mathbf K + \mathbf K_s + \mathbf C^{\mathsf T})\,\boldsymbol\lambda = \frac{\partial R}{\partial\mathbf u}, \qquad
+(\mathbf K + \mathbf C_0^{\mathsf T})\,\boldsymbol\lambda^0 = \mathbf K_s\boldsymbol\lambda + \Bigl(\frac{\partial\mathbf c(\mathbf u;\mathbf u^0)}{\partial\mathbf u^0}\Bigr)^{\!\mathsf T}\boldsymbol\lambda,
+\tag{3.15}
+$$
+
+$$
+\mathrm dR = \partial R - \boldsymbol\lambda^{\mathsf T}\mathrm d\mathbf K\,\mathbf u
+- \boldsymbol\lambda^{0\mathsf T}\mathrm d\mathbf K\,\mathbf u^0
++ \sum_j \mathrm dA_j\bigl(\mathbf t_j\cdot\mathbf N_j\boldsymbol\lambda + \mathbf t_j(\mathbf u^0)\cdot\mathbf N_j\boldsymbol\lambda^0\bigr) .
+\tag{3.16}
+$$
+
+$\mathbf C$ is not symmetric where points slip. The last sum is the shape
+model's, whose $A_j$ follow the fill. The chain to the design is that of §5
+or §6.
+
+**Validity.** Rigid obstacles: two parts that both deform, and a part that
+touches itself, are not modelled. Small sliding: a point that moves far along
+a curved obstacle keeps its first normal.
 
 ---
 
@@ -3696,6 +3802,26 @@ in 1 of 30 runs a single node, which leaves the beam free to turn about z
 (refused, as on the voxel model), and in 2 of 30 nodes at two heights,
 which clamp the end (deflection −1.4 to −1.7%).
 
+**Contact, friction and preload** (§3.10, `tests/test_contact.py`; on the
+tetrahedra unless the table says otherwise):
+
+| Case | Mesh | Result | Reference |
+|---|---|---|---|
+| Block pressed on a floor, then pulled at one end until 29 to 45% of the points slide and up to 57% let go | 10 × 3 × 4 boxes of tetrahedra | displacement within 0.1% of the largest | CalculiX 2.24, face-to-face contact, the same mesh, stiffness, friction and two steps |
+| Block on a soft bed, load off centre by 0, 0.1, 0.25 and 0.33 of its length | $h_t = 4$ mm | peak pressure 0, −0.6, −1.0, −1.8% | statics (no tension) |
+| Cylinder on a plane, peak pressure at one point | $h_t = 0.6$ mm, contact 1.8 mm wide | +0.9 to +10%, median +2%, over 11 random meshes | Hertz |
+| Pin too big for its hole | | −2.1, −1.4% | Lamé |
+| Tightened bolt, joint closed and open | | within 1% | joint diagram |
+| Lever: a strap pulled at its end, its bolt in the middle, pivoting on the far edge | $h_t = 3$ mm, four meshes; voxels, $h = 2.5$ mm | bolt tension −0.9 to −1.0%; −0.7% | twice the pull |
+| Column beside a wall it leans on, then does not touch | | within 5% | Euler |
+
+The lever's error is real: the washer tilts, which moves the bolt's pull
+0.4 mm off its axis. A cube pressed with 1000 N at
+$\mu_{\text f} = 0.3$ stands a push of 299 N and is refused at 301 N. (3.16) agrees with central
+differences to $2\times10^{-3}$ or better, with points that have let go and points that slip, and
+the half model equals the whole to $10^{-6}$. A hook with no support but the
+bar it hangs on is generated round that bar.
+
 **Buckling** (§11.4, `tests/test_buckling.py`). The least positive factor
 is that of the dense eigenproblem to $10^{-4}$ in compression, under a
 skew load and in tension with bending, and CalculiX 2.24's `*BUCKLE` to
@@ -3830,8 +3956,13 @@ central differences.
    $\gamma = 1/2$).
 6. **The filter at a symmetry plane** truncates and renormalizes rather than
    mirroring. This is a small bias in $\tilde\rho$ next to the plane.
-7. **Linear statics; load cases share their supports.** There is no
-   contact or fatigue, and buckling is checked only on the body-fitted mesh,
+7. **Statics; load cases share their supports.** Contact (§3.10) is with
+   rigid obstacles, for small sliding, one step per load case. Two parts that
+   both deform, a part that touches itself, and a load that comes and goes
+   are not modelled. On the voxel grid the part is taken to fit the obstacle:
+   a clearance or an interference shows only in the body-fitted check. A
+   joint that slides off has no result, so no optimizer can be steered back
+   from it. There is no fatigue, and buckling is checked only on the body-fitted mesh,
    for a perfect elastic part (§11.4). A part held differently in different
    cases needs separate studies (§3.7). Anisotropy is limited to orthotropy along the grid axes (§3.1),
    with homogenized constants: no perimeters, infill pattern or local
@@ -3850,8 +3981,12 @@ central differences.
    There is no slip or contact at the bond, and no knurl. An anisotropic
    part gives its anisotropy to the inclusion. The sub-cell layer at an
    inclusion's faces is a little too stiff across them.
-11. **Springs are linear and bolted faces are bonded** (3.4b, §9.1). A
-   spring pulls as well as it pushes, and a bolted face held against the
+11. **Springs are linear, and bolted faces are bonded unless
+   `contact=True`** (3.4b, §9.1). With `contact=True` the wall is a `Contact`
+   (§3.10): the face opens, pries and slips by itself, and what follows does not
+   apply, except that friction and the preload left are still your numbers and that
+   compression limiters, threaded holes and captive nuts are not modelled.
+   Without it, a spring pulls as well as it pushes, and a bolted face held against the
    wall takes tension as readily as compression. A joint is modelled
    correctly only while `clamp()` stays positive, which is why it is
    limited: past that, the real joint opens and its load path changes. The
@@ -4077,6 +4212,8 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice, now only in (11.2) and in files saved before the fillet | `test_fillet.py` (an old file) |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
 | Joint checks (9.1b), (9.1c) | `joints.py` `BoltStress`, `PreloadNeeded` | textbook statics, in the manner of VDI 2230 (which was not consulted for them) | Adapted: slip as a preload needed, `safety` on the load; $\chi$ from Tome 2000, $\mu_{\text f}$ assumed | `test_joints.py`, by statics |
+| Contact by penalty, Coulomb friction with an elastic stick (3.11), (3.12) | `physics/contact.py` `Points.law` | Wriggers 2006 | Standard; the voxel grid's points at the obstacle (sub-cells just outside it) are jig's own | CalculiX's face-to-face contact, Hertz, Lamé |
+| Contact solved on the touching unknowns by GMRES (3.14) | `ContactProblem`, `gmres` | Saad & Schultz 1986 | GMRES is standard, without restarts; when to factor again is jig's own | The same tests |
 | Slip of a bolt group (9.1d), (9.1e) | `least_preload`, `ring_speed` | textbook (the kinematic theorem of limit analysis) | jig's own use of it: friction on the bore's edge, solved for the preload | Couples and eccentric forces by hand, a sweep of motions, finite differences |
 | Steady conduction on the hexahedron, SIMP conductivity (3.9) | `scalar_stiffness`, `physics/heat.py` | Zienkiewicz, Taylor & Zhu 2013; Bendsøe & Sigmund 2003 | Standard; on cut cells adapted as the finite-cell row | `test_heat.py` |
 | Thermal strain and its penalized load (7.6a) | `ThermalExpansion` | Rodrigues & Fernandes 1995; Gao & Zhang 2010 | Standard. The trilinear temperature is used, not the element mean (§7.6) | Closed forms in `test_heat.py`; CalculiX C3D10 for the tetrahedra |
@@ -4189,8 +4326,10 @@ was a strict `xfail` and now passes.
 | (11.14)–(11.15): consistent and remote loads, HRZ springs | `face_loads`, `TRI_L`, `TRI_W`; `_remote_traction`; `_area_weights(hrz=True)` | `physics/tet.py`, `body_fitted.py` |
 | Symmetry holds | `_symmetry_holds` | `body_fitted.py` |
 | (11.16): $\mathbf G^{-1}$, $\bar{\boldsymbol\sigma}_a$; reported peaks | `_GAUSS_TO_CORNER`, `nodal_average`; `Validation.peaks`, `.unaveraged` | `physics/tet.py`, `body_fitted.py` |
+| $\phi_O$, $\delta_j$, $\hat{\mathbf n}_j$ (3.11); $A_j$, $\mathbf N_j$, $k_{\text n}$, $k_{\text t}$, $k_O$ | `Contact.against`, `.gap`; `Points.gap`, `.normal`, `.area`, `.N`, `.kn`, `.kt`, `PENALTY`, `STICK`; `Contact.stiffness`; made by `contact_points` | `contact.py`, `physics/contact.py`, `physics/discretize.py`, `body_fitted.py` |
+| $\mathbf t_j$, $\mathbf C$ (3.12); $\mathbf u^0$, $\mathbf f_{\text{pre}}$ (3.13); (3.14); (3.15), (3.16) | `Points.law`; `ContactProblem.run`, `Path.tight`, `Spring.preload`; `.newton`, `.step`, `.descend`; `.adjoint`, `.by_area`, `Points.slope_by_trial` | `physics/contact.py`, `responses.py` |
 | $\mathbf K_\sigma$ (11.17); $\lambda_b$, $\mu_b$, $\mu_0$, $\vartheta$, $r$ (11.18), (11.19) | `geometric_stiffness`; `critical_factor`, `_largest`, `FACTOR_MAX`, `TOL`, `MIN_STEPS`, `MAX_STEPS`; `Validation.buckling`, `.buckling_unchecked`, `.buckling_met`; `Part.min_buckling_factor`, `Study.min_buckling_factor` | `physics/buckling.py`, `body_fitted.py`, `limits.py` |
-| CalculiX reference model | `write_inp`, `read_dat`, `solve`, `solve_buckling`, `ensure_ccx` | `calculix.py` |
+| CalculiX reference model | `write_inp`, `read_dat`, `solve`, `solve_buckling`, `solve_contact`, `ensure_ccx` | `calculix.py` |
 | $A_{ek}$, $\mathbf A_{ek}$, $\Delta_{\mathbf c}$, $\hat\alpha$ (5.7) | `SurfaceMeasure.area`, `.vector`, `._differences`, `.solid`; transposes `area_vjp`, `vector_vjp` | `physics/surface.py` |
 | $\mathbf C_\Gamma$, $\mathbf q_\Gamma$; (7.9b) | `HeatSolver._films`, `.loads`; `._films_vjp`, `.pull` | `physics/heat.py` |
 | $\mathbf f_\Gamma$ (3.10), (7.9a) | `SurfaceLoadSolver.solve`, `.vjp`; `Pressure`, `AeroPressure`, `Profile` | `physics/loads.py` |
@@ -4241,6 +4380,7 @@ was a strict `xfail` and now passes.
 - Parvizian, J., Düster, A., Rank, E. (2007). Finite cell method: h- and p-extension for embedded domain problems in solid mechanics. *Comput. Mech.* 41, 121–133.
 - Rodrigues, H., Fernandes, P. (1995). A material based model for topology optimization of thermoelastic structures. *Int. J. Numer. Methods Eng.* 38, 1951–1965.
 - Rossignac, J. R., Requicha, A. A. G. (1986). Offsetting operations in solid modelling. *Comput. Aided Geom. Des.* 3, 129–148.
+- Saad, Y., Schultz, M. H. (1986). GMRES: a generalized minimal residual algorithm for solving nonsymmetric linear systems. *SIAM J. Sci. Stat. Comput.* 7, 856–869.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
 - Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
@@ -4258,6 +4398,7 @@ was a strict `xfail` and now passes.
 - VDI 2230 Part 1 (2015). Systematic calculation of highly stressed bolted joints: joints with one cylindrical bolt. Verein Deutscher Ingenieure, Düsseldorf.
 - Wang, F., Lazarov, B. S., Sigmund, O. (2011). On projection methods, convergence and robust formulations in topology optimization. *Struct. Multidisc. Optim.* 43, 767–784.
 - Wilson, E. L., Taylor, R. L., Doherty, W. P., Ghaboussi, J. (1973). Incompatible displacement models. In *Numerical and Computer Methods in Structural Mechanics*, Academic Press, New York, 43–57.
+- Wriggers, P. (2006). *Computational Contact Mechanics*, 2nd ed. Springer.
 - Yuille, A. L., Rangarajan, A. (2003). The concave-convex procedure. *Neural Comput.* 15, 915–936.
 - Zienkiewicz, O. C., Taylor, R. L., Zhu, J. Z. (2013). *The Finite Element Method: Its Basis and Fundamentals*, 7th ed. Butterworth-Heinemann, Oxford.
 - Quílez, I. Smooth minimum (polynomial). iquilezles.org, *articles/smin*.

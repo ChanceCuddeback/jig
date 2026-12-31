@@ -120,7 +120,7 @@ class Study(Node):
     @property
     def nonlinear(self) -> bool:
         """Whether something in it can let go, slide or was tightened first."""
-        return bool(self.contacts) or any(any(getattr(s, "preload", ())) for s in self.supports)
+        return bool(self.contacts) or any(getattr(s, "tightened", False) for s in self.supports)
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:

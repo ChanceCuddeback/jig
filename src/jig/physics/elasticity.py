@@ -141,9 +141,10 @@ class Touching:
             fem.factorize(model.scale)
             return fem.solve_rhs
         before = self.paths.get(model.kind)
+        # A case that was not tightened has no such state to start from.
         start = None if before is None else points.stuck(before[0].found)
-        self.problem = ContactProblem(factor, points, self.springs, d.nodes, d.fixed, start)
-        self.paths[model.kind] = [self.problem.run(f, d.preload, before and before[c]) for c, f in enumerate(F)]
+        self.problem = ContactProblem(factor, fem.apply, points, self.springs, d.nodes, d.fixed, start)
+        self.paths[model.kind] = [self.problem.run(f, d.preload[c], before and before[c]) for c, f in enumerate(F)]
         return np.stack([p.u for p in self.paths[model.kind]])
 
     def pressure(self, model, c: int, weight: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:

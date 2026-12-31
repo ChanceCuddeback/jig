@@ -321,6 +321,11 @@ class Joint(Node):
     one bolt with the shear the analysis gives it, which is stricter: faces
     that would slip first hand their load to the others.
 
+    Bolts with ``contact=True`` need only the first two checks: the
+    ``jig.Contact`` lifts and slides by itself, and a joint that slides off
+    has no solution and says so.  Put the safety on its friction coefficient,
+    and what creep leaves of the preload in a load case of its own.
+
     * ``friction``: of the part on the wall.  0.2 is an assumption.
     * ``safety``: on the load (slip, opening) and the strength (bearing, bolt).
     * ``preload_left``: the fraction of the preload left once the part has
@@ -349,6 +354,10 @@ class Joint(Node):
         if len({b.axis for b in self.bolts}) > 1:
             raise ModelError(f"Joint {self.name!r}: its bolts must have one axis, not "
                              f"{sorted({b.axis for b in self.bolts})}; make a Joint for each face")
+        if len({b.contact for b in self.bolts}) > 1:
+            raise ModelError(f"Joint {self.name!r}: either all of its bolts have contact=True or none")
+        if self.bolts[0].contact and self.slips:
+            raise ModelError(f"Joint {self.name!r}: slips=True is for bolts without contact; a contact slips by itself")
         if len({b.name for b in self.bolts}) < len(self.bolts):
             raise ModelError(f"Joint {self.name!r}: each bolt needs its own name")
         if not self.friction > 0:
@@ -388,6 +397,7 @@ class Joint(Node):
         from .interfaces import _axis, _case
         end, out, left = _case(case), [], []
         letter, n = _axis(self.bolts[0].axis)
+        touching = self.bolts[0].contact
         for b in self.bolts:
             preload, f = b._preload(case), b.fastener
             if not preload > 0:
@@ -396,7 +406,9 @@ class Joint(Node):
                                  + " to be checked: without one nothing presses the part on the wall.  "
                                    "Give preload= in N")
             left.append(self.preload_left * preload)
-            both = dict(seat=b.seat_region, face=b.region, axis=b.axis, preload=preload, case=case)
+            # With contact the seat's reaction is all of the tension.
+            both = dict(seat=b.seat_region, face=b.region, axis=b.axis, preload=0.0 if touching else preload,
+                        case=case)
             A = f.stress_area
             out += [BoltStress(**both, tension_area=f.bearing_area, name=f"bearing[{b.name}]{end}")
                     <= crushing_strength(material, letter) / self.safety,
@@ -405,11 +417,14 @@ class Joint(Node):
                     # Lifting by `safety` times the load: clamp >= the preload left x (1 - 1 / safety).
                     ReactionForce(b.region, tuple(n), offset=left[-1], case=case,
                                   name=f"clamp_left[{b.name}]{end}") >= left[-1] * (1 - 1 / self.safety)]
+            if touching:                     # lifting is the model's own, and so is slipping
+                out.pop()
+                continue
             if self.slips:
                 wall = min(crushing_strength(material, a) for a in "xyz" if a != letter)
                 out.append(BoltStress(**both, shear_area=float(b.size[1:]) * b.depth,
                                       name=f"hole_wall[{b.name}]{end}") <= wall / self.safety)
-        if not self.slips:
+        if not self.slips and not touching:
             mean = sum(left) / len(left)
             out.append(PreloadNeeded([b.region for b in self.bolts], [b.at for b in self.bolts],
                                      [b.clearance / 2 for b in self.bolts], self.bolts[0].axis, self.friction,

@@ -46,6 +46,9 @@ SETTLED = 1e-9
 #: Iterations of GMRES past which a new factor is cheaper, and the share of
 #: ``base`` that points which let go keep in it, so that it stays regular.
 REFACTOR, FLOOR = 40, 1e-4
+ROUNDS = 40                             # of ``descend``, each with its own limits of friction
+LOOSE = ("nothing holds the part: its contacts let go or slide under the load, and no support stops it.  "
+         "Contacts only push, and friction holds only what is pressed")
 #: The share of ``base`` that holds a loose part near where it is for a step.
 HOLD = 1e-2
 
@@ -126,10 +129,11 @@ class Points:
                                            optimize=True))
         return els, ke.reshape(len(els), 3 * k, 3 * k)
 
-    def law(self, u: np.ndarray, old: State, glued=False):
+    def law(self, u: np.ndarray, old: State, glued=False, limit: np.ndarray | None = None):
         """Tractions on the part (P, 3) for displacements ``u`` (3 n,), minus
         their derivative by each point's displacement (P, 3, 3), and a
-        ``Found``.  ``glued`` (P,): points that touch and stick whatever their gap."""
+        ``Found``.  ``glued`` (P,): points that touch and stick whatever their
+        gap.  ``limit`` (P,): the most friction, MPa, instead of ``mu p``."""
         at, n = (self.B @ u).reshape(-1, 3), self.normal
         g = self.gap + (n * at).sum(1)
         closed = (g <= 0) | glued
@@ -137,16 +141,19 @@ class Points:
         nn = n[:, :, None] * n[:, None, :]
         tangent = np.eye(3) - nn
         trial = self._trial(u, old)
-        size, most = np.linalg.norm(trial, axis=1), self.mu * p
-        slips = closed & (size > most) & ~np.asarray(glued)
+        size, most = np.linalg.norm(trial, axis=1), self.mu * p if limit is None else limit
+        rubs = closed if limit is None else np.ones_like(closed)
+        slips = rubs & (size > most) & ~np.asarray(glued)
         m = trial / np.maximum(size, 1e-300)[:, None]
-        shear = np.where(slips[:, None], most[:, None] * m, trial) * closed[:, None]
+        most = np.where(slips, most, 0.0)
+        shear = np.where(slips[:, None], most[:, None] * m, trial) * rubs[:, None]
         ratio = np.where(slips, most / np.maximum(size, 1e-300), 1.0)
         D = (self.kn * closed)[:, None, None] * nn
-        D += (self.kt * ratio * closed)[:, None, None] * tangent
+        D += (self.kt * ratio * rubs)[:, None, None] * tangent
         mm, mn = m[:, :, None] * m[:, None, :], m[:, :, None] * n[:, None, :]
         D -= (self.kt * ratio * slips)[:, None, None] * mm
-        D += (self.mu * self.kn * slips)[:, None, None] * mn
+        if limit is None:
+            D += (self.mu * self.kn * slips)[:, None, None] * mn
         return p[:, None] * n + shear, D, Found(p, shear, g, slips)
 
     def nearest(self, u: np.ndarray):
@@ -197,12 +204,12 @@ class Path:
 
 class ContactProblem:
     """``factor(k, extra)`` factors ``P = K + diag(k) + `` the element matrices
-    ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones; ``springs`` (ndof,) the real ones;
-    ``nodes`` (n, 3) and the ``fixed`` DOFs, to tell when nothing holds the part."""
+    ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones;
+    ``apply(u)`` is ``K u``; ``springs`` (ndof,) the real ones; ``nodes`` (n, 3) and the ``fixed`` DOFs, to tell when nothing holds the part."""
 
-    def __init__(self, factor, points: Points, springs: np.ndarray, nodes: np.ndarray, fixed: np.ndarray,
+    def __init__(self, factor, apply, points: Points, springs: np.ndarray, nodes: np.ndarray, fixed: np.ndarray,
                  base: np.ndarray | None = None):
-        self.factor, self.points, self.springs = factor, points, springs
+        self.factor, self.apply, self.points, self.springs = factor, apply, points, springs
         self.slow = False
         x = (nodes - nodes.mean(0)) / np.ptp(nodes, axis=0).max()
         self.rigid = np.zeros((x.size, 6))                          # three slides and three turns
@@ -215,7 +222,8 @@ class ContactProblem:
 
     def rebase(self, D: np.ndarray, floor: float = FLOOR) -> None:
         """Factor again with the points' stiffness ``D`` (P, 3, 3), and
-        ``floor`` of what they have when all touch, so that it is regular."""
+        ``floor`` of what they have when all touch, so that it is regular and
+        a point that closes on a void is not all new to it."""
         self.base = (self.points.stiffness(D) + sp.diags(floor * self.all, format="csr")).tocsr()
         self._P = None                       # let the old factor go first
         self._P = self.factor(self.springs + floor * self.all, self.points.blocks(D))
@@ -227,9 +235,13 @@ class ContactProblem:
         zero, tight = np.zeros(F.size), None
         old, u, held = self.points.fresh(), zero, zero
         if preload is not None and preload.any():
-            u, found = self.newton(preload, zero, old, u if start is None else start.tight)
+            u, found = self.settle(preload, zero, old, u, None if start is None else start.tight)
             old, held, tight = self.points.state(u, found), preload + self.springs * u, u
-        u, found = self.newton(F + held, self.springs, old, u if start is None else start.u)
+        # Friction remembers where the points were when tightened, so what the
+        # last design tells is how far the load moved them from there.
+        warm = None if start is None else start.u if tight is None or start.tight is None \
+            else tight + (start.u - start.tight)
+        u, found = self.settle(F + held, self.springs, old, u, warm)
         return Path(u, tight, old, found, held - self.springs * u)
 
     def adjoint(self, path: Path, G: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
@@ -251,9 +263,13 @@ class ContactProblem:
         return lam, self._adjoints(D0, np.zeros(G.shape[1]), G0)
 
     def _adjoints(self, D, springs, G):
+        # A move that meets no resistance has no derivative: a little keeps it still.
+        hold = (FLOOR if self.loose(D, springs) else 0.0) * self.all
         if len(G) > 1:                       # a factor of its own pays
-            self.rebase(self.points.symmetric(D))
-        E = self.points.stiffness(D) + sp.diags(springs - self.springs, format="csr") - self.base
+            # No point closes or opens any more, so no floor: a void is softer
+            # yet, and each solve would have to take it out again there.
+            self.rebase(self.points.symmetric(D), FLOOR if self.loose(D, self.springs) else 0.0)
+        E = self.points.stiffness(D) + sp.diags(springs + hold - self.springs, format="csr") - self.base
         return np.stack([self.step(E, g, np.zeros(g.size), transpose=True, tol=ADJOINT_TOL) for g in G])
 
     def by_area(self, path: Path, lam: np.ndarray, lam0: np.ndarray | None) -> np.ndarray:
@@ -265,9 +281,67 @@ class ContactProblem:
             out += (pts.law(path.tight, pts.fresh())[0] * (pts.B @ lam0).reshape(-1, 3)).sum(1)
         return out
 
-    def newton(self, F, springs, old: State, u):
-        """Equilibrium of K u + springs u = F + contacts, from ``u``."""
-        pts, before, idle, K_u = self.points, None, 0, None
+    def settle(self, F, springs, old, u, warm):
+        """``newton`` from ``warm``, the last design's answer, or if that
+        leads nowhere, or there is none, from ``u``, or from where ``descend``
+        gets to, which is slow but sure."""
+        for start in (warm, u):
+            if start is not None:
+                try:
+                    return self.newton(F, springs, old, start)
+                except (ModelError, SolverError):
+                    self.rebase(self.points.stuck())
+        return self.newton(F, springs, old, self.descend(F, springs, old, u), sure=True)
+
+    def descend(self, F, springs, old: State, u):
+        """Displacements close to equilibrium.  With the most that friction can
+        carry held at ``mu`` times the pressure of the last round (first
+        without a limit), equilibrium is the least of a convex energy, which
+        steps with an exact line search always reach, unless it has none
+        because nothing holds the part."""
+        pts, limit = self.points, np.where(self.points.mu > 0, np.inf, 0.0)
+        K_u, last = self.apply(u) if u.any() else np.zeros(u.size), None
+        for _ in range(ROUNDS):
+            for _ in range(MAX_NEWTON):
+                t, D, _ = pts.law(u, old, limit=limit)
+                if self.slow:
+                    self.rebase(D)
+                hold = (HOLD if self.loose(D, springs) else 0.0) * self.all
+                left = F + pts.force(t) - K_u - springs * u
+                E = pts.stiffness(D) + sp.diags(springs + hold - self.springs, format="csr") - self.base
+                du = self.step(E, left, np.zeros(u.size))
+                K_du = self.apply(du)
+
+                def downhill(a):
+                    v = u + a * du
+                    return du @ (F + pts.force(pts.law(v, old, limit=limit)[0]) - K_u - a * K_du - springs * v)
+                lo, hi = 0.0, 1.0
+                while downhill(hi) > 0:
+                    lo, hi = hi, 2.0 * hi
+                    # The load goes on working, however far, and strains nothing.
+                    if hi * np.abs(du).max() > 100.0 * self.size and hi * (du @ K_du) < 1e-6 * downhill(hi):
+                        raise ModelError(LOOSE)
+                for _ in range(30):
+                    mid = 0.5 * (lo + hi)
+                    lo, hi = (mid, hi) if downhill(mid) > 0 else (lo, mid)
+                a = 1.0 if lo <= 1.0 <= hi else 0.5 * (lo + hi)
+                u, K_u = u + a * du, K_u + a * K_du
+                if a * np.abs(du).max() <= 1e-6 * np.abs(u).max():
+                    break
+            else:
+                if hold.any():
+                    raise ModelError(LOOSE)
+            limit = pts.mu * pts.law(u, old, limit=limit)[2].pressure
+            if last is not None and np.abs(u - last).max() <= 1e-4 * np.abs(u).max():
+                break
+            last = u
+        return u
+
+    def newton(self, F, springs, old: State, u, sure: bool = False):
+        """Equilibrium of K u + springs u = F + contacts, from ``u``.
+        ``sure``: there is one, though a small move may meet no resistance,
+        such as a turn round a bar whose every point slides."""
+        pts, before, idle, K_u = self.points, None, 0, self.apply(u) if u.any() else np.zeros(u.size)
         for it in range(1, MAX_NEWTON + 1):
             glued = pts.nearest(u) if it == 1 else False
             t, D, found = pts.law(u, old, glued)
@@ -280,20 +354,23 @@ class ContactProblem:
             # that nothing holds for a moment is held near where it is.
             hold = HOLD * self.all if self.loose(D, springs) else 0.0 * self.all
             idle += hold.any()
-            if idle > 12:
-                raise ModelError("nothing holds the part: its contacts let go or slide under the load, and no "
-                                 "support stops it.  Contacts only push, and friction holds only what is pressed")
+            if idle > 12 and not sure:
+                raise ModelError(LOOSE)
             new = self.step(C + sp.diags(springs + hold - self.springs, format="csr") - self.base, b + hold * u, u)
             K_new = b + hold * (u - new) - C @ new - springs * new        # K new, from the equation it solves
-            if K_u is not None:
+            if not np.any(glued):
                 new, K_new = self.shorten(u, K_u, new, K_new, F, springs, old)
             K_u = K_new
             size = np.abs(new).max()
             change = np.abs(new - u).max()
+            # A part that drifts off is not at rest, however small a step is beside the way it has come.
+            rests = np.abs(hold * (new - u)).max() <= 1e-6 * np.abs(b).max()
             u, last, before = new, before, closed
-            if last is not None and np.array_equal(last, closed) and change <= SETTLED * size:
+            if last is not None and np.array_equal(last, closed) and change <= SETTLED * size and rests:
                 found.iterations = it
                 return u, pts.law(u, old)[2]
+        if not rests:
+            raise ModelError(LOOSE)
         if change <= 1e-4 * size:
             found.iterations = it
             return u, pts.law(u, old)[2]
@@ -303,7 +380,8 @@ class ContactProblem:
     def shorten(self, u, K_u, new, K_new, F, springs, old):
         """The step from ``u`` to ``new``, or if that leaves far more out of
         balance than there was, as much of it as leaves the least.  When all
-        points slide, a step can overshoot by the size of the part.  ``K_u``, ``K_new``: the part's forces at both."""
+        points slide, a step can overshoot by the size of the part.
+        ``K_u``, ``K_new``: the part's forces at both."""
         weight = 1.0 / np.maximum(self.all, 1e-300) * (self.all > 0)
 
         def left(a):

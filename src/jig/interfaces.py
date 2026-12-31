@@ -89,6 +89,10 @@ class Interface(Node):
         """Bodies of other material it puts in the part (``Inclusion``)."""
         return []
 
+    def contacts(self) -> list:
+        """What the part rests or is pressed on because of it (``jig.Contact``)."""
+        return []
+
     def conditions(self) -> list:
         """Conditions of physics other than elasticity, such as a
         ``HeatSource`` on its face (``jig.Condition``)."""
@@ -128,6 +132,13 @@ class BoltHole(Interface):
     ``checks(material)`` gives the limits that keep the joint sound, that
     squeeze among them; a ``Part`` refuses a preload that crushes its
     material.
+
+    ``contact=True`` replaces that stand-in by the thing itself: the wall is a
+    ``jig.Contact`` of the part (``Part.contacts``), and nothing holds the
+    face but the bolt's pull on its seat, the wall's push wherever the part
+    touches it, and friction.  The part can then lift, pry and slide.  Give
+    ``stiffness`` and ``preload``; ``tension()`` is the bolt's real tension,
+    prying included.
     """
 
     name: str
@@ -143,6 +154,7 @@ class BoltHole(Interface):
     seat: float = 1.0            # least boss margin round the bearing face, mm
     stiffness: float = 0.0       # bolt's axial stiffness, N/mm; 0 = no bolt spring
     preload: float | dict = 0.0  # bolt tension, N (or per load case)
+    contact: bool = False        # held by the bolt's pull on a jig.Contact, not by its face
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
@@ -165,6 +177,9 @@ class BoltHole(Interface):
         elif self.diameter and self.diameter != self.fastener.diameter:
             self.fastener = replace(self.fastener, diameter=self.diameter)
         self.size = self.fastener.size
+        if self.contact and not (self.stiffness > 0 and any(pre)):
+            raise ModelError(f"BoltHole {self.name!r}: with contact=True only the bolt holds the part, so it needs "
+                             "stiffness and preload")
         if self.seat < 0:
             raise ModelError(f"BoltHole {self.name!r}: seat must not be negative, got {self.seat}")
         if self.fastener.countersunk and self.depth < self.fastener.countersink_depth + self.seat:
@@ -240,8 +255,14 @@ class BoltHole(Interface):
             return []
         if not self.stiffness:
             return [Fixed(self.region)]
-        letter, _ = _axis(self.axis)
+        letter, n = _axis(self.axis)
         k = tuple(self.stiffness if a == letter else 0.0 for a in "xyz")
+        if self.contact:
+            pull = {c: tuple(P * n) for c, P in self.preload.items()} if isinstance(self.preload, dict) else \
+                tuple(self.preload * n)
+            c = tuple(np.asarray(self.at) - n * self.depth / 2)
+            sleeve = Region(f"{self.name}.sleeve", G.Cylinder(c, self.outer_radius, self.depth + 1.0, letter))
+            return [Spring(self.seat_region, k, pull, sleeve)]
         return [Fixed(self.region), Spring(self.seat_region, k)]
 
     def _preload(self, case: str) -> float:
@@ -256,7 +277,7 @@ class BoltHole(Interface):
                              "give stiffness= (e.g. fastener.axial_stiffness(grip))")
         _, n = _axis(self.axis)
         return ReactionForce(self.seat_region, tuple(-n), name=f"tension[{self.name}]" + _case(case),
-                             case=case, offset=self._preload(case))
+                             case=case, offset=0.0 if self.contact else self._preload(case))
 
     def clamp(self, case: str = "") -> ReactionForce:
         """The force (N) the face presses on the wall with: the preload, less
@@ -265,6 +286,9 @@ class BoltHole(Interface):
         if not self.fixed:
             raise ModelError(f"BoltHole {self.name!r}: clamp() reads the face's reaction, so the "
                              "hole must be fixed=True")
+        if self.contact:
+            raise ModelError(f"BoltHole {self.name!r}: with contact=True the whole face presses on the wall, not "
+                             "each bolt's; read jig.ContactForce of the contact instead of clamp()")
         _, n = _axis(self.axis)
         return ReactionForce(self.region, tuple(n), name=f"clamp[{self.name}]" + _case(case),
                              case=case, offset=self._preload(case))
@@ -609,6 +633,7 @@ class Part(Node):
     conditions: list = field(default_factory=list)   # as Study.conditions, beside the interfaces' own
     physics: list = field(default_factory=list)      # as Study.physics
     min_buckling_factor: float = 1.0                 # as Study.min_buckling_factor
+    contacts: list = field(default_factory=list)     # as Study.contacts, beside the interfaces' own
 
     def __post_init__(self):
         check_min_buckling_factor(self)
@@ -637,7 +662,15 @@ class Part(Node):
         return [s for i in self.interfaces if (s := i.solid()) is not None]
 
     def voids(self) -> list[Shape]:
-        return [s for i in self.interfaces if (s := i.void()) is not None]
+        """What must stay empty: the interfaces' voids, and the obstacles
+        that reach into the domain."""
+        lo, hi = np.array(self.domain.lo), np.array(self.domain.hi)
+        x = np.stack(np.meshgrid(*[np.linspace(a, b, 25) for a, b in zip(lo, hi)], indexing="ij"), -1).reshape(-1, 3)
+        return [s for i in self.interfaces if (s := i.void()) is not None] + [
+            c.against for c in self.all_contacts() if c.against.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
+
+    def all_contacts(self) -> list:
+        return [c for i in self.interfaces for c in i.contacts()] + list(self.contacts)
 
     def to_study(self, geometry: Shape | None = None) -> Study:
         """The analysis problem.  ``geometry`` defaults to the design space;
@@ -653,4 +686,5 @@ class Part(Node):
             settings=self.settings, name=self.name, monitor=list(self.monitor),
             inclusions=[c for i in self.interfaces for c in i.inclusions()],
             conditions=[c for i in self.interfaces for c in i.conditions()] + list(self.conditions),
-            physics=list(self.physics), min_buckling_factor=self.min_buckling_factor)
+            physics=list(self.physics), min_buckling_factor=self.min_buckling_factor,
+            contacts=self.all_contacts())

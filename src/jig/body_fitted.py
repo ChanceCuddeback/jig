@@ -378,6 +378,37 @@ class _Regions:
         inside[self.nodes(region)] = True
         return self.faces[inside[self.faces[:, :3]].all(1)]
 
+    def spread(self, region) -> np.ndarray | None:
+        """Each node's share (N,) of the surface inside ``region``, none
+        negative, or None if no face is in it.  Faces that its edge crosses
+        count with the part inside, so that the middle of the shares is the
+        region's on a coarse mesh too: a bolt's lever arm depends on it."""
+        core = self.faces_of(region)
+        if not len(core):
+            return None
+        X = self.mesh.nodes
+
+        def normals(f):
+            n = np.cross(X[f[:, 1]] - X[f[:, 0]], X[f[:, 2]] - X[f[:, 0]])
+            return n / np.linalg.norm(n, axis=1)[:, None]
+        # Faces that lie as those wholly inside do: not a bore's wall, for a seat round it.
+        facing = np.abs(normals(self.faces) @ normals(core).T).max(1) > 0.9
+        reach = np.linalg.norm(np.ptp(X[self.faces[:, :3]], axis=1), axis=1)
+        d = region.selector.evaluate(X[self.faces[:, :3]].reshape(-1, 3)).reshape(-1, 3).min(1)
+        f = self.faces[facing & (d <= reach)]
+        # Each face is four triangles between its six nodes, and each of those 64 points.
+        four = f[:, [[0, 3, 5], [3, 1, 4], [5, 4, 2], [3, 4, 5]]].reshape(-1, 3)
+        k = 8
+        L = np.array([(3 * i + s, 3 * j + s) for i in range(k) for j in range(k - i)
+                      for s in ((1, 2) if i + j < k - 1 else (1,))]) / (3 * k)
+        L = np.column_stack([1 - L.sum(1), L])
+        T = X[four]
+        area = 0.5 * np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1)
+        x = np.einsum("qa,tai->tqi", L, T)
+        inside = region.selector.evaluate(x.reshape(-1, 3)).reshape(x.shape[:2]) <= 1e-6 + 0.01 * self.size
+        w = np.zeros(len(X))
+        np.add.at(w, four, area[:, None] * (inside @ L))
+        return w / w.sum()
 
     def own_surface(self, domain) -> np.ndarray:
         """Boundary faces that are the part's own surface: their centroids
@@ -502,20 +533,21 @@ class TetElasticity:
         self.mats = [E0 * D_hat] + [inc.modulus() * D_hat for inc in study.inclusions]
         self.D = mm.per_material(self.mats)
         ndof = 3 * mesh.n_nodes
-        fixed, springs, self.preload = [np.zeros(0, int)], np.zeros(ndof), np.zeros(ndof)
+        fixed, springs, self.preload = [np.zeros(0, int)], np.zeros(ndof), np.zeros((len(mm.cases), ndof))
         bc_nodes = []
         for s in study.supports:
             nodes = regions.nodes(s.region)
             bc_nodes.append(nodes)
             if hasattr(s, "stiffness"):
-                f = regions.faces_of(s.region)
-                if len(f):
-                    w = _area_weights(mesh.nodes, f, hrz=True)
-                else:
+                w = regions.spread(s.region)
+                if w is None:
                     w = np.zeros(mesh.n_nodes)
                     w[nodes] = 1.0 / nodes.size
+                if s.sleeve is not None:
+                    bc_nodes.append(np.flatnonzero(s.sleeve.selector.evaluate(mesh.nodes) <= 0))
                 springs.reshape(-1, 3)[:] += np.outer(w, s.stiffness)
-                self.preload += np.outer(w, s.preload).ravel()
+                for c, case in enumerate(mm.cases):
+                    self.preload[c] += np.outer(w, s.preload_in(case)).ravel()
                 continue
             for ax in s.dofs:
                 fixed.append(3 * nodes + AXES[ax])
@@ -607,10 +639,11 @@ class TetElasticity:
                 self.model.refactor(k, extra)
             return self.model.solve
         self.model = None
-        self.problem = ContactProblem(factor, self.points, self.springs, self.mm.mesh.nodes, self.fixed)
+        self.problem = ContactProblem(factor, lambda u: self.model.apply(u), self.points, self.springs,
+                                      self.mm.mesh.nodes, self.fixed)
         out = []
         for c, F in enumerate(self.total):
-            path = self.problem.run(F, self.preload)
+            path = self.problem.run(F, self.preload[c])
             self.found[c] = path.found
             out.append(path.u)
         return np.stack(out)
@@ -889,6 +922,10 @@ def _reaction(r, mm):
     d = np.asarray(r.direction, float)
     d = d / np.linalg.norm(d)
     nodes = mm.regions.nodes(r.region)
+    # A spring there also holds the nodes just outside, on the faces its edge crosses.
+    share = mm.regions.spread(r.region) if el.springs.any() else None
+    if share is not None:
+        nodes = np.union1d(nodes, np.flatnonzero(share * el.springs.reshape(-1, 3).any(1)))
     x = mm.mesh.nodes[nodes]
     w = np.zeros((mm.mesh.n_nodes, 3))
     w[nodes] = d if not hasattr(r, "about") else np.cross(d, x - np.asarray(r.about, float))

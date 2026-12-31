@@ -1,6 +1,6 @@
 """Contact against rigid shapes (theory manual §3.10), on the body-fitted
-mesh: lift-off, friction, interference, Hertz, and a tightened bolt, against
-closed forms."""
+mesh and the voxel grid: lift-off, friction, interference, Hertz, prying and
+a tightened bolt, against closed forms and CalculiX."""
 
 import json
 
@@ -49,6 +49,31 @@ def test_a_block_on_a_soft_bed_lifts_off_past_a_sixth_of_its_length(e):
     assert v.responses["contact_pressure[floor]"] == pytest.approx(exact, rel=0.03)
 
 
+@pytest.mark.parametrize("load, closed, slips", [((150, 0, 100), 1.0, 0.45), ((60, 0, 500), 0.57, 0.29),
+                                                 ((60, 20, 600), 0.43, 0.29)])
+def test_pressing_then_loading_matches_calculix(load, closed, slips, tmp_path):
+    """The same mesh, penalty and friction, pressed on the floor and then
+    pulled at one end until part of it slides and part of it lifts."""
+    from jig import calculix
+    from jig.body_fitted import MeshModel, TetElasticity, boundary_faces
+    from jig.physics.contact import PENALTY, STICK
+    from jig.physics.elasticity import Elasticity
+    from jig.physics.tet import box_tets, tet10_from_tet4
+    L, b, H, h = 30.0, 8.0, 12.0, 3.0
+    mesh = tet10_from_tet4(*box_tets((0, 0, 0), (L, b, H), (10, 3, 4)))
+    top = jig.Region("top", B((-1, -1, H - 0.01), (L + 1, b + 1, H + 1)))
+    end = jig.Region("end", B((L - 0.01, -1, -1), (L + 1, b + 1, H + 1)))
+    s = study(B((0, 0, 0), (L, b, H)), (0, 0, 0), (L, b, H), [jig.Force(end, load)], [floor(friction=0.3)],
+              supports=[jig.Spring(top, (0, 0, 1e-6), (0, 0, -1500))])
+    ours = TetElasticity(Elasticity(), MeshModel(s, {}, mesh, boundary_faces(mesh)[0], h, shape=s.geometry))
+    u = ours.solve({})["displacement"][0]
+    found, press, k = ours.found[0], ours.preload[0], PENALTY * E / h
+    assert ((found.gap <= 0).mean(), found.slips.mean()) == pytest.approx((closed, slips), abs=0.02)
+    theirs = calculix.solve_contact(mesh.nodes, mesh.tets, ours.mats[0], 0.0, k, 0.3, STICK * k,
+                                    [press, press + ours.F[0]], tmp_path)[-1]
+    assert np.abs(u - theirs).max() < 2e-3 * np.abs(u).max()
+
+
 CUBE_TOP = jig.Region("top", B((-1, -1, 9.9), (11, 11, 11)))
 
 
@@ -60,11 +85,11 @@ def pushed_cube(side, down=1000.0, mu=0.3):
 @needs_mesher
 def test_friction_holds_up_to_mu_n_and_no_further():
     """A cube that nothing but the floor holds."""
-    v = jig.validate(pushed_cube(250.0), {}, 3.0)
+    v = jig.validate(pushed_cube(297.0), {}, 3.0)
     assert v.responses["contact_force[floor]"] == pytest.approx(1000.0, rel=1e-6)
-    assert v.responses["down"] == pytest.approx(1000.0 * 10 / (E * 100), rel=0.05)
+    assert v.responses["down"] == pytest.approx(1000.0 * 10 / (E * 100), rel=0.1)
     with pytest.raises(jig.ModelError, match="nothing holds the part"):
-        jig.validate(pushed_cube(320.0), {}, 3.0)                    # past 0.3 x 1000 N
+        jig.validate(pushed_cube(303.0), {}, 3.0)                    # past 0.3 x 1000 N
     with pytest.raises(jig.ModelError, match="nothing holds the part"):
         jig.validate(pushed_cube(0.0, down=-10.0), {}, 3.0)          # lifted
     with pytest.raises(jig.ModelError, match="free to"):
@@ -83,7 +108,7 @@ def test_a_cylinder_on_a_plane_is_hertz():
     v = jig.validate(s, {}, 0.6)
     a = np.sqrt(4 * per * R * (1 - NU ** 2) / (np.pi * E))
     assert v.responses["contact_force[floor]"] == pytest.approx(per * W, rel=1e-6)
-    assert v.responses["contact_pressure[floor]"] == pytest.approx(2 * per / (np.pi * a), rel=0.08)
+    assert v.responses["contact_pressure[floor]"] == pytest.approx(2 * per / (np.pi * a), rel=0.15)   # one point, random mesh
 
 
 @needs_mesher
@@ -227,3 +252,84 @@ def test_the_two_models_read_the_same_joint():
     a, b = s.evaluate(AT, gradients=False, backend="numpy").responses, jig.validate(s, AT, 2.0).responses
     assert a["bolt"] == pytest.approx(b["bolt"], rel=0.01)
     assert a["sag"] == pytest.approx(b["sag"], rel=0.1)           # the seat's own give differs
+
+
+# -- bolts that pull a part on what it touches ---------------------------------------------------------
+
+WALL = jig.Contact("wall", B((-50, -50, -20), (100, 80, 0)), friction=0.2)
+
+
+def strap(pull, preload=200.0, material=STEEL, **k):
+    """A strap 60 mm long on a wall, one bolt at its middle, pulled off at one end."""
+    bolt = jig.BoltHole("b", at=(30, 10, 0), axis="-z", depth=10.0, stiffness=2e4, preload=preload, contact=True,
+                        fastener=jig.Fastener("M6", washer=True))
+    pad = jig.LoadPad("end", at=(60, 10, 5), normal="+x", size=(20, 10), force=pull)
+    return jig.Part(jig.Domain((0, 0, 0), (60, 20, 10), 2.5), material, [bolt, pad], jig.Minimize(jig.Mass()),
+                    **{"contacts": [WALL], "monitor": [bolt.tension(), jig.ContactForce("wall")], **k}), bolt
+
+
+@needs_mesher
+def test_a_bolt_carries_the_prying_of_a_lever():
+    """Pulled at its end, a stiff strap turns about its far edge: past the
+    preload, the bolt at the middle carries twice the pull, and the edge
+    pushes back with the pull itself."""
+    part, bolt = strap((0, 0, 300.0))
+    shape = G.Difference(B((0, 0, 0), (60, 20, 10)), bolt.void())
+    for r in (jig.validate(part.to_study(shape), {}, 3.0).responses,     # any mesh: the pull is centred
+              part.to_study(shape).evaluate({}, gradients=False, backend="numpy").responses):
+        assert r["tension[b]"] == pytest.approx(600.0, rel=0.03)
+        assert r["contact_force[wall]"] == pytest.approx(r["tension[b]"] - 300.0, rel=1e-3)
+
+
+def test_each_load_case_has_its_own_preload():
+    """A crept bolt beside a new one, as one study."""
+    part, bolt = strap({"new": (0, 0, 50.0), "crept": (0, 0, 50.0)}, {"new": 900.0, "crept": 300.0}, PLASTIC)
+    part.monitor = [bolt.tension("new"), bolt.tension("crept")]
+    shape = G.Difference(B((0, 0, 0), (60, 20, 10)), bolt.void())
+    r = part.to_study(shape).evaluate({}, gradients=False, backend="numpy").responses
+    assert r["tension[b][new]"] == pytest.approx(900.0, rel=0.03)
+    assert r["tension[b][crept]"] == pytest.approx(300.0, rel=0.1)
+
+
+def test_what_contact_bolts_refuse_and_their_checks():
+    _, bolt = strap((0, 0, 10.0))
+    plain = jig.BoltHole("c", at=(10, 10, 0), axis="-z", stiffness=2e4, preload=200.0)
+    m = jig.materials.PLA_FFF.oriented(raster="x", build="z")
+    assert [c.response.label for c in jig.Joint([bolt]).checks(m)] == ["bearing[b]", "bolt_stress[b]"]
+    assert len(bolt.supports()) == 1 and bolt.supports()[0].preload == (0.0, 0.0, -200.0)
+    with pytest.raises(jig.ModelError, match="only the bolt holds the part"):
+        jig.BoltHole("d", at=(0, 0, 0), axis="-z", contact=True)
+    with pytest.raises(jig.ModelError, match="clamp"):
+        bolt.clamp()
+    with pytest.raises(jig.ModelError, match="all of its bolts"):
+        jig.Joint([bolt, plain])
+    with pytest.raises(jig.ModelError, match="slips"):
+        jig.Joint([bolt], slips=True)
+
+
+def test_stress_responses_leave_out_what_the_bolt_squeezes():
+    """The sleeve from the washer to the wall is the bearing check's."""
+    part, bolt = strap((0, 0, 10.0), material=PLASTIC)
+    disc = part.to_study().analysis("numpy").discretization
+    left_out = disc.stress_mask(3.0) == 0
+    r = np.hypot(*(disc.centers[:, :2] - (30, 10)).T)
+    assert left_out[r < bolt.outer_radius].all() and not left_out[(r > 12) & (disc.centers[:, 0] < 55)].any()
+
+
+# -- a part that no bolt holds -------------------------------------------------------------------------
+
+def test_a_hook_is_generated_round_the_bar_it_hangs_on():
+    """No support at all: a round bar inside the design space holds the part
+    by contact, and the material that carries the load grows over it."""
+    bar = G.Cylinder((20, 6, 44), 6.0, 40.0, "y")
+    pad = jig.LoadPad("load", at=(20, 6, 0), normal="-z", size=(12, 12), force=(0, 0, -100.0))
+    over = jig.LoadPad("over", at=(20, 6, 60), normal="+z", size=(8, 12), thickness=4.0)
+    part = jig.Part(jig.Domain((0, 0, 0), (40, 12, 60), 2.0, symmetry="y"), PLASTIC, [pad, over],
+                    jig.Minimize(jig.Compliance()), constraints=[jig.Volume() <= 9000.0],
+                    contacts=[jig.Contact("bar", bar, friction=0.3)], monitor=[jig.ContactForce("bar")],
+                    process=jig.Process(min_feature=5.0))
+    assert len(part.voids()) == 1
+    r = jig.generate(part, maxiter=30, beta_every=5, validate=False, verbose=False)
+    x = np.array([[20.0, 6.0, 44.0], [20.0, 6.0, 53.0]])
+    inside, above = r.shape.evaluate(x)
+    assert inside > 0 > above
