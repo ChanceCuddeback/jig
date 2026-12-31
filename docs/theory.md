@@ -3148,6 +3148,8 @@ the mesh with no held or spring DOF is held still: it keeps its volume and
 mass, carries no stress, and is reported (`mesh_info["loose_pieces"]`,
 `["loose_volume"]`), because it would be loose in the part. A loose piece
 that carries a load has no static solution, and the study is refused.
+Pieces that do touch a support are counted (`mesh_info["pieces"]`): a generated
+shape with more than one meets its limits, but is no single part, and fails.
 
 **Responses.** Mass and volume are those of the part's elements
 (inclusions excluded, as in §5.5). Compliance is

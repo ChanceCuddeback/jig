@@ -65,6 +65,10 @@ what follows; studies that use it do not load any more.
 
 ### Wrong answers fixed
 
+* **A generated part in several pieces fails.** Two of a bracket's four bolt
+  bosses came out joined to nothing, each held by its own bolt, and every
+  limit read as met. The body-fitted check now counts such pieces, and a
+  shape with more than one is not feasible. Event schema 1.14.
 * **`refine` drops the body-fitted verdict of the design it starts from.** It
   carried that over to the new shape, which nothing had checked.
 * **Peak stress on surfaces oblique to the grid.** Voxels less than a

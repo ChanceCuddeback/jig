@@ -105,6 +105,11 @@ class Validation(Evaluation):
         below that the part collapses under its load."""
         return not self.buckling_unchecked and all(self._buckling_ok(f, tol) for f in self.buckling.values())
 
+    @property
+    def one_piece(self) -> bool:
+        """Whether everything a support holds is joined (``mesh_info["pieces"]``)."""
+        return self.mesh_info.get("pieces", 1) <= 1
+
     def _buckling_ok(self, factor: float, tol: float) -> bool:
         return factor >= 1 and violation(factor, self.min_buckling_factor, ">=") <= tol
 
@@ -773,6 +778,8 @@ def validate(study, values: dict | None = None, size: float = 1.0,
                    "surface_error_mean": float(surf_err.mean()),
                    "symmetry_reaction": elastic.symmetry_reaction()
                    if isinstance(elastic, TetElasticity) else 0.0,
+                   # Those that touch a support: more than one is no single part.
+                   "pieces": int(np.unique(_piece_of_node(mesh)[mesh.tets[:, 0]]).size - loose.size),
                    "loose_pieces": int(loose.size), "loose_volume": float(loose.sum()),
                    "solver": model.solver if model is not None else ""},
         timings={"surface": t1 - t0, "mesh": t2 - t1, "solve": t3 - t2, "buckling": tb - t3,
@@ -916,6 +923,17 @@ def _max_temperature(r, mm):
     return mm.peaks[r.label]
 
 
+def _piece_of_node(mesh: TetMesh) -> np.ndarray:
+    """For each node, the number of the connected piece of the mesh it is in."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    rows = mesh.tets.ravel()                                  # each node to its element's first
+    cols = np.repeat(mesh.tets[:, 0], mesh.tets.shape[1])
+    n = mesh.n_nodes
+    return connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
+                                directed=False)[1]
+
+
 def _loose_pieces(mesh: TetMesh, held: np.ndarray, loaded: np.ndarray,
                   load: str = "a load", support: str = "support"):
     """Pieces of the mesh that touch no support: a generated shape can hold
@@ -925,13 +943,7 @@ def _loose_pieces(mesh: TetMesh, held: np.ndarray, loaded: np.ndarray,
     carry no stress), and each piece's volume (mm^3).  A loose piece that
     carries a load cannot be analysed: it is refused.  ``held`` and
     ``loaded`` are node masks; heat asks the same of its sinks and sources."""
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    rows = mesh.tets.ravel()                                  # each node to its element's first
-    cols = np.repeat(mesh.tets[:, 0], mesh.tets.shape[1])
-    n = mesh.n_nodes
-    _, label = connected_components(coo_matrix((np.ones(rows.size), (rows, cols)), shape=(n, n)),
-                                    directed=False)
+    n, label = mesh.n_nodes, _piece_of_node(mesh)
     supported = np.unique(label[held])
     free = ~np.isin(label, supported)
     in_element = np.zeros(n, bool)

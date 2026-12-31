@@ -218,7 +218,7 @@ check; what it read on those is in `round.started` (§4.4) and in the result's
 | `not_checked` | object, *opt.* | (1.7) Response label → why this check has no value for it, such as a physics without a body-fitted model. Consumers MUST NOT show these as passed on this check |
 | `feasible` | boolean | Every constraint met within `check_tol`. (1.7) A constraint in `not_checked` is judged on the last voxel check instead; without one, `feasible` is false. (1.12) Also false when a load case in `buckling` has a factor below 1 or below `min` (within `check_tol`), or was not checked |
 | `buckling` | object, *opt.* | (1.12) With elasticity: `{factors, min, not_checked}`. `factors`: load case (`""` for the only one) → the factor on the case's whole stress at which the part buckles; `null`: no mode below 1000. `min`: the least factor asked for, at least 1. `not_checked`, *opt.*: load case → why it has no factor; consumers MUST NOT show it as passed |
-| `mesh` | object | `{size, surface_resolution, elements, nodes, unknowns, surface_error_max, surface_error_mean, symmetry_reaction, loose_pieces, loose_volume, solver}`: lengths in mm, `symmetry_reaction` in N, `loose_volume` in mm³. `loose_pieces` counts pieces of the part that touch no support; the check holds them still |
+| `mesh` | object | `{size, surface_resolution, elements, nodes, unknowns, surface_error_max, surface_error_mean, symmetry_reaction, loose_pieces, loose_volume, solver}`: lengths in mm, `symmetry_reaction` in N, `loose_volume` in mm³. `loose_pieces` counts pieces of the part that touch no support; the check holds them still. (1.14) `pieces` counts those that do touch one: above 1 the shape is no single part, and `feasible` is false |
 | `seconds` | number | Time the check took |
 
 Arrays: the surface of the analysed mesh, for drawing. It is the whole part,
@@ -470,6 +470,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.11 | What a verdict leaves out: `not_modelled` in the result (§4.9). `warnings` also reports supports and forces the grid could not place on their region (§4.5). |
 | 1.12 | Buckling: `validation`'s optional field `buckling`, and its `feasible` (§4.7); `not_modelled` without `"buckling"` where it was checked (§4.9). `definition`'s `Study` and `Part` have `min_buckling_factor`. `not_modelled` names `"creep"`. Printing: `print_check` in the result (§4.9). `definition`'s `Process` has `build` and `max_overhang`. |
 | 1.13 | Correction by the body-fitted check: `generate`'s setting `validate_rounds` (§4.2), `body_fitted` on `round.started` (§4.4), and in an entry of the result's `checks` (label → value, or `null` if that check refused the shape because a load reaches no support). `chosen_round` of a run in which no round passed is the round closest to passing, not the last. |
+| 1.14 | `pieces` in `validation`'s `mesh`, and its `feasible` false above 1 (§4.7). |
 
 ## 11. Building on this interface (informative)
 

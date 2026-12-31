@@ -170,3 +170,30 @@ def test_a_body_fitted_check_frees_its_factor():
         assert not [o for o in gc.get_objects() if isinstance(o, TetElastic)]
     finally:
         gc.enable()
+
+
+def test_a_part_in_two_pieces_fails_though_each_is_held():
+    """Two screws' bosses that nothing joins: every number is met, and the
+    print comes off the plate in two."""
+    pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
+    from jig.sweep import judge
+    from jig.topology import body_fitted_check
+    r = jig.generate(two_blocks(), maxiter=1, verbose=False, validate=False)
+    two = G.union(G.box_between((0, 0, 0), (16, 6, 6)), G.box_between((0, 10, 0), (6, 16, 6)))
+    for shape, pieces in ((two, 2), (G.box_between((0, 0, 0), (16, 16, 6)), 1)):
+        r.shape = shape
+        r.validation, _ = body_fitted_check(r.part, shape, 3.0, np.ones(1), 2.0)
+        assert r.validation.mesh_info["pieces"] == pieces and r.validation.mesh_info["loose_pieces"] == 0
+        assert r.validation.one_piece == (pieces == 1) == r.validation_data()["feasible"]
+        assert ("[VIOLATED] one piece" in r.report()) == (pieces == 2)
+        assert judge(r.part, r)["feasible"] == (pieces == 1)
+    f = Fake()
+    f.validate = lambda d: (Validation({}, [], {"s": 50.0, "sag": 0.5}, {}, mesh_info={"pieces": 2}), None)
+    assert not f.run().out.passed
+
+
+def two_blocks():
+    bolts = [jig.BoltHole(n, at=(0, y, 3), axis="-x", size="M3", boss=0.5, depth=4) for n, y in (("a", 3), ("b", 13))]
+    return jig.Part(jig.Domain((0, 0, 0), (16, 16, 6), 2.0), jig.materials.PLA_FFF,
+                    [*bolts, jig.LoadPad("pad", at=(16, 3, 3), normal="+x", size=(6, 6), force=(0, 0, -1.0))],
+                    jig.Minimize(jig.Mass()), constraints=[jig.Compliance() <= 1e6])

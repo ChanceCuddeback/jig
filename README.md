@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 877 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 878 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -792,6 +792,9 @@ check could pass a part in two pieces: the generated shape's field was
 scaled density rather than a distance, so a 6 mm grey gap read as 0.4 mm
 outside and the check counted it as material. Generated shapes are now
 reinitialized to a true distance ([theory §11](docs/theory.md), (11.1b)).
+A shape in several pieces that are each held by a support of their own, such as
+a bolt boss that nothing joins to the rest, fails too: `[VIOLATED] one piece`.
+Only the body-fitted check sees that.
 
 ### Materials
 

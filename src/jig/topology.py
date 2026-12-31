@@ -435,6 +435,10 @@ class GenerationResult:
                 rows += [f"  OUTSIDE ITS RANGE: {w}"
                          for w in self.checks[self.chosen_round].get("warnings", [])]
         if self.validation is not None:
+            if not self.validation.one_piece:
+                rows.append(f"  [VIOLATED] one piece: the shape is in {self.validation.mesh_info['pieces']} pieces "
+                            "that touch each other nowhere, each held by its own support.  Join them (a "
+                            "jig.KeepIn plate, say), or leave out the interfaces that carry nothing")
             rows += self.validation.buckling_rows(self.check_tol)
         else:
             rows += unread_buckling_note(p, "it takes the body-fitted check (result.validate())")
@@ -482,12 +486,13 @@ class GenerationResult:
     def validation_data(self) -> dict:
         """The body-fitted check as plain data, with ``feasible``: every
         constraint met on it within ``check_tol``, and no load case buckling
-        below ``Part.min_buckling_factor`` (``Validation.buckling_met``).  A constraint it has no
+        below ``Part.min_buckling_factor`` (``Validation.buckling_met``), in one
+        piece (``Validation.one_piece``).  A constraint it has no
         reading of must be met on the voxel check instead; with neither, the
         design is not feasible."""
         out = self.validation.to_dict()
         values, skipped = self.judged()[0], self.validation.not_checked
-        out["feasible"] = self.validation.buckling_met(self.check_tol) and all(
+        out["feasible"] = self.validation.one_piece and self.validation.buckling_met(self.check_tol) and all(
             over_limit(c, values[c.response.label]) <= self.check_tol
             and (bool(self.checks) or c.response.label not in skipped) for c in self.part.constraints)
         return out

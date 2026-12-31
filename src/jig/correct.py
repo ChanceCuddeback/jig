@@ -110,7 +110,7 @@ class Loop:
                              self.scales, loosen=False,
                              inside=[INSIDE if isinstance(c.response, StressResponse) else 0.0
                                      for c in self.constraints])
-            if not moved:                           # buckling alone: no target answers for it
+            if not moved:                           # buckling, or two pieces: no target answers for it
                 break
             at = len(self.rows)
             self.announce(at, moved, {c.response.label: values[c.response.label] for c in self.constraints})
@@ -128,9 +128,9 @@ class Loop:
             return None
         values = dict(v.responses) | {k: row["check"][k] for k in v.not_checked}
         lowest = min(v.buckling.values(), default=np.inf)
-        design.over = np.inf if v.buckling_unchecked else max(
+        design.over = np.inf if v.buckling_unchecked or not v.one_piece else max(
             self._worst(values), violation(lowest, v.min_buckling_factor, ">="))
-        design.passed = v.buckling_met(self.check_tol) and all(
+        design.passed = v.one_piece and v.buckling_met(self.check_tol) and all(
             over_limit(c, values[c.response.label]) <= self.check_tol for c in self.constraints)
         row["body_fitted"] = dict(v.responses)
         return values
