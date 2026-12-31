@@ -378,10 +378,10 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         return ev, grads
 
     def buckling_over(ev):
-        """How far each case's index is over its limit, a fraction of it; one
-        that did not converge says nothing."""
-        return [ev.responses[b.label] / state["index"][b.label] - 1.0
-                if np.isfinite(ev.responses[b.label]) and b.label in state["index"] else -1.0 for b in buckles]
+        """The logarithm of each case's index over its limit: a severed part's
+        is a thousand times it.  One that did not converge says nothing."""
+        return [float(np.log(ev.responses[b.label] / state["index"][b.label]))
+                if ev.responses[b.label] > 0 and b.label in state["index"] else -1.0 for b in buckles]
 
     def meets_targets(ev, thickness):
         """Every constraint met on the stage's own model, within check_tol of
@@ -421,11 +421,13 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                 g.append(normalized(sense, ev.responses[r.label], *aim))
                 dg.append(normalized_gradient(sense, grads[r.label], *aim))
             if thin:
-                g.append(t)
-                dg.append(dt)
+                # As a fraction of the thickness: in units of its tolerance it
+                # would outweigh the part's own limits where both cannot hold.
+                g.append(t * THIN_TOL / thin.scale)
+                dg.append(dt * THIN_TOL / thin.scale)
             for b, over in zip(buckles, buckling_over(ev)):
                 g.append(over)
-                dg.append(grads[b.label] / state["index"][b.label] if over > -1.0 else np.zeros(z.size))
+                dg.append(grads[b.label] / ev.responses[b.label] if over > -1.0 else np.zeros(z.size))
             dg = np.vstack(dg) if dg else np.zeros((0, z.size))
             z_new = z + np.clip(opt.step(z, f0, df0, np.array(g, float), dg) - z, -stride, stride)
             z_new = np.minimum(z_new, top)
@@ -450,6 +452,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     def finish(z):
         final, _ = evaluate(z, gradients=False, damping=1.0)
+        for b in buckles:                # the check reads it, with its error
+            final.responses.pop(b.label)
         return final, ss.geometry(ss.coefficients(z))
 
     def made(z, n_iters, rnd=0):

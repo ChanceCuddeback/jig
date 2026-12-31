@@ -51,10 +51,10 @@ def test_a_grid_too_coarse_for_the_part_leaves_the_error_untold(monkeypatch):
     optimize = sys.modules["jig.optimize"]      # jig.optimize is the function
     real = optimize.verify
 
-    def refuse(study, values, voxel, backend="auto"):
+    def refuse(study, values, voxel, backend="auto", **kw):
         if voxel > 2.5:
             raise jig.ModelError("region 'x' selects no nodes")
-        return real(study, values, voxel, backend)
+        return real(study, values, voxel, backend, **kw)
     monkeypatch.setattr(optimize, "verify", refuse)
     study = stress_part().to_study(G.box_between((0, 0, 0), (100, 100, 100)))
     ev, errors, note = check_twice(study, {}, 2.5)

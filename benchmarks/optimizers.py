@@ -218,7 +218,7 @@ def run_one(case: str, optimizer: str, variant: str, move: float | None, runs: P
     t = time.perf_counter()
     # The optimizers are compared on the voxel shape check; the body-fitted
     # check would add the same cost to every run and judge nothing new here.
-    jig.generate(build(), optimizer=opt, verbose=False, run_id=run_id, validate=False,
+    jig.generate(build(), optimizer=opt, shape_stage=False, verbose=False, run_id=run_id, validate=False,
                  on_event=jig.Recorder(runs, fields_every=10), **settings)
     print(f"{case:21} {optimizer:6} {variant:8} {time.perf_counter() - t:6.0f} s", flush=True)
     return runs / run_id

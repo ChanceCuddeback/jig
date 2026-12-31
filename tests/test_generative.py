@@ -294,7 +294,7 @@ def test_a_shape_in_two_pieces_fails_both_checks():
     report says why."""
     pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
     from test_events import stress_part
-    res = jig.generate(stress_part(), maxiter=12, check_voxel=2.5, check_rounds=0, verbose=False)
+    res = jig.generate(stress_part(), maxiter=12, check_voxel=2.5, check_rounds=0, verbose=False, shape_stage=False)
     assert res.checks[0]["unsupported_loads"] > 0 and not res.checks[0]["feasible"]
     assert res.validation is None and "touches no support" in res.validation_failure
     report = res.report()

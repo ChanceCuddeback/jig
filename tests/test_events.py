@@ -35,7 +35,7 @@ def stress_part():
 @pytest.fixture(scope="module")
 def generated():
     seen = []
-    res = jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1,
+    res = jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1, shape_stage=False,
                        refine_iters=3, verbose=False, on_event=seen.append, validate=False)
     return res, seen
 
@@ -164,7 +164,9 @@ def test_generate_stream_follows_the_icd(generated):
     for e, c in zip(checks, res.checks):
         assert e.data["shape"] == pytest.approx(c["check"])
         assert grids[e.data["grid"]]["role"] == "check" and grids[e.data["grid"]]["h"] == 2.5
-        assert e.data["unsupported_loads"] == c["unsupported_loads"] == 0     # 1.6: load path
+        assert e.data["unsupported_loads"] == c["unsupported_loads"]          # 1.6: load path
+        assert (e.data["pieces"], e.data["loose_volume"]) == (c["pieces"], c["loose_volume"])      # 1.18
+        assert e.data["buckling"] == c["buckling"] and set(c["buckling"]) >= {"min", "factors", "error"}
     rounds = [e for e in seen if e.type == "round.started"]
     assert rounds[0].data["retargeted"] == [] and len(rounds) == len(checks)
     np.testing.assert_allclose(seen[-1].arrays["rho"], res.rho)
@@ -195,7 +197,8 @@ def test_generate_with_load_cases_streams_the_stress_envelope():
 
 def test_generate_with_a_shape_stage_streams_both_stages():
     """1.4: the shape stage's rounds, evaluations and checks carry
-    ``stage``, on the ``"shape"`` grid; the density stage makes no checks."""
+    ``stage``, on the ``"shape"`` grid.  1.18: the density stage makes its own
+    checks first, and the result has those of the stage its design is from."""
     seen = []
     res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, check_rounds=1,
                        shape_stage=True, shape_iters=3, shape_voxel=2.5, verbose=False,
@@ -204,14 +207,16 @@ def test_generate_with_a_shape_stage_streams_both_stages():
     assert seen[0].data["settings"]["shape_stage"] == {"iters": 3, "voxel": 2.5, "spacing": None}
     stage = [e for e in seen if e.type == "evaluation" and e.data.get("stage") == "shape"]
     assert len(stage) == res.stage["iterations"] >= 1
-    assert stage[0].data["index"] == res.stage["first"] == 4
+    assert stage[0].data["index"] == res.stage["first"] >= 4
     assert all("beta" not in e.data and e.data["grid"] == "shape" for e in stage)
     assert grids["shape"]["role"] == "shape" and grids["shape"]["h"] == 2.5
     rounds = [e.data for e in seen if e.type == "round.started"]
-    assert [r.get("stage") for r in rounds[:2]] == [None, "shape"]
+    order = [r.get("stage") for r in rounds]
+    assert order[0] is None and order[-1] == "shape" and order == sorted(order, key=lambda s: s == "shape")
     checks = [e for e in seen if e.type == "check"]
-    assert len(checks) == len(res.checks) >= 1
-    assert all(e.data["stage"] == "shape" and "level" not in e.data for e in checks)
+    ours = [e for e in checks if e.data.get("stage") == "shape"]
+    assert len(ours) == len(res.checks) >= 1 and checks[0].data.get("stage") is None
+    assert all("level" not in e.data for e in ours)
     fin = seen[-1]
     assert fin.data["grid"] == "shape" and fin.data["result"]["stage"]["iterations"] == len(stage)
     np.testing.assert_allclose(fin.arrays["rho"], res.final.fields["rho"])

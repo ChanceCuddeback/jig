@@ -177,7 +177,7 @@ def test_generate_goes_on_from_what_the_body_fitted_check_read(monkeypatch):
     monkeypatch.setattr(Validation, "surface_fields", lambda self: (np.zeros((0, 3)), np.zeros((0, 3), int), {}))
     part, seen = stress_part(), []
     part.constraints[0] = jig.MaxVonMises(name="s") <= 20.0
-    r = jig.generate(part, maxiter=30, beta_every=6, check_voxel=2.5, check_rounds=1, refine_iters=8,
+    r = jig.generate(part, maxiter=30, beta_every=6, check_voxel=2.5, check_rounds=1, refine_iters=8, shape_stage=False,
                      validate=2.0, validate_rounds=2, verbose=False, on_event=seen.append)
     check_stream(seen, r.history)
     body = [row for row in r.checks if "body_fitted" in row]

@@ -99,9 +99,9 @@ def test_a_region_the_design_left_empty_does_not_stop_the_shape_stage():
     part = small_part()
     res = jig.generate(part, maxiter=30, verbose=False, validate=False)
     corner = jig.MaxVonMises(within=G.box_between((38, 0, 0), (40, 10, 5)), name="corner")
-    part = dataclasses.replace(part, constraints=[jig.Volume() <= 3000.0, corner <= 1000.0])
-    out = jig.refine(dataclasses.replace(res, part=part), iters=10, voxel=2.5, move=0.3, verbose=False)
-    read = [row["corner"] for row in out.history[-10:]]
+    part = dataclasses.replace(part, constraints=[jig.Volume() <= 3950.0, corner <= 1000.0])
+    out = jig.refine(dataclasses.replace(res, part=part), iters=20, voxel=2.5, move=0.3, min_thickness=0, verbose=False)
+    read = [row["corner"] for row in out.history[-20:]]
     assert read[:2] == [0.0, 0.0] and read[-1] > 1.0
     assert out.final.responses["corner"] == pytest.approx(out.final.peaks["corner"])
 

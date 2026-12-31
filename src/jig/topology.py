@@ -615,7 +615,8 @@ def better(density: dict, shape: dict, objective) -> bool:
     return density["feasible"] and (not shape["feasible"] or objective(density) < objective(shape))
 
 
-def _density_design(part, result, design, checks, chosen, hidden, dm, validate) -> "GenerationResult":
+def _density_design(part, result, design, checks, chosen, hidden, dm, validate,
+                    why="the shape stage did not improve on it") -> "GenerationResult":
     """``result`` with the density stage's design in place of the shape stage's."""
     v = failure = None
     if validate:
@@ -623,8 +624,7 @@ def _density_design(part, result, design, checks, chosen, hidden, dm, validate) 
     return replace(result, shape=design.shape, final=design.final, level=design.level, checks=checks,
                    chosen_round=chosen, validation=v, validation_failure=failure, internal=hidden, stage=None,
                    density_shape=None, print_check=check_print(part, design.shape, dm),
-                   message=f"{design.message}; the shape stage did not improve on it, so this is the "
-                           "density stage's design")
+                   message=f"{design.message}; this is the density stage's design: {why}")
 
 
 def body_fitted_check(part, shape, size, rho, h) -> tuple:
@@ -1051,7 +1051,10 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     result.validation, result.validation_failure = design.validation, design.failure
     if not stage:                      # the stage measures its own shape
         result.print_check = check_print(part, design.shape, dm)
-    if stage:
+    if stage and checks and checks[chosen]["unsupported_loads"]:
+        result = _density_design(part, result, design, checks, chosen, hidden, dm, validate,
+                                 "a load reaches no support, so there was nothing for the shape stage to improve")
+    elif stage:
         from .refine import _refine
         result = _refine(result, backend, emit, iters=stage["iters"], voxel=stage["voxel"],
                          spacing=stage["spacing"], check_voxel=check_voxel,

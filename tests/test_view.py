@@ -153,7 +153,7 @@ def test_a_body_fitted_check_takes_the_check_panel(tmp_path):
 def test_a_heat_run_is_coloured_by_temperature(tmp_path):
     """1.7: a study without elasticity has no stress to show."""
     pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
-    jig.generate(heat_part(), maxiter=4, check_voxel=1.5, check_rounds=0, validate=2.0,
+    jig.generate(heat_part(), maxiter=4, check_voxel=1.5, shape_stage=False, check_rounds=0, validate=2.0,
                  verbose=False, on_event=jig.Recorder(tmp_path))
     v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
     grid = v.grids["analysis"]

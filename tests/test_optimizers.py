@@ -99,7 +99,7 @@ def optimized_rounds(res):
 def test_a_new_optimizer_plugs_in_through_the_hooks(monkeypatch):
     monkeypatch.setitem(O._OPTIMIZERS, "spy", Spy)
     seen = []
-    res = jig.generate(stress_part(), optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
+    res = jig.generate(stress_part(), optimizer="spy", shape_stage=False, maxiter=5, beta_every=2, check_voxel=2.5,
                        check_rounds=1, refine_iters=2, verbose=False, on_event=seen.append, validate=False)
     start = seen[0].data
     assert start["settings"]["optimizer"] == {"name": "spy", "step_size": 0.05}
@@ -122,7 +122,7 @@ def test_hooks_are_called_in_order_with_the_problem(monkeypatch):
     monkeypatch.setitem(O._OPTIMIZERS, "spy", Recording)
     part = stress_part()
     part.constraints[0] = jig.MaxVonMises(name="s") <= 20.0    # fails a check: forces a round
-    res = jig.generate(part, optimizer="spy", maxiter=5, beta_every=2, check_voxel=2.5,
+    res = jig.generate(part, optimizer="spy", shape_stage=False, maxiter=5, beta_every=2, check_voxel=2.5,
                        check_rounds=1, refine_iters=2, verbose=False, validate=False)
     calls = made[0].calls
     assert calls[0][0] == "setup" and calls[0][1] == res.design_map.n
