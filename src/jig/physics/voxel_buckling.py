@@ -20,6 +20,12 @@ from .buckling import _TENSOR, FACTOR_MAX, _largest
 from .fem import LinearElastic, strain_matrix
 
 
+#: Springs to the ground on every unknown, over E h.  An element that hangs on
+#: by one node swings freely, which would make K singular; this holds it, and
+#: is nothing to the part.
+GROUND = 1e-9
+
+
 class VoxelBuckling:
     """The buckling of one ``Discretization``'s shapes."""
 
@@ -46,16 +52,16 @@ class VoxelBuckling:
             d = self.disc
             fem = LinearElastic(d.grid, d.E0, d.D_hat, 1.0, d.emin, basis=d.K_sub)
             fem.set_bcs(fixed, d.F, springs)
-            fem.grounded = True
             self._own[which] = fem
         fem = self._own[which]
-        fem.springs, fem.extra = like if like is not None else (springs, None)
+        k, extra = like if like is not None else (springs, None)
+        fem.springs, fem.extra = (0.0 if k is None else k) + np.full(fem.ndof, GROUND * self.disc.E0 * self.disc.grid.h), extra
         return fem
 
-    def solve(self, fem, scale, sig, brace=None):
+    def solve(self, scale, sig, brace=None):
         """``(mu, mode, fem of the mode)`` of the largest ``mu`` for the
         stress ``sig`` (Ne, Q, 6) in the material of the sub-cells, whose share
-        is ``scale`` (Ne, Q).  ``fem``: the static solution's, factored.
+        is ``scale`` (Ne, Q).
         ``brace``: ``(springs, extra)`` of what still touches, with contact.
         The mode is scaled to ``v K v = 1``; 0 and None if there is none."""
         d = self.disc
@@ -67,10 +73,8 @@ class VoxelBuckling:
         best = 0.0, None, None
         kinds = [("along", d.fixed)] + ([("across", self.across)] if self.across is not None else [])
         for which, fixed in kinds:
-            f = fem
-            if brace is not None or which == "across":
-                f = self._fem(which, fixed, brace, d.springs)
-                f.factorize(scale)
+            f = self._fem(which, fixed, brace, d.springs)
+            f.factorize(scale)
             free = f.free
             if not free.size:
                 continue

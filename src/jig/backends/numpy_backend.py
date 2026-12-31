@@ -422,7 +422,7 @@ def _buckling(an, r):
         brace = problem.springs.k + FLOOR * problem.all, pts.blocks(still)
     scale, sig = an.model.scale, an.sig[c]
     try:
-        mu, mode, fem = an._buckling.solve(an.fem, scale, sig, brace)
+        mu, mode, fem = an._buckling.solve(scale, sig, brace)
     except SolverError as e:
         an.buckling_unchecked[r.case] = str(e)
         return np.nan, {}, None

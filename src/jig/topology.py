@@ -608,6 +608,25 @@ def member_size(part: Part) -> float:
     return max(part.process.min_feature, part.process.min_thickness, 1.5 * part.domain.voxel)
 
 
+def better(density: dict, shape: dict) -> bool:
+    """Whether the density stage's check says more for it than the shape
+    stage's does: only if that left limits unmet, or the part in pieces."""
+    return density["feasible"] and not shape["feasible"]
+
+
+def _density_design(part, result, design, checks, chosen, hidden, dm, validate) -> "GenerationResult":
+    """``result`` with the density stage's design in place of a shape stage's
+    that fails its check."""
+    v = failure = None
+    if validate:
+        v, failure = body_fitted_check(part, design.shape, validate, design.rho, part.domain.voxel)
+    return replace(result, shape=design.shape, final=design.final, level=design.level, checks=checks,
+                   chosen_round=chosen, validation=v, validation_failure=failure, internal=hidden, stage=None,
+                   density_shape=None, print_check=check_print(part, design.shape, dm),
+                   message=f"{design.message}; the shape stage did not meet the limits, so this is the "
+                           "density stage's design")
+
+
 def body_fitted_check(part, shape, size, rho, h) -> tuple:
     """``(Validation, None)`` of ``shape`` at ``size`` mm (``True``: the
     default for the material that the densities ``rho`` hold on an ``h`` mm
@@ -1016,11 +1035,11 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
 
     design = made(z, beta_every, maxiter)
     checks, chosen = [], None
-    if check_voxel and not stage:   # with a shape stage, its shape is what gets checked
+    if check_voxel:         # a shape stage too has to start from a design that holds
         design = correct(part, design, backend, emit, again=again, targets=targets,
                          scales=state["scales"], history=history, rows=checks,
                          check_voxel=check_voxel, check_rounds=check_rounds, check_tol=check_tol,
-                         validate=validate, validate_rounds=validate_rounds, at_level=at_level)
+                         validate=None if stage else validate, validate_rounds=validate_rounds, at_level=at_level)
         chosen = design.round
 
     result = GenerationResult(part, design.shape, design.rho, state["initial"], design.final, dm, history,
@@ -1041,6 +1060,9 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                          reinit_every=None, move=0.05, tol=0.01, validate=validate,
                          validate_rounds=validate_rounds)
         grid = "shape"
+        if check_voxel and better(checks[chosen], result.checks[result.chosen_round]):
+            result = _density_design(part, result, design, checks, chosen, hidden, dm, validate)
+            grid = "analysis"
     if validate:
         result.emit_validation(emit, validate)
     if emit.active:
