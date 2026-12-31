@@ -19,13 +19,19 @@ stiffness less ``base``) lives on the touching unknowns ``S`` alone:
 
 by GMRES on ``x = u_S``, one solve with the factor per iteration.  Where most
 of the points have let go, ``base`` is far off and that takes hundreds of
-them, so ``P`` is factored again with what holds now (``REFACTOR``)."""
+them, so ``P`` is factored again with what holds now (``REFACTOR``).
+
+Few unknowns touch: a few hundred on a design grid.  Once GMRES has taken half as
+many solves as there are of them, or did for the last design, the block
+``(P^-1)_SS`` is solved for whole (``condense``), and the equation for ``x``
+is then a small dense one, exact, whatever holds, without another factor."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import numpy as np
+import scipy.linalg as la
 import scipy.sparse as sp
 
 from ..errors import ModelError, SolverError
@@ -46,6 +52,9 @@ SETTLED = 1e-9
 #: Iterations of GMRES past which a new factor is cheaper, and the share of
 #: ``base`` that points which let go keep in it, so that it stays regular.
 REFACTOR, FLOOR = 40, 1e-4
+#: ``(P^-1)_SS`` is solved for ``BATCH`` columns at a time, and is no use where
+#: the equations it leads to are worse conditioned than ``REGULAR``.
+BATCH, REGULAR = 64, 1e-11
 ROUNDS, INNER = 40, 25                  # of ``descend``, each with its own limits of friction, and steps in one
 LOOSE = ("nothing holds the part: its contacts let go or slide under the load, and no support stops it.  "
          "Contacts only push, and friction holds only what is pressed")
@@ -253,22 +262,25 @@ class Ties:
 
         def both(r):
             x = solve(r)
-            return x - (inner @ (self.V @ x)) @ Z
+            return x - (self.V @ x.T).T @ inner.T @ Z
         return both
 
 
 class ContactProblem:
     """``factor(k, extra)`` factors ``P = K + diag(k) + `` the element matrices
-    ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones;
+    ``extra`` and returns ``r -> P^-1 r`` on all unknowns, 0 at held ones, for
+    ``r`` (ndof,) or several (n, ndof);
     ``apply(u)`` is ``K u``; ``springs`` (ndof,) the real ones; ``nodes`` (n, 3)
     and the ``fixed`` DOFs, to tell when nothing holds the part.  ``bodies``:
     how many of the nodes are each body's, in order; default all one.
-    ``ties``: bolts between them."""
+    ``ties``: bolts between them.  ``like``: the last design's problem, whose
+    solves tell whether to ``condense`` at once."""
 
     def __init__(self, factor, apply, points: Points, springs: np.ndarray, nodes: np.ndarray, fixed: np.ndarray,
-                 base: np.ndarray | None = None, bodies: list | None = None, ties: Ties | None = None):
+                 base: np.ndarray | None = None, bodies: list | None = None, ties: Ties | None = None,
+                 like: "ContactProblem | None" = None):
         self.factor, self.apply, self.points, self.springs = factor, apply, points, Springs(springs, ties)
-        self.slow = False
+        self.slow, self.block = False, None
         self.rigid, start = [], 0                                   # each body's three slides and three turns
         for n in bodies or [len(nodes)]:
             own = nodes[start:start + n]
@@ -281,6 +293,16 @@ class ContactProblem:
         self.rigid = np.hstack(self.rigid)
         self.fixed, self.size = fixed, float(np.ptp(nodes, axis=0).max())
         self.all = points.base()
+        on = (self.all > 0) | (springs > 0)
+        if ties is not None:
+            on |= np.asarray(abs(ties.K).sum(0)).ravel() > 0
+        on[fixed] = False
+        self.S = np.flatnonzero(on)          # what a change of the contacts or the springs acts on
+        self.at = np.full(on.size, -1)
+        self.at[self.S] = np.arange(self.S.size)
+        # Solves by GMRES since the factor was made, and whether they paid for the block.
+        self.pays = like is not None and like.pays
+        self.spent = self.S.size if self.pays else 0
         self.rebase(points.stuck() if base is None else base)
 
     def rebase(self, D: np.ndarray, floor: float = FLOOR) -> None:
@@ -291,6 +313,8 @@ class ContactProblem:
         if ties is not None and not floor and self.loose(D, Springs(k)):
             floor = FLOOR                    # the factor is made without them, and has to exist
         self.base = (self.points.stiffness(D) + sp.diags(floor * self.all, format="csr")).tocsr()
+        if self.block is not None:
+            self.block, self.spent = None, 0
         self._P = None                       # let the old factor go first
         self._P = self.factor(k + floor * self.all, self.points.blocks(D))
         if ties is not None:
@@ -339,6 +363,11 @@ class ContactProblem:
     def _adjoints(self, D, springs, G):
         # A move that meets no resistance has no derivative: a little keeps it still.
         hold = (FLOOR if self.loose(D, springs) else 0.0) * self.all
+        if self.condensed():
+            E = self.points.stiffness(D) + self.change(springs, hold) - self.base
+            lam = self.direct(E.T.tocsr(), G)
+            if lam is not None:
+                return lam
         if len(G) > 1:                       # a factor of its own pays
             # No point closes or opens any more, so no floor: a void is softer
             # yet, and each solve would have to take it out again there.
@@ -504,6 +533,10 @@ class ContactProblem:
         """(P + E)^-1 b, or with ``transpose`` (P + E^T)^-1 b."""
         self.slow = False
         E = (E.T if transpose else E).tocsr()
+        if self.condensed():
+            u = self.direct(E, b)
+            if u is not None:
+                return u
         S = np.flatnonzero(np.diff(E.indptr) + np.bincount(E.indices, minlength=E.shape[0]))
         y = self._P(b)
         if not S.size:
@@ -516,7 +549,33 @@ class ContactProblem:
             return full
         x, its = gmres(lambda v: v + self._P(put(v))[S], y[S], guess[S], tol)
         self.slow = its > REFACTOR
+        self.spent += its
         return y - self._P(put(x))
+
+    def condensed(self) -> bool:
+        """Whether ``block`` is there, or was worth making."""
+        if self.block is None and 2 * self.spent > self.S.size:
+            self.pays, self.block = True, np.empty((self.S.size, self.S.size))
+            for i in range(0, self.S.size, BATCH):
+                one = np.zeros((min(BATCH, self.S.size - i), self.at.size))
+                one[np.arange(len(one)), self.S[i:i + BATCH]] = 1.0
+                self.block[i:i + BATCH] = self._P(one)[:, self.S]
+        return self.block is not None
+
+    def direct(self, E, b):
+        """``(P + E)^-1 b`` for ``b`` (ndof,) or (n, ndof) by ``block``; None
+        if that is too badly conditioned to be exact."""
+        E_S = E[self.S][:, self.S]
+        M = np.eye(self.S.size) + (E_S.T @ self.block.T).T       # block E
+        size = np.abs(M).sum(0).max()
+        lu = la.lu_factor(M, overwrite_a=True, check_finite=False)
+        if not la.lapack.dgecon(lu[0], size)[0] > REGULAR:
+            return None
+        y = self._P(b)
+        x = la.lu_solve(lu, y[..., self.S].T, check_finite=False).T
+        full = np.zeros(b.shape)
+        full[..., self.S] = (E_S @ x.T).T
+        return y - self._P(full)
 
 
 def gmres(A, b, x0, step_tol: float = STEP_TOL, most: int = 400) -> tuple[np.ndarray, int]:

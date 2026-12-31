@@ -83,8 +83,9 @@ class Joined:
         return self.solve
 
     def solve(self, b: np.ndarray) -> np.ndarray:
-        x = np.zeros(self.ndof)
-        x[self.free] = self._factor.solve(b[self.free])
+        """``b`` (ndof,), or (n, ndof) for several right-hand sides."""
+        x = np.zeros(b.shape)
+        x[..., self.free] = self._factor.solve(b[..., self.free].T).T
         return x
 
     def split(self, x: np.ndarray) -> list[np.ndarray]:

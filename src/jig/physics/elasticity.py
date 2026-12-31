@@ -191,7 +191,7 @@ class Touching:
         # A case that was not tightened has no such state to start from.
         start = None if before is None else points.stuck(before[0].found)
         self.problem = ContactProblem(factor, apply, points, self.springs, nodes, fixed, start, bodies,
-                                      self.ties)
+                                      self.ties, None if before is None else self.problem)
         self.paths[model.kind] = [self.problem.run(f, self.preload[c], before and before[c]) for c, f in enumerate(F)]
         return self.split(np.stack([p.u for p in self.paths[model.kind]]))
 
