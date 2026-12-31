@@ -48,6 +48,7 @@ from pathlib import Path
 
 from .errors import ModelError
 from .interfaces import Part
+from .errorbars import worst_case
 from .limits import over_limit
 from .responses import Maximize
 from .study import Study
@@ -192,9 +193,12 @@ def judge(obj: Part | Study, result, check=None, check_voxel: float | None = Non
         judged_on = (f"verify at {check_voxel:g} mm" if check is not None
                      else f"analysis grid ({obj.domain.voxel:g} mm)")
     violations: dict[str, float] = {}
+    worst = values
+    if isinstance(obj, Part) and result.validation is None and result.checks:      # with its error bar
+        worst = worst_case(obj.constraints, values, result.checks[result.chosen_round].get("error"))
     for c in obj.constraints:
         lab = c.response.label
-        violations[lab] = max(over_limit(c, values[lab]), violations.get(lab, -float("inf")))
+        violations[lab] = max(over_limit(c, worst[lab]), violations.get(lab, -float("inf")))
     # A shape check that drops a load fails whatever its numbers say (the
     # body-fitted check refuses such a shape outright).
     load_path = not (isinstance(obj, Part) and result.validation is None and (

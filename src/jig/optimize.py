@@ -26,9 +26,10 @@ from scipy.optimize import minimize
 
 from .errors import ModelError
 from .backends import Analysis, AnalysisBackend, Evaluation
+from .errorbars import check_twice, of_constraints, shown, verdict, worst_case
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
-                     over_note, reference, retarget, unread_buckling_note)
+                     reference, retarget, unread_buckling_note)
 from .responses import Maximize
 from .study import Study
 from .threads import serial_blas
@@ -60,14 +61,20 @@ class OptResult:
         """Responses of the returned design on the check grid; {} without a check."""
         return self.checks[self.chosen_round]["check"] if self.checks else {}
 
+    @property
+    def errors(self) -> dict:
+        """How far each of ``checked``'s constrained values may be off
+        (``errorbars``); {} without a check or its second grid."""
+        return self.checks[self.chosen_round].get("error", {}) if self.checks else {}
+
     def feasible(self, tol: float | None = None) -> bool:
         """Every constraint met within ``tol`` (default ``check_tol``; a
         fraction of the limit, or in the response's unit if the limit is 0):
-        on the check grid if there was a check, else on the optimization grid.
+        on the check grid, error included, if there was a check, else on the optimization grid.
         False for a study with a ``min_buckling_factor`` above 1, which no voxel
         grid checks: ask ``jig.validate``."""
         tol = self.check_tol if tol is None else tol
-        resp = self.checked or self.final.responses
+        resp = worst_case(self.study.constraints, self.checked, self.errors) or self.final.responses
         return self.study.min_buckling_factor <= 1 and all(
             over_limit(c, resp[c.response.label]) <= tol for c in self.study.constraints)
 
@@ -88,10 +95,9 @@ class OptResult:
         rows += ["", f"Constraints, {where}:"]
         for c in s.constraints:
             v = resp[c.response.label]
-            over = over_limit(c, v)
-            tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
-            note = f"  ({over_note(c, over, self.check_tol)})" if tag == "OK*" else ""
-            rows.append(f"  [{tag}] {c.response.label} = {v:.4g} {c.sense} {c.limit:g}{note}")
+            error = self.errors.get(c.response.label)
+            tag, note = verdict(c, v, error, self.check_tol)
+            rows.append(f"  [{tag}] {c.response.label} = {shown(v, error)} {c.sense} {c.limit:g}{note}")
         rows += [f"  OUTSIDE ITS RANGE: {w}" for w in (
             self.checks[self.chosen_round].get("warnings", []) if self.checks else self.final.warnings)]
         rows += unread_buckling_note(s, "it takes the body-fitted check, "
@@ -305,25 +311,29 @@ def _optimize(study, rounds, maxiter, ftol, backend, emit: Emitter,
     checks, best = [], None
     if check_voxel:
         for rnd in range(check_rounds + 1):
-            on_check = verify(study, vals_of(x), check_voxel, backend)
+            on_check, errors, coarse = check_twice(study, vals_of(x), check_voxel, backend)
+            if coarse and not checks:
+                emit.emit("note", {"level": "warning", "text": coarse})
             model = {c.response.label: final.responses[c.response.label] for c in study.constraints}
             checked = dict(on_check.responses)
-            feasible = all(over_limit(c, checked[c.response.label]) <= check_tol for c in study.constraints)
+            error = of_constraints(study.constraints, errors)
+            worst = worst_case(study.constraints, checked, error)
+            feasible = all(over_limit(c, worst[c.response.label]) <= check_tol for c in study.constraints)
             checks.append({"round": rnd, "iterations": len(history), "voxel": check_voxel,
                            "targets": list(targets), "values": vals_of(x), "model": model,
-                           "check": checked, "feasible": feasible, **warned(on_check)})
+                           "check": checked, "error": error, "feasible": feasible, **warned(on_check)})
             if emit.active:
                 cgrid = emit.grid(f"check@{check_voxel:g}", on_check.discretization.grid, "check",
                                   study.domain.symmetry)
                 emit.emit("check", {"round": rnd, "iterations": len(history), "voxel": check_voxel,
                                     "grid": cgrid, "values": vals_of(x), "targets": by_label(),
-                                    "model": model, "shape": checked, "feasible": feasible,
+                                    "model": model, "shape": checked, "error": error, "feasible": feasible,
                                     **warned(on_check)},
                           fields_of(on_check))
             score = sign * checked[obj_label]
             if feasible and (best is None or score < best[0]):
                 best = (score, rnd, x, res, final)
-            moved = retarget(study.constraints, model, checked, targets, check_tol, scales)
+            moved = retarget(study.constraints, model, worst, targets, check_tol, scales)
             if not moved or rnd == check_rounds:
                 break
             x, res, final = run_rounds(x, current_round[0] + 1, moved)

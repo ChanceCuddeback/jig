@@ -4,7 +4,11 @@
 shape does is read by two better ones, and each gap re-aims the coarse
 model's targets (``limits.retarget``) for another round:
 
-1. **The voxel check**, up to ``check_rounds`` times.
+1. **The voxel check**, up to ``check_rounds`` times, on its value and error
+   together (``errorbars``).  A round that comes out worse than the best so
+   far is undone: the next starts from the best again and goes half as far.
+   A least-mass design is last moved to its limits by its surface level alone
+   (``Loop.land``), which needs no optimizing.
 2. **The body-fitted check** (``jig.validate``), up to ``validate_rounds``
    times, on the design that the voxel check leaves.  It is the final
    verdict, so it stops at the first design that passes it.
@@ -23,11 +27,18 @@ from typing import Any, Callable
 
 import numpy as np
 
+from .errorbars import worst_case
 from .limits import over_limit, retarget, violation
 from .responses import StressResponse
 
 #: How far inside a violated stress limit the body-fitted check aims.
 INSIDE = 0.10
+#: A step this small, as a fraction of what a check asks for, is not worth a
+#: round; nor is another after one that gained less than this of the objective.
+LEAST_STEP, LEAST_GAIN = 0.25, 0.005
+#: ``Loop.land``: the first change of the surface level, the largest, and how
+#: many designs it may check.
+LEVEL_STEP, LEVEL_REACH, LEVEL_TRIES = 0.01, 0.08, 4
 
 
 @dataclass
@@ -41,6 +52,7 @@ class Design:
     message: str
     rho: np.ndarray | None = None
     level: float | None = None
+    shift: float = 0.0              # how far ``Loop.land`` moved the level; later rounds keep it
     round: int = 0
     over: float = np.inf            # its worst violation on the check that judged it last ...
     passed: bool = False            # ... and whether that check passes it
@@ -66,33 +78,92 @@ class Loop:
     validate: Callable[[Design], tuple] | None
     announce: Callable[[int, list, "dict | None"], None]
     rows: list
+    #: ``at_level(design, level)``: the same densities cut at another level,
+    #: or None where that is no way to trade mass for strength.
+    at_level: Callable[[Design, float], Design] | None = None
 
     def run(self, design: Design, check_rounds: int, validate_rounds: int) -> Design:
         design = self._voxel_rounds(design, check_rounds)
         return design if self.validate is None else self._body_fitted_rounds(design, validate_rounds)
 
     def _voxel_rounds(self, design: Design, rounds: int) -> Design:
-        seen = []
-        for k in range(rounds + 1):
-            row = self._check(design)
-            seen.append(design)
+        self._check(design)
+        best, step = design, 1.0
+        for _ in range(rounds):
+            row = self.rows[best.round]
+            self.targets[:] = row["targets"]        # those the best design was made with
             # A loosened target can undo what a tightened one mends: one or the other.
-            moved = retarget(self.constraints, row["model"], row["check"], self.targets,
+            moved = retarget(self.constraints, row["model"], self._judged(row), self.targets,
                              self.check_tol, self.scales, loosen=row["feasible"])
-            if not moved or k == rounds:
+            if not moved:
                 break
-            self.announce(design.round + 1, moved, None)
-            design = self.again(design, design.round + 1)
-        good = [d for d in seen if self.rows[d.round]["feasible"]]
-        if good:
-            return min(good, key=lambda d: self.objective(self.rows[d.round]["check"]))
-        return min(seen, key=lambda d: d.over)
+            self.targets[:] = [a + step * (b - a) for a, b in zip(row["targets"], self.targets)]
+            at = len(self.rows)
+            self.announce(at, moved, None)
+            design = self.again(best, at)
+            self._check(design)
+            gain = self._gain(best, design)
+            if gain > 0:
+                best, step = design, 1.0
+                if design.passed and gain < LEAST_GAIN:
+                    break
+            else:
+                step *= 0.5
+                if step < LEAST_STEP:
+                    break
+        return best if self.at_level is None or not rounds else self.land(best)
+
+    def _gain(self, old: Design, new: Design) -> float:
+        """How much better ``new`` is on the voxel check: positive if it is.
+        One that passes beats one that does not; of two that pass, the better
+        objective, relative; of two that fail, the smaller violation."""
+        if new.passed != old.passed:
+            return 1.0 if new.passed else -1.0
+        if new.passed:
+            a, b = (self.objective(self.rows[d.round]["check"]) for d in (old, new))
+            return (a - b) / (abs(a) or 1.0)
+        return old.over - new.over if np.isfinite(old.over) else 1.0 if np.isfinite(new.over) else -1.0
+
+    def land(self, best: Design) -> Design:
+        """Move the surface of the best design until it just meets its limits
+        (themselves, not ``check_tol`` beyond them): a higher level leaves less
+        material.  Each trial costs a check and no optimizing, and the best
+        design so far is always kept."""
+        if best.passed and best.over > 0:           # on its limits already
+            return best
+        start, up = best.level, best.passed
+        passes, fails, step = (start, None, LEVEL_STEP) if up else (None, start, -LEVEL_STEP)
+        for _ in range(LEVEL_TRIES):
+            if passes is not None and fails is not None:
+                if abs(fails - passes) <= 0.2 * LEVEL_STEP:
+                    break
+                level = 0.5 * (passes + fails)
+            else:
+                level = (passes if up else fails) + step
+                step *= 2.0
+                if abs(level - start) > LEVEL_REACH:
+                    break
+            self.targets[:] = self.rows[best.round]["targets"]
+            design = self.at_level(best, level)
+            self.announce(len(self.rows), [], None)
+            self._check(design)
+            within = design.passed and design.over <= 0
+            if within:
+                passes = level
+            else:
+                fails = level
+            if self._gain(best, design) > 0 and (within or not best.passed):
+                best = design
+        return best
+
+    def _judged(self, row: dict) -> dict:
+        return worst_case(self.constraints, row["check"], row.get("error"))
 
     def _check(self, design: Design) -> dict:
         design.round = len(self.rows)
         self.check(design)
         row = self.rows[design.round]
-        design.over = np.inf if row["unsupported_loads"] else self._worst(row["check"])
+        design.over = np.inf if row["unsupported_loads"] else self._worst(self._judged(row))
         design.passed = row["feasible"]
         return row
 

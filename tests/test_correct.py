@@ -24,15 +24,21 @@ class Fake:
     factor: float = 5.0
     refused: tuple = ()
     sag: object = lambda k: 0.95
+    error: object = None
     constraints: tuple = (STRESS, SAG)
 
     def run(self, check_rounds=3, validate_rounds=2):
         self.rows, self.targets, self.meshed, self.told = [], [100.0, 1.0], [], []
+        self.started = []
         loop = Loop(list(self.constraints), lambda v: v["mass"], self.targets, [100.0, 1.0], 0.02,
-                    again=lambda d, k: self.made(), check=self.check, validate=self.validate,
+                    again=self.again, check=self.check, validate=self.validate,
                     announce=lambda k, moved, body: self.told.append((k, moved, body)), rows=self.rows)
         self.out = loop.run(self.made(), check_rounds, validate_rounds)
         return self
+
+    def again(self, d, k):
+        self.started.append(d.round)
+        return self.made()
 
     def made(self):
         return Design(np.zeros(1), 1.0, self.targets[0], None, False, "")
@@ -40,8 +46,10 @@ class Fake:
     def check(self, d):
         k, s = len(self.rows), d.final * self.voxel(len(self.rows))
         values = {"s": s, "sag": self.sag(k), "mass": 100.0 / d.final}      # less stress costs mass
+        e = self.error(k) if self.error else 0.0
         self.rows.append({"model": {"s": d.final, "sag": 0.95}, "check": values, "unsupported_loads": 0,
-                          "targets": list(self.targets), "feasible": s <= 102.0 and self.sag(k) <= 1.02})
+                          "error": {"s": e}, "targets": list(self.targets),
+                          "feasible": s + e <= 102.0 and self.sag(k) <= 1.02})
 
     def validate(self, d):
         self.meshed.append(d.round)
@@ -85,16 +93,56 @@ def test_no_design_passes_and_the_closest_is_returned():
     assert r.out.round == int(np.argmin(read)) != 0
 
 
-def test_the_voxel_rounds_return_the_closest_and_do_not_loosen_while_failing():
-    """The nylon bracket's rounds: the stress swung because its slack was
-    given back while the sag still failed."""
-    voxel, sag = [1.4, 3.0, 1.0, 1.0], [0.9, 0.9, 1.1, 1.0]
-    r = Fake(voxel=lambda k: voxel[k], sag=lambda k: sag[k]).run(validate_rounds=0)
-    first, second, third, fourth = (row["targets"][0] for row in r.rows)
-    assert third < second < first and fourth == third
-    assert r.out.round == 3 and r.rows[3]["feasible"]
-    r = Fake(voxel=lambda k: [2.0, 1.1, 1.5, 9.0][k]).run(check_rounds=1, validate_rounds=0)
-    assert r.out.round == 1 and r.meshed == [1]
+def test_a_worse_voxel_round_is_undone_and_the_next_goes_half_as_far():
+    """Round 1 reads worse than round 0, so round 2 starts from round 0's
+    design and targets with half the step."""
+    r = Fake(voxel=lambda k: [1.4, 3.0, 1.0][k]).run(check_rounds=2, validate_rounds=0)
+    zero, one, two = (row["targets"][0] for row in r.rows)
+    assert (zero, one) == (100.0, pytest.approx(100.0 / 1.4))
+    assert two == pytest.approx(0.5 * (zero + one))
+    assert r.started == [0, 0] and r.out.round == 2 and r.out.passed
+
+
+def test_the_voxel_rounds_give_up_when_the_step_is_small():
+    r = Fake(voxel=lambda k: 1.4 + k).run(check_rounds=9, validate_rounds=0)
+    assert len(r.rows) == 4 and r.out.round == 0         # full, half and quarter steps
+
+
+def test_no_slack_is_given_back_while_another_limit_fails():
+    """The nylon bracket's stress swung because its slack was given back
+    while the sag still failed."""
+    r = Fake(voxel=lambda k: 0.8, sag=lambda k: [1.1, 1.0][k]).run(check_rounds=1, validate_rounds=0)
+    assert r.rows[1]["targets"] == [100.0, pytest.approx(0.95 / 1.1)]
+
+
+def test_a_check_is_judged_with_its_error():
+    """95 of 100 is no pass if it may be 10 off: aimed so that the two
+    together meet the limit."""
+    r = Fake(voxel=lambda k: 0.95, error=lambda k: 10.0).run(validate_rounds=0)
+    assert not r.rows[0]["feasible"] and r.rows[1]["targets"][0] == pytest.approx(100.0 / 1.05)
+
+
+@pytest.mark.parametrize("strength, rounds_mass", [(0.7, "lighter"), (1.2, "heavier")])
+def test_the_surface_lands_on_the_limit(strength, rounds_mass):
+    """Stress and mass follow the level alone: no optimizing."""
+    r = Fake()
+    r.rows, r.told, r.targets = [], [], [100.0, 1.0]
+
+    def check(d):
+        s = 100.0 * strength * (1 + 10 * (d.level - 0.5))
+        r.rows.append({"model": {"s": 100.0, "sag": 0.9}, "unsupported_loads": 0, "targets": list(r.targets),
+                       "check": {"s": s, "sag": 0.9, "mass": 60.0 - 40.0 * d.level}, "feasible": s <= 102.0})
+    loop = Loop([STRESS, SAG], lambda v: v["mass"], r.targets, [100.0, 1.0], 0.02, again=None, check=check,
+                validate=None, announce=lambda *a: None, rows=r.rows,
+                at_level=lambda d, level: dataclasses.replace(d, level=level))
+    first = r.made()
+    first.level = 0.5
+    loop._check(first)
+    best = loop.land(first)
+    read = r.rows[best.round]["check"]
+    assert best.passed and best.over <= 0 and 85.0 < read["s"] <= 100.0
+    assert (read["mass"] < 40.0) == (rounds_mass == "lighter")
+    assert len(r.rows) <= 5
 
 
 @pytest.mark.parametrize("fake, meshed", [

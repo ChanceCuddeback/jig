@@ -315,8 +315,13 @@ def test_different_responses_with_one_label_are_still_refused():
 
 
 def test_optimize_checks_a_two_sided_limit():
+    """The optimum sits on the limit, so without a correction the check's error
+    reaches past it; one correction makes room for the error."""
     r = jig.optimize(cantilever_between(0.05, 0.10), verbose=False, check_voxel=2.5, check_rounds=0)
-    assert r.feasible() and r.checked["sag"] == pytest.approx(0.10, rel=0.02)
+    assert r.checked["sag"] == pytest.approx(0.10, rel=0.02)
+    assert not r.feasible() and "[UNSURE] sag = " in r.report()
+    r = jig.optimize(cantilever_between(0.05, 0.10), verbose=False, check_voxel=2.5, check_rounds=1)
+    assert r.feasible() and r.checked["sag"] == pytest.approx(0.10 - r.errors["sag"], rel=0.02)
 
 
 @pytest.mark.parametrize("value, feasible, worst", [

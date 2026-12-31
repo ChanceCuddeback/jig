@@ -42,10 +42,11 @@ from . import geometry as G
 from . import spline
 from .backends import AnalysisBackend, Evaluation
 from .correct import Design, Loop
+from .errorbars import check_twice, of_constraints, shown, verdict, worst_case
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .interfaces import Part
 from .limits import (normalized, normalized_gradient, not_modelled, not_modelled_note, over_limit,
-                     over_note, reference, unread_buckling_note)
+                     reference, unread_buckling_note)
 from .optimize import verify, warned
 from .optimizers import ConstraintInfo, Optimizer, Phase, Problem, get_optimizer
 from .physics.discretize import Discretization
@@ -228,7 +229,8 @@ def _material_counter(part: Part, pts: np.ndarray, blend: float):
 
 def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.ndarray,
                      radius: float, blend: float | None = None, subsample: int = 3,
-                     level_bounds: tuple = (0.02, 0.98), support: OverhangFilter | None = None):
+                     level_bounds: tuple = (0.02, 0.98), support: OverhangFilter | None = None,
+                     shift: float = 0.0):
     """Shape for a design, with exact interfaces.  Returns ``(shape, level)``.
 
     The shape is a level set of the filtered density x~, trilinearly
@@ -243,6 +245,7 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
     model (``sum(rho)``), measured on a ``subsample``-times finer grid.  At
     exactly 0.5, members one or two voxels thick lose their partial-voxel
     edges and the part comes out lighter and softer than what was optimized.
+    ``shift`` is added to that level: above 0 the shape is thinner.
 
     The empty border rounds the part's edges off where it meets the domain's
     walls.  With an overhang limit (``support``) the plate's side has none,
@@ -272,7 +275,7 @@ def density_to_shape(part: Part, grid: VoxelGrid, filtered: np.ndarray, rho: np.
         mid = 0.5 * (lo + hi)
         n = count(_field_at_level(vol, origin, h, radius, mid))
         lo, hi = (mid, hi) if n > target else (lo, mid)
-    level = 0.5 * (lo + hi)
+    level = float(np.clip(0.5 * (lo + hi) + shift, *level_bounds))
     return _shape_at_level(part, vol, origin, h, radius, level, k), level
 
 
@@ -409,12 +412,12 @@ class GenerationResult:
         values, src = self.judged()
         if p.constraints:
             rows += ["", f"Constraints, on {src}:"]
+            errors = (self.checks[self.chosen_round].get("error") or {}) if self.checks else {}
             for c in p.constraints:
                 lab = c.response.label
                 v = values[lab]
-                over = over_limit(c, v)
-                tag = "OK " if over <= 0 else ("OK*" if over <= self.check_tol else "VIOLATED")
-                note = f"  ({over_note(c, over, self.check_tol)})" if tag == "OK*" else ""
+                error = errors.get(lab) if self.validation is None else None
+                tag, note = verdict(c, v, error, self.check_tol)
                 if self.validation is not None and lab in self.validation.not_checked:
                     note += ("  (voxel check; " if self.checks else "  (density model; ") + \
                         f"not checked body-fitted: {self.validation.not_checked[lab]})"
@@ -422,7 +425,7 @@ class GenerationResult:
                         tag = "NOT CHECKED"
                 elif self.validation is not None and self.checks:
                     note += f"  (voxel check {self.checked[lab]:.4g})"
-                rows.append(f"  [{tag}] {lab} = {v:.4g} {c.sense} {c.limit:g}{note}")
+                rows.append(f"  [{tag}] {lab} = {shown(v, error)} {c.sense} {c.limit:g}{note}")
             dropped = self.checks[self.chosen_round].get("unsupported_loads", 0) \
                 if self.checks and self.validation is None else 0
             if self.validation_failure:
@@ -553,18 +556,27 @@ def _value(ev: Evaluation, label: str) -> float:
     return ev.peaks.get(label, ev.responses[label])
 
 
-def judge_check(constraints, ev: Evaluation, check_tol: float) -> dict:
+def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | None = None) -> dict:
     """A shape check's verdict: the shape's values, how many loaded nodes
     reach no support through material (``Discretization.unsupported_loads``),
-    and ``feasible``: every constraint met within ``check_tol`` and every load
+    and ``feasible``: every constraint met within ``check_tol``, also if its
+    value is off by its error (``errorbars``), and every load
     carried to a support (and every heat source to a sink).  A shape that
     drops a load fails whatever its numbers say."""
     shape_vals = {k: _value(ev, k) for k in ev.responses}
     unsupported = ev.discretization.unsupported_loads(ev.fields["rho"])
+    worst = worst_case(constraints, shape_vals, errors)
     feasible = unsupported == 0 and all(
-        over_limit(c, shape_vals[c.response.label]) <= check_tol for c in constraints)
+        over_limit(c, worst[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
+            "error": of_constraints(constraints, errors),
             **warned(ev)}
+
+
+def member_size(part: Part) -> float:
+    """The least thickness of the part's members, mm: what its process asks
+    for, else what the density filter leaves."""
+    return max(part.process.min_feature, part.process.min_thickness, 1.5 * part.domain.voxel)
 
 
 def body_fitted_check(part, shape, size, rho, h) -> tuple:
@@ -587,7 +599,7 @@ def body_fitted_check(part, shape, size, rho, h) -> tuple:
 
 def correct(part, design: Design, backend, emit: Emitter, *, again, targets, scales, history, rows,
             check_voxel, check_rounds, check_tol, validate, validate_rounds, stage=None,
-            rho=None) -> Design:
+            rho=None, at_level=None) -> Design:
     """Run ``correct.Loop`` for the density stage, or for the shape stage
     (``stage="shape"``): the design to return, with ``rows`` filled in.
     ``rho``: the densities the body-fitted mesh is sized by, if not the design's."""
@@ -598,17 +610,19 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
         return {c.response.label: values[i] for i, c in enumerate(part.constraints)}
 
     def check(design):
-        ev = verify(part.to_study(design.shape), {}, check_voxel, backend)
+        ev, errors, note = check_twice(part.to_study(design.shape), {}, check_voxel, backend, member_size(part))
+        if note and not rows:
+            emit.emit("note", {"level": "warning", "text": note})
         model = {c.response.label: _value(design.final, c.response.label) for c in part.constraints}
         row = {"round": len(rows), "iterations": len(history), "targets": list(targets),
-               "model": model, **judge_check(part.constraints, ev, check_tol)}
+               "model": model, **judge_check(part.constraints, ev, check_tol, errors)}
         rows.append(row)
         if emit.active:
             grid = emit.grid(f"check@{check_voxel:g}", ev.discretization.grid, "check", part.domain.symmetry)
             emit.emit("check", {"round": row["round"], **tag, "iterations": len(history), "voxel": check_voxel,
                                 "grid": grid, **({} if stage else {"level": design.level}),
                                 "targets": by_label(targets), "model": model, "shape": row["check"],
-                                "feasible": row["feasible"],
+                                "feasible": row["feasible"], "error": row["error"],
                                 "unsupported_loads": row["unsupported_loads"], **warned(ev)},
                       fields_of(ev))
 
@@ -620,7 +634,9 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
     loop = Loop(part.constraints, lambda values: sign * values[part.objective.response.label], targets,
                 scales, check_tol, again, check, None if not validate else
                 lambda d: body_fitted_check(part, d.shape, validate, d.rho if rho is None else rho,
-                                            part.domain.voxel), announce, rows)
+                                            part.domain.voxel), announce, rows,
+                at_level if isinstance(part.objective, Minimize)
+                and isinstance(part.objective.response, (Mass, Volume)) else None)
     best = loop.run(design, check_rounds, validate_rounds)
     if best.round != len(rows) - 1:
         best.message += f"; returning the design from check round {best.round}"
@@ -939,22 +955,28 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
                 return z, True, f"converged (max change {change:.4f} < {tol})"
         return z, False, f"stopped after {n_iters} iterations (max change {change:.3f})"
 
-    def finish(z):
+    def finish(z, shift=0.0):
         rho, _ = dm(z, state["beta"])
         final = evaluate(rho, gradients=False, damping=1.0)
         shape, level = density_to_shape(part, disc.grid, dm.surface(z), rho, dm.radius,
-                                        support=dm.support)
+                                        support=dm.support, shift=shift)
         return rho, final, shape, level
 
-    def made(z, beta_every_, n_iters, rnd=0):
+    def made(z, beta_every_, n_iters, rnd=0, shift=0.0):
         z, converged, message = iterate(z, n_iters, beta_every_)
-        rho, final, shape, level = finish(z)
-        return Design(z, state["beta"], final, shape, converged, message, rho, level, rnd)
+        rho, final, shape, level = finish(z, shift)
+        return Design(z, state["beta"], final, shape, converged, message, rho, level, shift, rnd)
 
     def again(design, rnd):
         state["round"], state["beta"] = rnd, design.beta
         opt.phase(Phase("round", state["beta"], rnd))
-        return made(design.z, beta_every, refine_iters, rnd)
+        return made(design.z, beta_every, refine_iters, rnd, design.shift)
+
+    def at_level(design, level):
+        shift = design.shift + level - design.level
+        shape, level = density_to_shape(part, disc.grid, dm.surface(design.z), design.rho, dm.radius,
+                                        support=dm.support, shift=shift)
+        return replace(design, shape=shape, level=level, shift=shift)
 
     design = made(z, beta_every, maxiter)
     checks, chosen = [], None
@@ -962,7 +984,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         design = correct(part, design, backend, emit, again=again, targets=targets,
                          scales=state["scales"], history=history, rows=checks,
                          check_voxel=check_voxel, check_rounds=check_rounds, check_tol=check_tol,
-                         validate=validate, validate_rounds=validate_rounds)
+                         validate=validate, validate_rounds=validate_rounds, at_level=at_level)
         chosen = design.round
 
     result = GenerationResult(part, design.shape, design.rho, state["initial"], design.final, dm, history,
