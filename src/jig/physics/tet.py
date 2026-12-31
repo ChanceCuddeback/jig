@@ -309,9 +309,14 @@ class TetElastic:
         self.solver = resolve_solver(solver)
         self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, None,
                                    pardiso_start_mode())
+        self.refactor(self.springs)
+
+    def refactor(self, springs: np.ndarray | None) -> None:
+        """Factor again with other ``springs``."""
+        self.springs = springs
         entries = np.concatenate([
-            element_stiffness(mesh, self.D, slice(i, i + self.CHUNK)).ravel()
-            for i in range(0, mesh.n_elements, self.CHUNK)])
+            element_stiffness(self.mesh, self.D, slice(i, i + self.CHUNK)).ravel()
+            for i in range(0, self.mesh.n_elements, self.CHUNK)])
         self._factor.factor(entries, self.springs)
 
     def solve(self, F: np.ndarray) -> np.ndarray:

@@ -67,6 +67,7 @@ def placing_params(study: "Study") -> dict[str, tuple[float, list[str]]]:
     gradient.  Params are matched by name, as everywhere (``Node.params``)."""
     where = [(f"support region {s.region.name!r}", s.region) for s in study.supports]
     where += [(f"load region {ld.region.name!r}", ld.region) for ld in study.loads]
+    where += [(f"contact {c.name!r}", c) for c in study.contacts]
     where += [(f"response {r.label!r}", r) for r in study.responses()]
     where += [(f"inclusion {i.name!r}", i.shape) for i in study.inclusions]
     where += [(f"{c.kind} {region.name!r}" if (region := getattr(c, "region", None)) else c.kind, c)
@@ -228,6 +229,8 @@ def past_domain(shape, values: dict, domain, spacing: float | None = None) -> li
 class Discretization:
     def __init__(self, study: "Study"):
         self.study = study
+        if study.nonlinear:
+            raise ModelError("contacts and preloaded springs are analysed by jig.validate only, so far")
         self.placing_params = placing_params(study)    # refuses design variables
         self.material = study.material
         dom = study.domain

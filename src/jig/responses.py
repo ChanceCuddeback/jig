@@ -65,10 +65,15 @@ class Spring(Node):
     translation of the region by d takes a force of ``stiffness * d``.
     It is what a bolt is to the part it clamps (``BoltHole(stiffness=)``),
     or a soft mount.  Linear: it pulls as well as it pushes.  The force on
-    the springs is a reaction (``ReactionForce`` on ``region``)."""
+    the springs is a reaction (``ReactionForce`` on ``region``).
+
+    ``preload`` is the force (N, a vector) the springs put on the part once
+    they are tightened and before any load comes on: a bolt's pull on its
+    seat.  It takes a ``Contact`` for the part to be pressed against."""
 
     region: Region
     stiffness: tuple | float = 0.0
+    preload: tuple = (0.0, 0.0, 0.0)
 
     def __post_init__(self):
         k = self.stiffness
@@ -77,6 +82,10 @@ class Spring(Node):
         if len(self.stiffness) != 3 or min(self.stiffness) < 0 or not any(self.stiffness):
             raise ModelError(f"Spring {self.region.name!r}: stiffness is the total N/mm along x, "
                              f"y and z, none negative and not all zero, not {k!r}")
+        self.preload = tuple(float(v) for v in self.preload)
+        if len(self.preload) != 3 or any(f and not k for f, k in zip(self.preload, self.stiffness)):
+            raise ModelError(f"Spring {self.region.name!r}: preload is a force (N) along axes that have "
+                             f"stiffness, not {self.preload!r}")
 
     @property
     def dofs(self) -> str:

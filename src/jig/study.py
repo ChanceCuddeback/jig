@@ -111,9 +111,16 @@ class Study(Node):
     # The least buckling factor each load case must keep, >= 1.  Only the
     # body-fitted check (jig.validate) computes it; no optimizer is steered by it.
     min_buckling_factor: float = 1.0
+    # What the part rests against, slides on or is pressed onto (jig.Contact).
+    contacts: list = field(default_factory=list)
 
     def __post_init__(self):
         check_min_buckling_factor(self)
+
+    @property
+    def nonlinear(self) -> bool:
+        """Whether something in it can let go, slide or was tightened first."""
+        return bool(self.contacts) or any(any(getattr(s, "preload", ())) for s in self.supports)
 
     # -- design variables ------------------------------------------------------
     def design_params(self) -> list[Param]:
