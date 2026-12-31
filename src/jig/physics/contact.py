@@ -46,7 +46,7 @@ SETTLED = 1e-9
 #: Iterations of GMRES past which a new factor is cheaper, and the share of
 #: ``base`` that points which let go keep in it, so that it stays regular.
 REFACTOR, FLOOR = 40, 1e-4
-ROUNDS = 40                             # of ``descend``, each with its own limits of friction
+ROUNDS, INNER = 40, 25                  # of ``descend``, each with its own limits of friction, and steps in one
 LOOSE = ("nothing holds the part: its contacts let go or slide under the load, and no support stops it.  "
          "Contacts only push, and friction holds only what is pressed")
 #: The share of ``base`` that holds a loose part near where it is for a step.
@@ -221,6 +221,7 @@ class Path:
     old: State                          # what friction remembered at the load
     found: Found
     springs: np.ndarray                 # the springs' force on the part, (ndof,)
+    hard: bool = False                  # ``newton`` was tried and did not find it
 
 
 class Springs:
@@ -305,16 +306,17 @@ class ContactProblem:
         force that the springs are tightened to first, with nothing else on
         the part.  ``start``: a solution close to this one, to begin from."""
         zero, tight = np.zeros(F.size), None
+        straight, self.hard = start is not None and start.hard, False
         old, u, held = self.points.fresh(), zero, zero
         if preload is not None and preload.any():
-            u, found = self.settle(preload, Springs(zero), old, u, None if start is None else start.tight)
+            u, found = self.settle(preload, Springs(zero), old, u, None if start is None else start.tight, straight)
             old, held, tight = self.points.state(u, found), preload + self.springs * u, u
         # Friction remembers where the points were when tightened, so what the
         # last design tells is how far the load moved them from there.
         warm = None if start is None else start.u if tight is None or start.tight is None \
             else tight + (start.u - start.tight)
-        u, found = self.settle(F + held, self.springs, old, u, warm)
-        return Path(u, tight, old, found, held - self.springs * u)
+        u, found = self.settle(F + held, self.springs, old, u, warm, straight)
+        return Path(u, tight, old, found, held - self.springs * u, self.hard)
 
     def adjoint(self, path: Path, G: np.ndarray) -> tuple[np.ndarray, np.ndarray | None]:
         """The adjoints (R, ndof) of the partials ``G`` (R, ndof) of R
@@ -353,17 +355,19 @@ class ContactProblem:
             out += (pts.law(path.tight, pts.fresh())[0] * (pts.B @ lam0).reshape(-1, 3)).sum(1)
         return out
 
-    def settle(self, F, springs, old, u, warm):
+    def settle(self, F, springs, old, u, warm, straight: bool = False):
         """``newton`` from ``warm``, the last design's answer, or if that
         leads nowhere, or there is none, from ``u``, or from where ``descend``
-        gets to, which is slow but sure."""
-        for start in (warm, u):
+        gets to, which is slow but sure: ``straight`` there, if the last
+        design needed it."""
+        for start in () if straight else (warm, u):
             if start is not None:
                 try:
                     return self.newton(F, springs, old, start)
                 except (ModelError, SolverError):
                     self.rebase(self.points.stuck())
-        return self.newton(F, springs, old, self.descend(F, springs, old, u), sure=True)
+        self.hard = not straight
+        return self.newton(F, springs, old, self.descend(F, springs, old, u if warm is None else warm), sure=True)
 
     def descend(self, F, springs, old: State, u):
         """Displacements close to equilibrium.  With the most that friction can
@@ -372,17 +376,30 @@ class ContactProblem:
         steps with an exact line search always reach, unless it has none
         because nothing holds the part."""
         pts, limit = self.points, np.where(self.points.mu > 0, np.inf, 0.0)
-        K_u, last = self.apply(u) if u.any() else np.zeros(u.size), None
+        K_u = self.apply(u) if u.any() else np.zeros(u.size)
+        zero, inside = np.zeros(u.size), np.ones(u.size)
+        inside[self.fixed] = 0.0
         for _ in range(ROUNDS):
-            for _ in range(MAX_NEWTON):
+            damp = 0.0
+            for _ in range(INNER):
                 t, D, _ = pts.law(u, old, limit=limit)
-                if self.slow:
-                    self.rebase(D)
-                hold = (HOLD if self.loose(D, springs) else 0.0) * self.all
+                loose = self.loose(D, springs)
+                near = max(HOLD if loose else 0.0, damp)
+                hold = near * self.all
                 left = F + pts.force(t) - K_u - springs * u
-                E = pts.stiffness(D) + self.change(springs, hold) - self.base
-                du = self.step(E, left, np.zeros(u.size))
-                K_du = self.apply(du)
+                C = pts.stiffness(D) + sp.diags(hold, format="csr")
+                for fresh in (self.slow, True):
+                    if fresh:
+                        self.rebase(D, near)
+                    du = self.step(C - self.base + self.change(springs, zero), left, np.zeros(u.size))
+                    K_du = self.apply(du)
+                    # Beside a stiff body, displacements that GMRES has nearly
+                    # right can leave forces far out of balance.
+                    off = (left - K_du - springs * du - C @ du) * inside
+                    if fresh or np.abs(off).max() <= 1e-2 * np.abs(left * inside).max():
+                        break
+                if not loose and du @ left <= 1e-7 * abs(F @ u) and damp <= HOLD:     # little more to gain
+                    break
 
                 def downhill(a):
                     v = u + a * du
@@ -398,15 +415,17 @@ class ContactProblem:
                     lo, hi = (mid, hi) if downhill(mid) > 0 else (lo, mid)
                 a = 1.0 if lo <= 1.0 <= hi else 0.5 * (lo + hi)
                 u, K_u = u + a * du, K_u + a * K_du
-                if a * np.abs(du).max() <= 1e-6 * np.abs(u).max():
+                if loose and a * np.abs(du).max() <= 1e-6 * np.abs(u).max():
                     break
+                # A short step means that points close and open along it: keep
+                # them nearer to where they are, until steps come out whole.
+                damp = min(max(10.0 * damp, 1e-5), 100.0) if a < 0.3 else damp / 3.0 if damp > 1e-7 else 0.0
             else:
-                if hold.any():
+                if loose:
                     raise ModelError(LOOSE)
-            limit = pts.mu * pts.law(u, old, limit=limit)[2].pressure
-            if last is not None and np.abs(u - last).max() <= 1e-4 * np.abs(u).max():
+            last, limit = limit, pts.mu * pts.law(u, old, limit=limit)[2].pressure
+            if pts.area @ np.abs(np.where(np.isfinite(last), last, 0.0) - limit) <= 1e-2 * (pts.area @ limit):
                 break
-            last = u
         return u
 
     def newton(self, F, springs, old: State, u, sure: bool = False):

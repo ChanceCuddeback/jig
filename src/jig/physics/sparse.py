@@ -349,6 +349,7 @@ class SuperLUFactor:
         # K is symmetric positive definite, so no pivoting is needed.  Partial
         # pivoting reacts to the tiny diagonals of void regions (emin) and can
         # blow up fill-in.  NATURAL keeps the nested-dissection order.
+        self._lu = None                 # let the last one go before there are two
         self._lu = spla.splu(K, permc_spec="NATURAL" if self.order is not None else "MMD_AT_PLUS_A",
                              diag_pivot_thresh=0.0, options={"SymmetricMode": True})
 

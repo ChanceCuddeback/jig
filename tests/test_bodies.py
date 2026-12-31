@@ -192,6 +192,7 @@ def test_bodies_are_declared_saved_and_refused():
         s.bodies
     with pytest.raises(jig.ModelError, match="touch itself"):
         jig.Contact("self", body, of=body)
+    assert body.volume(s.domain) == pytest.approx(6 * 12 * 48)
     lost = bolted_arm(plate(), monitor=[jig.BodyResponse("plank", jig.Compliance())])
     with pytest.raises(jig.ModelError, match="no body 'plank'"):
         lost.evaluate(AT, backend="numpy")
@@ -306,3 +307,31 @@ def test_a_bolt_through_a_body_is_refused_where_it_makes_no_sense():
         bolt.through.material = m
         limits.append(jig.Joint([bolt]).checks(hard)[0].limit)
     assert limits[1] < limits[0]                           # the nut crushes the softer body first
+
+
+def test_a_part_is_generated_bolted_to_an_elastic_body():
+    """Through ``Part``, ``BoltHole`` and ``generate``, with a limit on the
+    other body; the pull on a stiff body doubles in a lever, as on fixed ground."""
+    under = jig.Region("foot", B((-1, -1, -9), (61, 21, -5.9)))
+    base = jig.Body("base", None, plastic(1e6), supports=[jig.Fixed(under, "xy"), jig.Fixed(
+        jig.Region("rim", B((-1, -1, -9), (1, 21, 1))), "z"), jig.Fixed(jig.Region("rim2", B((59, -1, -9), (61, 21, 1))), "z")],
+        lo=(0, 0, -6), hi=(60, 20, 0))
+    bolt = jig.BoltHole("b", at=(30, 10, 0), axis="-z", depth=10.0, stiffness=2e4, preload=200.0, contact=True,
+                        through=base, nut=6.0, fastener=jig.Fastener("M6", washer=True))
+    base.shape = G.Difference(B((0, 0, -6), (60, 20, 0)), bolt.shank())
+    pad = jig.LoadPad("end", at=(60, 10, 5), normal="+x", size=(20, 10), force=(0, 0, 100.0))
+    stress = base.response(jig.MaxVonMises(ignore_near_bcs=4))
+    part = jig.Part(jig.Domain((0, 0, 0), (60, 20, 10), 2.5), plastic(2e5), [bolt, pad], jig.Minimize(jig.Compliance()),
+                    constraints=[jig.Volume() <= 8000.0, stress <= 100.0], contacts=[jig.Contact("joint", base, friction=0.2)],
+                    monitor=[bolt.tension(), jig.ContactForce("joint")])
+    solid = part.to_study(G.Difference(B((0, 0, 0), (60, 20, 10)), bolt.void()))
+    r = solid.evaluate(gradients=False, backend="numpy").responses
+    assert r["tension[b]"] - 100.0 == pytest.approx(r["contact_force[joint]"], rel=1e-6)
+    pad.force = (0.0, 0.0, 200.0)
+    r = part.to_study(solid.geometry).evaluate(gradients=False, backend="numpy").responses
+    assert r["tension[b]"] == pytest.approx(400.0, rel=0.05)
+    pad.force = (0.0, 0.0, 100.0)
+    res = jig.generate(part, maxiter=4, beta_every=2, validate=False, verbose=False)
+    last = res.final.responses
+    assert last["volume"] < 9000.0 and stress.response.label == "max_von_mises" and last[stress.label] > 0
+    assert last[stress.label] == pytest.approx(res.final.peaks[stress.label], rel=0.5)

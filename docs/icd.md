@@ -472,6 +472,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.13 | Correction by the body-fitted check: `generate`'s setting `validate_rounds` (§4.2), `body_fitted` on `round.started` (§4.4), and in an entry of the result's `checks` (label → value, or `null` if that check refused the shape because a load reaches no support). `chosen_round` of a run in which no round passed is the round closest to passing, not the last. |
 | 1.14 | `pieces` in `validation`'s `mesh`, and its `feasible` false above 1 (§4.7). |
 | 1.15 | Contact: `definition`'s `Study` and `Part` have `contacts`, its `Spring` has `preload` and `sleeve`, and its `BoltHole` has `contact`. |
+| 1.16 | Contact between bodies: in `definition`, a `Contact`'s `against` can be a `Body`, and it has `of`; `Spring` has `anchor_on` and `anchor`, `BoltHole` has `through` and `nut`. A response read off a body has the label `body.label` and the kind `BodyResponse`. |
 
 ## 11. Building on this interface (informative)
 

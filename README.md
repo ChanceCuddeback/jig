@@ -589,7 +589,7 @@ Param / Expr graph ──► SDF graph ──► fill of 3x3x3 sub-cells ──�
 | Physics | `physics/fem.py`, `physics/discretize.py` | Trilinear hex elements on a regular grid; the geometry is never meshed. Two material models (below): finite cell for shapes, SIMP for densities. Discretization (grid, BCs, regions, surface stress recovery) is shared by all backends. |
 | Physics interface | `physics/base.py`, `physics/linear.py` | What a physics is (`Physics`, `PhysicsSolver`, `Condition`), the order they run in, and the ready-made solvers. jig's own are `physics/elasticity.py`, `heat.py` and `loads.py`. See "Adding a physics". |
 | Surface conditions | `physics/surface.py`, `loads.py` | The area of the part's own surface, and what acts on it: films and pressure. See "Films and pressure on the surface". |
-| Contact | `contact.py`, `physics/contact.py` | `Contact(name, against, friction, stiffness)`: an obstacle of any shape that the part presses on, slides along and leaves; `ContactForce`, `ContactPressure`. One law and one solver for the voxel grid and the tetrahedra. See "Contact". |
+| Contact | `contact.py`, `bodies.py`, `physics/contact.py`, `physics/joined.py` | `Contact(name, against, friction, stiffness)`: an obstacle of any shape, or an elastic `Body`, that the part presses on, slides along and leaves; `ContactForce`, `ContactPressure`. One law and one solver for the voxel grid and the tetrahedra. See "Contact". |
 | Materials | `materials.py` | `ElasticMaterial` interface: elasticity and failure-index form. `Material` (isotropic) and `OrthotropicMaterial` (axes along the grid; FFF prints). See "Materials". |
 | Responses | `responses.py` | Declarations only: `Mass`, `Volume`, `Compliance`, `Displacement(region)`, `ReactionForce(region, direction)` and `ReactionMoment(region, direction, about=...)` (what a support takes: a bolt's pull-out, a face's clamp force, an insert's torque; [theory §7.5](docs/theory.md#75-reaction-at-a-support)), and the stress responses `MaxVonMises` (MPa) and `MaxFailureIndex` (stress over strength, 1 at failure), both P-norms recalibrated to the surface peak. `response <= limit` (or `>=`) builds a `Constraint`; the limit can have any sign or be 0, and one response can have several (`sag <= 0.1`, `sag >= 0.05`). Violations and `check_tol` are fractions of the limit, or for a limit of 0 amounts in the response's unit (0.02 is 0.02 N for a clamp force). Labels must be unique. Loads: `Force` (spread evenly) and `RemoteLoad` (force and moment at a point), each in an optional load case (see "Load cases"). Supports: `Fixed(region, dofs)` and `Spring(region, stiffness)`, springs to the ground of a total stiffness (N/mm) along each axis, spread evenly ([theory §3.4](docs/theory.md#34-boundary-conditions)); a reaction on a spring's region is the force on the springs. |
 | Backends | `backends/` | `base.py` (interfaces, `Evaluation`, registry), `numpy_backend.py`, `mesh.py`, `contour.py` (dual contouring). |
@@ -1029,8 +1029,8 @@ are not modelled yet.
 
 ### Contact
 
-A `Contact` is something rigid that the part can press on, slide along and
-come away from. It is any jig shape, and is not tied to bolts:
+A `Contact` is something that the part can press on, slide along and
+come away from. It is any jig shape, rigid by default, and is not tied to bolts:
 
 ```python
 wall = jig.Contact("wall", G.box_between((-60, -60, -60), (0, 100, 140)), friction=0.2)
@@ -1060,10 +1060,27 @@ friction, for example 0.2 / 1.5, and the preload that creep leaves in a load
 case of its own (`preload={"new": 1500, "crept": 750}`). Stress
 responses leave out the sleeve that the bolt squeezes.
 
+**Two parts that both give.** Give `Contact` a `Body` and it bends too, with its
+own material, supports, loads and mesh:
+
+```python
+panel = jig.Body("panel", panel_shape, PLA, supports=[jig.Fixed(rim)], lo=(-6, -20, -20), hi=(0, 60, 100))
+bolts = [jig.BoltHole(..., preload=1500, contact=True, through=panel, nut=6) for ...]   # a nut behind the panel
+part = jig.Part(..., [*bolts, pad], contacts=[jig.Contact("joint", panel, friction=0.2 / 1.5)],
+                constraints=[..., panel.response(jig.MaxFailureIndex(ignore_near_bcs=8)) <= 0.67])
+```
+
+`through=` makes the bolt squeeze the two together instead of pulling on fixed
+ground. Without bolts it is a clip, a clamp or a hook on a bar. A body needs no
+support if contact holds it, and `Contact(..., of=body)` rests it on something
+else. `body.response(...)` reads any elastic response off it, for limits too.
+Its shape is given: to design the other side, swap the two.
+
 What to know:
 
-* Obstacles are rigid. Two printed parts that press on each other and both
-  give are not modelled yet, nor is a part that touches itself.
+* A part that touches itself is not modelled, and only one of two bodies is designed.
+* The head and the nut of a bolt between two bodies press evenly on their seats:
+  they do not hold them flat, as a stiff washer would.
 * The voxel grid takes the part to fit the obstacle. Clearance and
   interference (a press fit) show only in the body-fitted check.
 * Small sliding, one step per load case: loads that come and go are not followed.
@@ -1084,7 +1101,8 @@ body-fitted check's, at 2.5 mm, with contact:
 At 300 N per bolt nothing holds the part, and jig says so: friction carries
 160 N. None of these has met a physical test.
 
-The maths is in [theory §3.10](docs/theory.md#310-contact-friction-and-preload).
+The maths is in [theory §3.10](docs/theory.md#310-contact-friction-and-preload)
+and [§3.11](docs/theory.md#311-contact-between-elastic-bodies).
 
 ### Heat and thermal stress
 
@@ -1399,8 +1417,9 @@ shape, and a verdict on it that can be trusted. In order:
    its peak stress scatters by 5% with the mesh, most of all in the notches
    where generated material meets a boss: read stress in a way no single
    notch decides. No round answers for buckling yet.
-2. **Joints.** The part can press, pry and slide on a rigid wall, pin or rail
-   ("Contact"). Next: contact between two parts that both give, metal sleeves,
+2. **Joints.** The part can press, pry and slide on a wall, pin or rail, rigid
+   or elastic, and be bolted through a second part ("Contact"). Next: large
+   sliding (snap fits), designing both sides at once, metal sleeves,
    threaded holes and captive nuts, supports that
    differ between load cases, and distributed coupling instead of clamped
    faces.

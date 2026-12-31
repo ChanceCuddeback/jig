@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import ClassVar
 
+import numpy as np
+
 from .errors import ModelError
 from .expr import Node
 from .geometry import Shape
@@ -50,6 +52,15 @@ class Body(Node):
         """``response`` read off this body instead of the part, labelled
         ``name.label``: ``bar.response(jig.MaxVonMises()) <= 20``."""
         return BodyResponse(self.name, response)
+
+    def volume(self, domain) -> float:
+        """Its volume (mm^3), sampled at the voxel size of ``domain``, whose
+        box it takes if it has none."""
+        lo, hi = np.array(self.lo or domain.lo), np.array(self.hi or domain.hi)
+        n = np.maximum(np.ceil((hi - lo) / domain.voxel), 1).astype(int)
+        x = [a + (np.arange(k) + 0.5) * (b - a) / k for a, b, k in zip(lo, hi, n)]
+        at = np.stack(np.meshgrid(*x, indexing="ij"), -1).reshape(-1, 3)
+        return float(np.mean(self.shape.evaluate(at) <= 0) * np.prod(hi - lo))
 
     def study(self, study, domain=None):
         """This body alone, as a ``Study`` under the settings of ``study``."""

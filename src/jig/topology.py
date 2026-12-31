@@ -573,10 +573,12 @@ def body_fitted_check(part, shape, size, rho, h) -> tuple:
     grid), or ``(None, why)`` if a load of it reaches no support."""
     from .body_fitted import validate
     from .errors import LoadPathError
+    study = part.to_study(shape)
     volume = float(np.sum(rho)) * h ** 3 * (2 if part.domain.symmetry else 1)
+    volume += sum(b.volume(study.domain) for b in study.bodies)       # they are meshed too
     gc.collect()        # the voxel check's factor, before this check needs the memory
     try:
-        return validate(part.to_study(shape), {}, validation_size(size, part, volume)), None
+        return validate(study, {}, validation_size(size, part, volume)), None
     except LoadPathError as e:
         return None, str(e)
     finally:
