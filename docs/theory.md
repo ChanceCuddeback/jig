@@ -3178,7 +3178,12 @@ latter, the way to have no thin member would be to cut it, as with the
 stress weights above. On a plate it is within 10% of a central difference.
 
 $t$ is the part's `Process.min_thickness`, and at least two voxels of the
-stage's grid. (11.11c) is a mean near its worst point, not a guarantee, so
+stage's grid. A mean over the whole surface hides one neck: members asked to
+be 5 mm thick came out at 3.6. So the mean is multiplied by the thinnest neck's
+shortfall over the mean's (between 1 and 5, averaged with the last step's, not
+differentiated), as a stress aggregate is by its peak (8.5). The optimizer sees
+the constraint as a fraction of $t$, so that it does not outweigh the part's own
+limits where both cannot hold. It is still no guarantee, so
 the result reports the thinnest member found, between faces within 25° of
 parallel, and whether it is within 10% of $t$. The design above that read
 151 MPa at 1 mm had a neck 0.05 mm thick. On the same cantilever (stage 1
@@ -3191,6 +3196,32 @@ mm, check 0.8 mm, three check rounds, 60, 75 and 90 first steps):
 
 The density stage has no such constraint: there $t$ only raises the filter
 radius (9.2).
+
+**What else keeps the part whole.** A leaner shape loses what nobody asked it
+to keep. Three rules answer for what was seen on nine generated parts:
+
+- *Interfaces.* Round supports and loads the stress is not read
+  (`ignore_near_bcs`, §8.5), so nothing told the optimizer that a load pad
+  needs its neck, and it cut one off. The coefficients within that distance of
+  an interface's solid (at least $h_s$) may fall below their starting value,
+  which adds material, and not rise above it.
+- *Buckling.* Each load case's $\mu_b$ (§11.4) is constrained,
+  $\ln(\mu_b/\mu_b^{\max}) \le 0$, with $1/\mu_b^{\max}$ 1.3 times the factor to keep;
+  the 1.3 stands for the voxel model's error. That factor is
+  `min_buckling_factor` where it is above 1. Else it is 3, or what the stage
+  started with (over 1.3) if that is less: a bracket bolted to a wall went from
+  5.0 to 1.15 without it. A mode that did not converge constrains nothing in
+  that step.
+- *Its start.* The density stage's design goes through its own check rounds
+  (§12.2) first, since a stage that starts from a severed part adds material
+  everywhere to recover. If it still drops a load, there is no shape stage.
+  If the shape stage's result fails its check, or is no better, the density
+  stage's design is returned if that passes.
+
+**Steps.** A coefficient moves at most `move` $h_s$ per step for the first half
+of the iterations, half that for the next quarter and a quarter of it at the
+end; correction rounds take 0.4 of these. At the full step throughout the design
+kept jumping across its limits.
 
 ### 11.3 The body-fitted check: 10-node tetrahedra
 
@@ -3390,7 +3421,7 @@ Stress says nothing about stability: a slender member in compression leaves
 its line at a load its strength would carry many times over. The
 body-fitted check therefore also solves, for every load case, the linear
 (eigenvalue) buckling problem on the mesh of §11.3, whatever the study
-asks. The voxel models do not.
+asks. The shape checks solve it on the voxel grid (at the end of this section).
 
 **Model.** Let $\boldsymbol\sigma$ be the solved stress of a case, thermal
 stress included. A further displacement $\mathbf v$ strains the part by the
@@ -3465,9 +3496,38 @@ along it. Contacts that a buckle would open or close are not followed.
 **Verdict.** The factor must be at least `min_buckling_factor` of the
 `Part` or `Study`, within `check_tol`, and never below 1. The default is
 1: the part does not collapse under its load. It is a condition on the
-result, not a constraint the optimizers see. Where no body-fitted check
+result; of the optimizers only the shape stage sees it (§11.2). Where no check
 ran, buckling stays among what was not checked, and a design that asks for
 more than 1 is not called feasible.
+
+**On the voxel grid.** Model A's shape check solves (11.17) too, with one stress
+point per sub-cell, weighted by $s_{ek}$, and $\mathbf K$ on the elements with
+material (§5.4). A spring of $10^{-9}E_0h$ on every unknown holds elements that
+hang on by a single node. The stress is
+that of the material in the sub-cell. A half model has only the symmetric
+modes, so the largest $\mu_b$ is looked for a second time with the plane's
+supports exchanged: free across it, held along it. With another elastic body
+in contact it is not checked.
+
+The factor errs high, by the elements' stiffness and the cut faces, and the
+error falls about as $h$. The verdict takes it to fall from $h_c$ on by the same
+ratio as from $2h_c$ to $h_c$, that is $\lambda_b(h_c)^2/\lambda_b(2h_c)$, and calls
+the difference the check's error (§12.2). On 12 generated parts at $h_c = 2.5$ mm the
+factor was 5 to 16% above the tetrahedra's (two hooks 44 and 58%), and less its
+error 2 to 29% below it on all 12.
+
+For the shape stage $\mu_b$ has partials. With $\mathbf v^{\mathsf T}\mathbf K\mathbf v = 1$,
+
+$$
+\mathrm d\mu_b = -\mathbf v^{\mathsf T}\,\mathrm d\mathbf K_\sigma\,\mathbf v
+- \mu_b\,\mathbf v^{\mathsf T}\,\mathrm d\mathbf K\,\mathbf v ,
+\tag{11.20}
+$$
+
+where $\mathbf K_\sigma$ depends on $s_{ek}$ and, through the stress, on $\mathbf u$,
+whose part goes through the adjoint (7.4a). It is exact for a simple
+eigenvalue. The change of the contacts' stiffness and of the thermal stress is
+left out.
 
 **What the factor scales, and where it errs.**
 

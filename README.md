@@ -318,20 +318,29 @@ lighter or stiffer part, and check the shape. `uv run benchmarks/optimizers.py
 minutes. Another job was loading the CPU while they ran, so the times in the
 report are rough; the analysis counts are not affected.
 
-### The shape stage (experimental, off by default)
+### The shape stage
 
-`jig.generate(part, shape_stage=True)`, or `jig.refine(result)` on a result
-you already have, turns the density design into a smooth B-spline level set
+With a `check_voxel`, `generate` ends with a second stage (`shape_stage=False`
+turns it off; `jig.refine(result)` runs it on a result you already have). It turns
+the density design into a smooth B-spline level set
 and optimizes that surface with the finite-cell model: the same model the
 shape check uses ([theory §11.2](docs/theory.md#112-the-shape-stage-optimizing-a-smooth-level-set),
 [design note](docs/design/shape-stage.md)). The part it returns is the
 surface that was optimized, with no voxel staircase. The density stage still
-chooses where members go; the shape stage sizes and shapes them.
+chooses where members go; the shape stage sizes and shapes them. A part that
+touches another elastic body does without it.
 
 ```python
-result = jig.generate(part, check_voxel=1.0, shape_stage=True)  # stage grid 1.5 mm, 60 steps
-smooth = jig.refine(result, check_voxel=1.0)                     # or refine a finished result
+result = jig.generate(part, check_voxel=2.5)      # stage on the check's grid, 30 steps
+smooth = jig.refine(result, check_voxel=1.0)      # or refine a finished result
 ```
+
+@@TABLE@@
+
+It keeps the material that carries an interface, and a buckling factor of
+`min_buckling_factor`, or of 3 where the part asks for no more than 1 (less if it
+started with less). If it does not improve on the density stage's design, that is
+what you get, and the message says so.
 
 Members are held to a **minimum thickness**: `Process(min_thickness=2.0)`
 (mm), and by default at least two voxels of the stage's grid, because
@@ -340,7 +349,7 @@ is a constraint of the optimization, not a guarantee, and in the density
 stage it only widens the filter.
 
 **Judge its results on a finer grid than the stage's, or on the body-fitted
-mesh.** `generate(shape_stage=True)` runs the body-fitted check by default;
+mesh.** `generate` runs the body-fitted check by default;
 `jig.refine` does not, so call `result.validate()`. On a 40 mm test
 cantilever at a 150 MPa limit (stage at 1 mm, checks at 0.8 mm), three runs
 returned 3.8 to 4.3 g reading 137, 149 and 150 MPa on the body-fitted mesh,
@@ -769,6 +778,12 @@ result = jig.generate(part, check_voxel=1.0)          # 2.5 mm voxels: checked a
 print(result.report())       # "Constraints, on the body-fitted check at 1.25 mm (10-node tetrahedra):"
 result.validated             # its responses, keyed by label
 ```
+
+**Every voxel check counts pieces and looks for buckling.** It reads what the part
+falls into on samples a third of a voxel apart, since the voxel model itself
+carries force across any thinner gap, and names the interfaces that nothing
+reaches: `[VIOLATED] one piece`. Each load case's buckling factor comes with an
+error bar like the other values, and counts in the verdict.
 
 **It checks buckling.** For every load case the body-fitted check finds the
 factor on the load at which the part buckles, linear and elastic, with the

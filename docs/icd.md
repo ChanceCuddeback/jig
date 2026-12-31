@@ -134,7 +134,7 @@ aggregates are recalibrated; a pass is `rounds` of them. With `check_voxel`
 and round *k* > 0 is the refinement after shape check *k* − 1 re-aimed the
 targets. The shape stage (1.4) numbers its rounds afresh from 0 and marks
 them with `stage`: in `generate` with `shape_stage`, the density stage runs
-one round (it makes no checks), then the shape stage's rounds follow.
+its rounds (up to 1.17 one, without a check), then the shape stage's follow.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -193,6 +193,10 @@ parametric design at its current values.
 | `shape` | object | label → the design's value on the check grid, for every response |
 | `feasible` | boolean | Every constraint met on the check grid within `check_tol` (a fraction of the limit's magnitude, or for a limit of 0 an amount in the response's unit) and (1.6) every load carried to a support, and (1.7) every heat source to a heat sink |
 | `error` | object, *opt.* | (1.17) label → how far each constraint's value on the check grid may be off, in its unit, from a second analysis with voxels twice as large ([theory §12.2](theory.md)). A label is missing where that cannot be told. Consumers SHOULD show it beside the value. (1.17) `feasible` holds each constraint to its value moved by this towards the limit |
+| `pieces` | integer, *opt.* | (1.18) How many pieces of the part something holds, read on the check's sub-cell samples; `feasible` is false above 1. Absent without elasticity |
+| `loose_volume` | number, *opt.* | (1.18) mm³ in pieces that nothing holds |
+| `apart` | array of strings, *opt.* | (1.18) `generate`: the interfaces on a piece other than the largest |
+| `buckling` | object, *opt.* | (1.18) As `validation`'s (§4.7), `{min, factors, not_checked?}`, with `error`: load case → how much less its factor may be; `feasible` counts it |
 | `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
 | `warnings` | array of strings, *opt.* | (1.8) As for `evaluation` (§4.5). `feasible` does not depend on them, so consumers SHOULD show them beside it |
@@ -475,6 +479,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.15 | Contact: `definition`'s `Study` and `Part` have `contacts`, its `Spring` has `preload` and `sleeve`, and its `BoltHole` has `contact`. |
 | 1.16 | Contact between bodies: in `definition`, a `Contact`'s `against` can be a `Body`, and it has `of`; `Spring` has `anchor_on` and `anchor`, `BoltHole` has `through` and `nut`. A response read off a body has the label `body.label` and the kind `BodyResponse`. |
 | 1.17 | `error` in `check` (§4.6) and in an entry of the result's `checks`, and `feasible` counts it. In `generate` with a least-mass or least-volume objective, the last rounds may move only the surface level: such a round has `round.started` with an empty `retargeted` and its `check`, and no `evaluation`. A round that was worse than an earlier one is undone, so a round's `targets` may start from any earlier round's. |
+| 1.18 | `pieces`, `loose_volume`, `apart` and `buckling` in `check` (§4.6) and in the result's `checks`; `not_modelled` without `"buckling"` where a check read it. `generate` runs the shape stage by default where there is a `check_voxel`; its density stage then makes checks of its own first, which carry no `stage`. The result's `checks` are those of the stage its design is from: when that is the density stage's after all, the result has no `stage`, and `run.finished`'s `grid` is `"analysis"`. |
 
 ## 11. Building on this interface (informative)
 

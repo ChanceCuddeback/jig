@@ -22,6 +22,16 @@
   `Spring(anchor_on=, anchor=)` is the spring between two bodies. The PLA
   bracket designed for a rigid wall sags 1.38 mm on a 6 mm PLA panel, past its
   1 mm limit; designed for the panel, 0.96 mm at 55 g against 42 g. Event schema 1.16.
+* **The shape stage is on by default** where there is a `check_voxel`
+  (`shape_stage=False` for the old behaviour). It now runs on the check's grid,
+  starts from a design that passed its checks, holds the material that carries an
+  interface, keeps the buckling margin, calibrates the minimum thickness to the
+  thinnest neck, and takes smaller steps towards the end. Its default is 30 steps, not
+  60. @@SAVE@@ If it does not improve on the density design, that is returned.
+* **Voxel checks count pieces and find buckling factors** (`checks[k]["pieces"]`,
+  `["apart"]`, `["buckling"]`). A bolt boss that nothing reaches passed before, if the
+  body-fitted check was off. `jig.verify(..., buckling=True)` reads the factors of any
+  shape. Event schema 1.18.
 * **Checks carry an error bar.** Each voxel check runs a second time with voxels
   twice as large, and takes a third of the difference for its error (`result.checks[k]["error"]`,
   `0.465 +- 0.11` in reports). The stress of a generated part has a floor on

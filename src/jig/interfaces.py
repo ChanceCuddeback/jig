@@ -600,7 +600,7 @@ class Process(Node):
     size.  It is raised to 1.5 voxels if smaller.
 
     ``min_thickness`` (mm) is the thinnest member allowed.  The shape stage
-    (``jig.refine``, ``generate(shape_stage=True)``) holds the generated
+    (``jig.refine``, ``generate``'s shape stage) holds the generated
     surface to it, and to at least two voxels of its grid.  The density stage
     cannot: there it only raises the filter radius to it.
 

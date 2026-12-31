@@ -8,7 +8,7 @@
     part = interfaces + material + objective + constraints (no geometry)
     generate(part)   -> topology-optimized shape that meets the requirements
     generate(part, optimizer="mma" | Optimizer)  -> optimizers.py: the protocol
-    generate(part, shape_stage=True), refine(result)  -> a smooth spline surface,
+    generate(part, check_voxel=...), refine(result)  -> a smooth spline surface,
         optimized with the finite-cell model (refine.py)
 
     optimize/generate(..., on_event=listener)  -> run events (docs/icd.md):

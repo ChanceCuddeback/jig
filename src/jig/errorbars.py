@@ -15,9 +15,10 @@ members, which covers 11 of the 12 readings of four brackets against finer
 grids and tetrahedra, and the last within 0.4% of its value.  It is an estimate
 from those, not a guarantee.  A parametric part has no known ``t``, and no floor.
 
-A buckling factor always read high on the voxel grid, by an error that falls
-as h: there the whole difference is the error, and 12 generated parts' factors
-less it were all below the tetrahedra's (§11.4)."""
+A buckling factor f always read high on the voxel grid, by an error that falls
+about as h: there it is taken to fall by the same ratio once more, to
+``f f / f(2h)``.  12 generated parts' factors less that error were all below the
+tetrahedra's (§11.4)."""
 
 from __future__ import annotations
 
@@ -46,7 +47,7 @@ def check_twice(study, values: dict, voxel: float, backend="auto", member: float
         note = f"no second grid at {2 * voxel:g} mm to judge the check's error by: {e}"
     ev = verify(study, values, voxel, backend, buckling=buckling)
     if coarse:
-        ev.buckling_error = {c: abs(factors[c] - f) for c, f in ev.buckling.items()
+        ev.buckling_error = {c: f - f * min(f, factors[c]) / max(f, factors[c]) for c, f in ev.buckling.items()
                              if np.isfinite(f) and np.isfinite(factors.get(c, np.inf))}
     peak = {r.label for r in study.responses() if getattr(r, "aggregate", False)}
     errors = {}
