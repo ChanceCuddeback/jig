@@ -71,6 +71,7 @@ class ElasticitySolver(PhysicsSolver):
     def solve(self, model, states):
         fem = self.fems[model.kind]
         F = self.external(states)
+        self._keep_loaded(model, F)
         if self.expansion is not None:
             F = F + self.expansion.load(model.kind, model.scale, states["temperature"])
         if self.touching is not None:
@@ -79,6 +80,23 @@ class ElasticitySolver(PhysicsSolver):
         fem.factorize(model.scale)
         fem.u = fem.solve_rhs(F)
         return {"displacement": fem.u}
+
+    def _keep_loaded(self, model, F) -> None:
+        """Keep the void in the system where something pulls on it, so that a
+        load that acts on nothing shows as a huge displacement, and does not
+        vanish.  (``Discretization.unsupported_loads`` reports it.)"""
+        out = ~model.scale.any(1)
+        if not out.any():
+            return
+        d, touched = self.disc, np.zeros(self.disc.ndof, bool)
+        touched[d.edof[~out]] = True
+        pulled = F.any(0) | d.preload.any(0)
+        if d.springs is not None:
+            pulled = pulled | (d.springs > 0)
+        lost = pulled & ~touched
+        lost[d.fixed] = False
+        if lost.any():
+            model.scale[out & lost[d.edof].any(1)] = d.emin
 
     def external(self, states) -> np.ndarray:
         """The loads of the study and of other physics, (C, ndof)."""

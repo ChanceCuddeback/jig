@@ -283,26 +283,50 @@ class LinearVoxel:
         mask = np.ones(self.ndof, bool)
         mask[self.fixed] = False
         self.free = np.flatnonzero(mask)
+        self._unheld = mask
+        self.active = None   # the elements in the system
         self._factor = None  # the free block's pattern changed
+
+    def _enter(self, active: np.ndarray) -> None:
+        """Take the elements ``active`` (Ne,) into the system, and of the
+        unknowns only theirs: what no material reaches is at rest."""
+        if self.active is not None and np.array_equal(active, self.active):
+            return
+        self.active, self._factor = active, None
+        touched = np.zeros(self.ndof, bool)
+        touched[self.edof[active]] = True
+        self.free = np.flatnonzero(touched & self._unheld)
 
     # -- forward ---------------------------------------------------------------
     def factorize(self, scale: np.ndarray) -> None:
         """Assemble K for per-element weights ``scale`` on the stiffness basis,
         shape (Ne,) or (Ne, Q), and factor its free block.  ``adjoint`` and
-        ``solve_rhs`` reuse the factors.  The block's pattern (and PARDISO's
-        symbolic analysis) is computed on the first call after ``set_bcs``."""
+        ``solve_rhs`` reuse the factors.  Elements whose weights are all zero
+        are left out, and so are the nodes that only they have.  The block's
+        pattern (and PARDISO's symbolic analysis) is computed on the first
+        call after ``set_bcs``, and when other elements are left out."""
         if self.fixed.size == 0 and self.springs is None and not self.grounded:
             raise ModelError("no supports: the structure is free to move")
         scale = np.asarray(scale, float).reshape(self.grid.n_elements, -1)
         self.scale = scale
+        self._enter(scale.any(1))
         if not self.free.size:
             return
+        on = slice(None) if self.active.all() else self.active
         if self._factor is None:
             nodes = tuple(int(n) + 1 for n in self.grid.shape)
-            self._factor = make_factor(self.solver, self.edof, self.free, self.ndof, nodes,
+            self._factor = make_factor(self.solver, self.edof[on], self.free, self.ndof, nodes,
                                        self.pardiso_start)
-        self._factor.pattern.extra = self.extra
-        self._factor.factor(self.E * self.basis, self.springs, weights=scale)
+        self._factor.pattern.extra = self._entered(self.extra)
+        self._factor.factor(self.E * self.basis, self.springs, weights=scale[on])
+
+    def _entered(self, extra: tuple | None) -> tuple | None:
+        """``extra`` with the elements numbered as they are in the system."""
+        if extra is None or self.active.all():
+            return extra
+        els, ke = extra[:2]
+        on = self.active[els]
+        return (np.cumsum(self.active) - 1)[els[on]], ke[on], *extra[2:]
 
     def solve_rhs(self, rhs: np.ndarray) -> np.ndarray:
         """K x = rhs with x = 0 at fixed DOFs, using the current factors.
@@ -333,9 +357,16 @@ class LinearVoxel:
         """K v with the full K of the last ``factorize``, supports (and
         springs) not applied: K u - F is then the reaction at the held DOFs,
         and at a spring's DOF the force on the spring, negated."""
-        ve = np.asarray(v)[self.edof]                                       # (Ne, 24)
-        fe = self.E * np.einsum("eq,qij,ej->ei", self.scale, self.basis, ve, optimize=True)
-        return np.bincount(self.edof.ravel(), fe.ravel(), minlength=self.ndof)
+        on = np.flatnonzero(self.scale.any(1))
+        edof, (Q, k) = self.edof[on], self.basis.shape[:2]
+        out = np.zeros(self.ndof)
+        for i in range(0, len(on), 20_000):
+            ed = edof[i:i + 20_000]
+            # K_q v_e for all q in one product: the K_q are symmetric.
+            each = (np.asarray(v)[ed] @ self.basis.transpose(1, 0, 2).reshape(k, Q * k)).reshape(-1, Q, k)
+            fe = np.einsum("eq,eqi->ei", self.scale[on[i:i + 20_000]], each)
+            out += np.bincount(ed.ravel(), fe.ravel(), minlength=self.ndof)
+        return self.E * out
 
     def adjoint(self, rhs: np.ndarray) -> np.ndarray:
         """Solve K lam = rhs (K symmetric) with homogeneous BCs at fixed DOFs."""
@@ -345,7 +376,11 @@ class LinearVoxel:
         """a^T (dK / d scale[e, q]) b for every element and basis matrix: (Ne, Q).
         With ``a`` and ``b`` (C, ndof), the sum over the C pairs of rows."""
         a, b = (np.ascontiguousarray(np.atleast_2d(v), dtype=float) for v in (a, b))
-        return kernels.contract(a, b, self.edof, self.basis) * self.E
+        if self.active is None or self.active.all():
+            return kernels.contract(a, b, self.edof, self.basis) * self.E
+        out = np.zeros((len(self.edof), len(self.basis)))          # the others are not in K
+        out[self.active] = kernels.contract(a, b, self.edof[self.active], self.basis) * self.E
+        return out
 
 
 class LinearElastic(LinearVoxel):

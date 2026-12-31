@@ -38,8 +38,8 @@ class Joined:
             fem.scale[d.active] = d.emin + (1.0 - d.emin) * d.body_fill[d.active]
             self.fems.append(fem)
         free[self.fixed] = False
-        self.free = np.flatnonzero(free)
-        self.links, self._factor = disc.contact.links, None
+        self._unheld = free
+        self.links, self._factor, self.active = disc.contact.links, None, None
 
     def _order(self) -> np.ndarray:
         """The free unknowns in nested-dissection order of the common lattice."""
@@ -54,19 +54,32 @@ class Joined:
     def factor(self, fem, scale: np.ndarray, springs: np.ndarray, extra: tuple):
         """Factor with the part's ``fem`` at ``scale``; the solve."""
         fem.scale = np.asarray(scale, float).reshape(fem.grid.n_elements, -1)
+        active = fem.scale.any(1)
+        if self.active is None or not np.array_equal(active, self.active):
+            self.active, self._factor, fem.active = active, None, active
+            touched = np.ones(self.ndof, bool)
+            touched[:self.ndofs[0]] = False
+            touched[self.discs[0].edof[active]] = True
+            self.free = np.flatnonzero(self._unheld & touched)
+        # Elements and pairs of them, numbered as they are in the system.
+        number = np.concatenate([np.where(active, np.cumsum(active) - 1, -1),
+                                 active.sum() + np.arange(sum(len(d.active) for d in self.discs[1:]))])
+        links = number[self.links]
+        linked = (links >= 0).all(1)
         if self._factor is None:
-            edof = np.concatenate([self.discs[0].edof] + [d.edof[d.active] + s for d, s in
-                                                          zip(self.discs[1:], self.start[1:])])
+            edof = np.concatenate([self.discs[0].edof[active]] + [d.edof[d.active] + s for d, s in
+                                                                  zip(self.discs[1:], self.start[1:])])
             solver = resolve_solver(fem.solver)
             order = self._order() if solver == "superlu" else None
             self._factor = make_factor(solver, edof, self.free, self.ndof, None, pardiso_start_mode(),
-                                       links=self.links, order=order)
+                                       links=links[linked], order=order)
             pattern = self._factor.pattern
             theirs = np.concatenate([f.E * np.einsum("eq,qij->eij", f.scale[d.active], f.basis).reshape(-1, 24, 24)
                                      for d, f in zip(self.discs[1:], self.fems)])
-            pattern.constant = kernels.assemble(pattern.dest[self.discs[0].grid.n_elements:], theirs.ravel(), pattern.nnz)
-        self._factor.pattern.extra = extra
-        self._factor.factor(fem.E * fem.basis, springs, weights=fem.scale)
+            pattern.constant = kernels.assemble(pattern.dest[active.sum():], theirs.ravel(), pattern.nnz)
+        els, own = number[extra[0]], number[extra[0]] >= 0
+        self._factor.pattern.extra = els[own], extra[1][own], *(e[linked] for e in extra[2:])
+        self._factor.factor(fem.E * fem.basis, springs, weights=fem.scale[active])
         return self.solve
 
     def solve(self, b: np.ndarray) -> np.ndarray:

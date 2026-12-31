@@ -52,6 +52,11 @@ from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 ResponseImpl = Callable[["NumpyAnalysis", object], tuple]
 
 
+#: An element all of whose stress samples weigh less than this holds no
+#: material: a shape's analysis leaves it out.
+NO_MATERIAL = 1e-3
+
+
 @register_analysis
 class NumpyBackend(AnalysisBackend):
     """Forward-mode AD for geometry, adjoint FEM for physics (CPU, SuperLU)."""
@@ -78,6 +83,7 @@ class NumpyAnalysis(Analysis):
             if not backend.supports(type(r)):
                 raise NotImplementedError(f"numpy backend has no implementation of {r.kind}")
         self._init_stress_scales()
+        self.gradients = True           # whether the run at hand needs any: responses may skip their partials
         self.solvers = prepare_physics(disc)
         # jig's elasticity, whose stresses the stress responses share, if the
         # study has it.
@@ -92,6 +98,7 @@ class NumpyAnalysis(Analysis):
         """Hand the other bodies the displacements just solved for."""
         for (name, mate), fem in zip(self.mates.items(), self.elastic.touching.joined.fems if self.mates else ()):
             mate.states = {"displacement": self.states[state_of(name)]}
+            mate.gradients = self.gradients
             own = mate.elastic.fems["shape"]
             own.u, own.scale = mate.states["displacement"], fem.scale
             mate._stresses()
@@ -164,10 +171,15 @@ class NumpyAnalysis(Analysis):
             da_dphi = np.where(a < room, da_dphi, 0.0)
             dws_dphi = np.where(ws < room, dws_dphi, 0.0)
             a, ws = np.minimum(a, room), np.minimum(ws, room)
-        ws = np.maximum(ws, 1e-9)
         scale = d.emin + (1.0 - d.emin) * a
+        # Elements that neither hold material nor have their stress sampled
+        # leave the system (theory §5.4).
+        gone = np.repeat(ws.reshape(Ne, Q).max(1) <= NO_MATERIAL, Q)
         if d.incl_fill is not None:
             scale = scale + (d.incl_fill * d.incl_scale).ravel()
+            gone &= np.repeat(d.incl_fill.max(1) == 0, Q)
+        ws = np.where(gone, 1e-9, np.maximum(ws, 1e-9))
+        dws_dphi, scale = np.where(gone, 0.0, dws_dphi), np.where(gone, 0.0, scale)
         a = a.reshape(Ne, Q)
         model = Model(a.mean(1), scale.reshape(Ne, Q), ws.reshape(Ne, Q), d.DB_sub, "shape", a)
         return model, (da_dphi, dws_dphi)
@@ -190,7 +202,7 @@ class NumpyAnalysis(Analysis):
         (default: the study's) is the shape whose surface the peaks are
         recovered on."""
         geometry = self.study.geometry if geometry is None else geometry
-        self.model = model
+        self.model, self.gradients = model, gradients
         self.rho = model.vol
         self.states = {}
         for solver in self.solvers:
@@ -385,6 +397,8 @@ def _compliance(an, r):
             value += sum(theirs[c] @ mate.states["displacement"][c] for c in k)
             grads[state_of(name)] = an.state_rows(state_of(name), k, theirs[k] * an.sym_factor)
         return value * an.sym_factor, grads, None
+    if not an.gradients:
+        return value * an.sym_factor, {}, None
     return value * an.sym_factor, {"scale": -fem.contract(u, u) * an.sym_factor}, None
 
 
@@ -424,6 +438,8 @@ def _support_forces(an, c):
         F = F + expansion.load(kind, an.model.scale, T)[0]
 
     def partials(l):
+        if not an.gradients:
+            return {}
         grads = {"scale": -fem.contract(l, u)}
         if "force_input" in an.states:
             grads["force_input"] = an.state_rows("force_input", [c], l)
@@ -498,6 +514,8 @@ def _max_stress(an, r):
     ratio = s / smax
     A = np.sum(ratio ** P)
     S = scale * smax * A ** (1.0 / P)
+    if not an.gradients:
+        return S, {}, smax
     w = scale * A ** (1.0 / P - 1.0) * ratio ** (P - 1.0)         # dS/ds (0 where ignored)
     dws = (w * keep * q * ws ** (q - 1.0) * vm).sum(axis=0)        # ws is shared by the cases
     left = an.left.get(r.label)                                    # (strength left, its slope)
