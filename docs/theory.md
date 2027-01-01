@@ -155,6 +155,7 @@ R^{24}$, $\rho_e$). Units are mm, N, MPa and kg/m³ throughout.
 | $\hat{\mathbf b},\ \psi_{\text{oh}}$ | Build direction of a print; overhang angle of a surface, from the vertical (9.5) |
 | $\xi_e,\ s_e,\ \mathcal N_e$ | Printed density of a voxel, how well it is held up, and the five voxels that hold it up (§9.6; unrelated to the natural coordinates $\boldsymbol\xi$) |
 | $P_\xi,\ Q_\xi,\ c_\xi$ | Constants of the AM filter's smooth maximum and minimum (9.6), (9.7) |
+| $\mathbf R_{mc},\ \mathbf P_{mc},\ \mathbf J,\ \mathbf r_m,\ \kappa_{\text m}$ | Mount $m$'s reaction in case $c$, and in an evenly stiff group; the group's inertia, the mount's place from its centre, and the least share (9.1f) |
 | $\Delta_i,\ t$ | Error of a voxel check's value of $g_i$, and the least thickness of the part's members (12.4) |
 | $\mathcal S_\downarrow,\ U$ | Required solids that generated material has to hold up, and their shortfall (9.9) |
 
@@ -2307,6 +2308,44 @@ $$
 - **`KeepOut`:** void.
 - **`KeepIn`:** solid.
 
+**Every mount carries a share.** A rigid mount that the design does not need is
+left standing by itself: its boss is solid by decree and its face is held. So
+`generate` adds a constraint for each required mount $m$ (a fixed `BoltHole` or
+`HeatSetInsert`), where the part has two or more:
+
+$$
+\Bigl(\frac1{n_c}\sum_c \Bigl(\frac{|\mathbf R_{mc}|}{P_{mc}}\Bigr)^{8}\Bigr)^{1/8} \ge \kappa_{\text m},
+\qquad
+\mathbf P_{mc} = \frac{\mathbf F_c}{n} + \bigl(\mathbf J^{+}\mathbf M_c\bigr)\times\mathbf r_m,
+\quad
+\mathbf J = \sum_m |\mathbf r_m|^2\mathbf I - \mathbf r_m\mathbf r_m^{\mathsf T}.
+\tag{9.1f}
+$$
+
+$\mathbf R_{mc}$ is the mount's reaction in load case $c$ (§7.5), and
+$\mathbf P_{mc}$ what it would be if all $n$ mounts were equally stiff pins: the
+elastic bolt group of the textbooks, with $\mathbf F_c$ the load, $\mathbf M_c$ its
+moment about the mounts' centre, $\mathbf r_m$ the mount's place from there and $+$ the
+pseudo-inverse. $P_{mc}$ is $|\mathbf P_{mc}|$, and at least half the mounts' mean, so
+that one which statics would leave idle is asked for something. Cases that
+load the group less than a tenth as much as the heaviest are left out. The left
+side is a smooth maximum over the cases that never reads high.
+
+It is the real load that the mount must carry, so the arm to it is sized by the same
+stress limits as the rest of the part. $\kappa_{\text m}$ is `Part.mount_share`, 0.25. On 13
+generated parts the mounts that were reached read 0.36 to 1.84, and the three
+that nothing reached 0. A joint held by contact (`contact=True`) has no such
+constraint, since its bolt's tension is mostly preload; the checks' count of
+pieces (§12.2) still applies.
+
+The body-fitted check reads it within 7% on those parts, one hook within 22%. For a mount that
+carries only a few percent of the load a random mesh adds sideways reactions
+of the same size, which cancel between mounts.
+
+A mount with `required=False` is free of this. The density stage is run ahead
+without checks, the optional mounts on a piece of their own are taken out of the part, and
+that repeats until none is; then the design starts from what is left.
+
 Classification uses element centres $\mathbf x_e$:
 
 $$
@@ -4406,6 +4445,7 @@ symmetry). The plan for the adapted and jig's-own rows is
 | Rolling-ball fillet (4.2)–(4.4) | `Ops.rolling_ball` | Rossignac & Requicha 1986; the search: Yuille & Rangarajan 2003 | The operation is standard. The pointwise search (4.3) is an adaptation: a convex-feasible descent for convex solids only | `test_fillet.py`: arcs at five angles, a three-face corner, a torus, the L's volume, finite differences, NumPy against JAX |
 | Smooth union $\operatorname{smin}_k$ (4.1) | `ad.smin` | Quílez (web article) | jig's own choice, now only in (11.2) and in files saved before the fillet | `test_fillet.py` (an old file) |
 | Fastener dimensions, bolt stiffness, proof loads | `fasteners.py` | ISO 273, 4762, 7380-1, 10642, 4017, 7089, 898-1, 3506-1; VDI 2230 | Standard. The socket outside diameters are jig's own (measured drives) | `test_fasteners.py` |
+| Share of each mount (9.1f) | `joints.py` `MountShare`, `mount_forces`; `Part.mount_constraints` | textbook (elastic bolt group) | Adapted: as a lower limit on each mount's reaction; the limit and the rule for idle mounts are jig's own | `test_mounts.py`, by statics and finite differences |
 | Joint checks (9.1b), (9.1c) | `joints.py` `BoltStress`, `PreloadNeeded` | textbook statics, in the manner of VDI 2230 (which was not consulted for them) | Adapted: slip as a preload needed, `safety` on the load; $\chi$ from Tome 2000, $\mu_{\text f}$ assumed | `test_joints.py`, by statics |
 | Contact by penalty, Coulomb friction with an elastic stick (3.11), (3.12) | `physics/contact.py` `Points.law` | Wriggers 2006 | Standard; the voxel grid's points at the obstacle (sub-cells just outside it) are jig's own | CalculiX's face-to-face contact, Hertz, Lamé |
 | Contact solved on the touching unknowns by GMRES or condensed (3.14) | `ContactProblem`, `gmres`, `ContactProblem.direct` | Saad & Schultz 1986; static condensation: textbook | GMRES is standard, without restarts; when to factor again and when to condense is jig's own | The same tests; the condensed solve against a dense one |

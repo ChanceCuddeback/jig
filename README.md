@@ -1021,6 +1021,25 @@ The run events' `von_mises` field is then the element-wise largest over the
 cases ([docs/icd.md](docs/icd.md) §5.3). The maths is in
 [theory §3.7](docs/theory.md#37-load-cases).
 
+### Mounts
+
+**A generated part uses every mount you place.** Each fixed `BoltHole` and
+`HeatSetInsert` has to carry at least a quarter (`Part(mount_share=0.25)`) of what it
+would in a group of equally stiff ones, under the real loads, so the arm to it is
+sized by your stress limits like the rest ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)).
+The report shows it as `share[name]`. It can cost nothing: an arm on four bolts came
+out at 49.3 g, against 62.9 g when two of them were left standing by themselves.
+
+To let `generate` choose among places, mark them optional. It leaves out those that
+nothing would reach, hole and all, and lists them in `result.dropped`:
+
+```python
+spots = [jig.BoltHole(f"b{i}", at=(0, y, z), axis="-x", required=False) for i, (y, z) in enumerate(places)]
+```
+
+Bolts modelled with `contact=True` are not asked for a share (their tension is mostly
+preload), but a boss that nothing reaches still fails the checks.
+
 ### Bolted joints
 
 A bracket can be strong enough and still come off the wall: the plastic

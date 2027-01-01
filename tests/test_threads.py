@@ -47,6 +47,19 @@ def test_drivers_run_with_one_openblas_thread(driver):
     assert seen and all(s == {1} for s in seen)
 
 
+def test_an_analysis_run_by_hand_is_pinned_too(monkeypatch):
+    """On a 4-core ARM machine the threads made small ones 50 times slower."""
+    from jig.physics.fem import LinearVoxel
+    seen, real = [], LinearVoxel.factorize
+    monkeypatch.setattr(LinearVoxel, "factorize", lambda self, scale: (
+        seen.append(set(pools("openblas").values())), real(self, scale))[1])
+    with threadpool_limits(limits=4, user_api="blas"):
+        an = build_part(voxel=10.0).to_study().analysis("numpy")
+        an.run({}, gradients=False)
+        an.run_density(np.full(an.discretization.grid.n_elements, 0.5))
+    assert seen and all(s == {1} for s in seen)
+
+
 def test_an_analysis_does_not_depend_on_the_openblas_thread_count():
     """The 2.5 mm bracket's shape analysis changed in the last bits between
     OpenBLAS on 1 and on 16 threads before jig pinned it."""

@@ -22,6 +22,16 @@
   `Spring(anchor_on=, anchor=)` is the spring between two bodies. The PLA
   bracket designed for a rigid wall sags 1.38 mm on a 6 mm PLA panel, past its
   1 mm limit; designed for the panel, 0.96 mm at 55 g against 42 g. Event schema 1.16.
+* **Generated parts use all their mounts.** Each fixed bolt hole or insert has to
+  carry a share of the load (`Part.mount_share`, 0.25 of an even one; 0 for the old
+  behaviour), where before a boss that the design did not need was left standing by
+  itself. `required=False` lets `generate` leave a mount out, hole and all
+  (`result.dropped`). Event schema 1.19.
+* The shape stage's corrections aim 3% inside a violated limit, and a round in which
+  no step meets every limit returns the closest of its later ones.
+* Contact: where the last design's solution leads every method astray, the solver
+  starts again from the tightened state. It gave up ("nothing holds the part") on one
+  design in a few.
 * **The shape stage is on by default** where there is a `check_voxel`
   (`shape_stage=False` for the old behaviour). It now runs on the check's grid,
   starts from a design that passed its checks, holds the material that carries an
@@ -49,7 +59,7 @@
 * Fixed: with PARDISO (x86-64), a shape in two pieces stopped the run with "not
   positive definite" since the void left the system. Negligible springs hold a
   piece that nothing else does; a sound part is analysed as before, to the last bit.
-* The body-fitted check holds OpenBLAS to one thread, as every other analysis does:
+* `analysis().run()` and the body-fitted check hold OpenBLAS to one thread, as the drivers do:
   with contact it takes half the time on two cores.
 * On the voxel grid a contact point no longer forms at an obstacle's sharp edge,
   past its face: a block overhanging a beam read 108 N of contact for 100 N of load.
