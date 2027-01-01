@@ -7,8 +7,10 @@ least ``t`` thick still has material at every depth up to ``t``; a thinner
 one has ended, and there the signed distance ``phi`` is positive, by as much
 as is missing.  Two things that end material are no thin member:
 
-* an interface's void: the wall round a bolt hole is as thick as the
-  interface says, and only the generated surface is asked in the first place;
+* an interface's void within its own solid: the wall round a bolt hole is as
+  thick as the interface says, and only the generated surface is asked in the
+  first place.  Beside a screwdriver's channel nothing says so, and a shell
+  there is a thin member like any other;
 * a face more than 45 degrees off facing the one looked from: an edge, where
   generated material meets the design space's wall at a slant, say.
 """
@@ -46,6 +48,8 @@ class MinThickness:
         self.w = d.grid.h / d.cells
         voids = stage.part.voids()
         self.voids = G.Union(voids) if voids else None
+        solids = stage.part.solids()
+        self.solids = G.Union(solids) if solids else None
         steps = max(int(np.ceil(self.t / self.w)), 2)
         self.depths = self.t * np.arange(1, steps + 1) / steps
         self.scale = 1.0                # the worst neck's shortfall over the mean's
@@ -82,8 +86,8 @@ class MinThickness:
         y = (foot[None] - self.depths[:, None, None] * normal[None]).reshape(-1, 3)
         phi, kappa, along = s.look(c, y, np.broadcast_to(-normal, (K,) + normal.shape).reshape(-1, 3))
         out = (phi > 0) & (along > FACING)
-        if self.voids is not None and out.any():
-            out[out] = self.voids.evaluate(y[out], s.values) > 0
+        if self.voids is not None and self.solids is not None and out.any():
+            out[out] = (self.voids.evaluate(y[out], s.values) > 0) | (self.solids.evaluate(y[out], s.values) > self.w)
         return on, share, y, kappa, along, phi.reshape(K, -1), out.reshape(K, -1)
 
     def evaluate(self, c: np.ndarray, gradient: bool = True):

@@ -113,7 +113,7 @@ def stands(row: dict, tol: float) -> bool:
     that no load case buckles it too soon.  What nobody looked at passes."""
     b = row.get("buckling") or {}
     low = {c: f - b["error"].get(c, 0.0) for c, f in b.get("factors", {}).items() if f is not None}
-    return not row.get("unsupported_loads") and row.get("pieces", 1) <= 1 and not row.get("apart") \
+    return not row.get("unsupported_loads") and row.get("pieces", 1) <= 1 and not row.get("apart") and not row.get("necks") \
         and keeps_buckling(low, b.get("min", 1.0), tol)
 
 

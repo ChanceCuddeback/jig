@@ -3061,8 +3061,13 @@ $3.5h_s$–$5h_s$) the spline is within $0.003h_s$ of the true distance within
 $h_s$ of the surface (§13.1).
 
 **Start.** The density stage's shape $\Omega_\tau$ is sampled at spacing
-$h_s/4$; its signed distance (exact Euclidean distance transforms, right
-to $h_s/8$) is blurred by a Gaussian of standard deviation $h_s/2$ and
+$h_s/4$. What is thinner than $t$ (the minimum thickness below, or $h_s$ if that is
+more) is first made that thick about its own middle (`spline.thicken`): it is what
+no ball of diameter $t$ inside the shape covers (its opening, Serra 1982), and its
+middle the samples deepest in it. The blur and nodes $h_s$ apart would cut it:
+an aluminium lever on necks of 0.7 voxels started at 2350 MPa, and made whole at
+228 MPa, with the same mass. The signed distance (exact Euclidean distance transforms, right
+to $h_s/8$) is then blurred by a Gaussian of standard deviation $h_s/4$ and
 fitted. A constant is then added to all $\varphi_{\mathbf m}$ (which shifts
 $\phi_{\text{gen}}$ by that constant, since $\sum_{\mathbf m}B_3\cdots = 1$)
 so that model A's volume on the stage grid equals that of $\Omega_\tau$.
@@ -3171,9 +3176,17 @@ stayed at the density stage's 60.2 g, and this way reaches 40.2 g.
 
 The stage returns the best
 iterate that meets its targets $\hat g_i$ within `check_tol` on its own
-model. If none does it returns the closest one of the second half, since the first
-steps are close only because they are still heavy. Then the check and correct of
-§12 runs on the spline shape, continuing the stage for 20 steps per round. Its
+model, or the closest if none does, of the second half of its steps only. The first
+ones meet them because they are still heavy, and returning one ends the stage where
+it began: a nylon bracket stayed at 57.3 g of the density stage's 57.3. Then the check
+and correct of §12 runs on the spline shape, continuing the stage for 20 steps per
+round, any of which may be returned. A lean shape a little over its stress limit costs
+few grams to mend by its level alone (§12.2).
+
+*Tried and left out:* a trust region. The stress gradient predicts 60 to 80% of the change
+over 0.05 mm, but at the steps of 0.1 to 0.25 mm promises up to ten times too much.
+Keeping only the steps that lowered a penalized mass made the stage creep
+along the stress limit: 57.6 g where bold steps that overshoot and come back reach 34.3. Its
 rounds aim 3% inside a violated limit, because the stage optimizes the check's own
 model and ends on its target or a hair over.
 
@@ -3219,8 +3232,10 @@ g_t = \frac{1}{0.1}\left(\frac{\sum_{i,j} a_i\,\big(o_{ij}\,\phi(\mathbf y_{ij})
 $$
 
 with $K$ depths. $o_{ij}$ is 1 where a member has ended: $\phi(\mathbf
-y_{ij}) > 0$, outside every interface's void (a hole's wall is as thick as
-the interface says), and leaving through a face within 45° of parallel to
+y_{ij}) > 0$, not in an interface's void within its own solid (a hole's wall in its boss is
+as thick as the interface says; beside a screwdriver's channel nothing says so, and
+four arms of a lever were left 2 mm thick there, at up to 1750 MPa on tetrahedra where the
+voxels read 106), and leaving through a face within 45° of parallel to
 the one looked from, $-\nabla\phi\cdot\mathbf n_i > \cos 45°$ (beyond that it
 is an edge). Else it is 0. The gradient moves both faces, through (11.11b):
 
@@ -3655,6 +3670,15 @@ With `check_voxel` $= h_c$, after an optimization phase of $T$ iterations,
    Model A cannot see a missing load path itself: its void stiffness
    $E_{\min}$ and partly full elements still carry load, so a part in two
    pieces can read finite, even small, responses.
+   **Necks** (`generate` and `refine`, `Discretization.necks`): on the check's sub-cell
+   samples, a ball one voxel wide must get from each interface to some other one through
+   the material, its mirror image included. Where none does, the interface hangs by
+   less than a voxel, which cannot tell the stress there, and the design is
+   `UNSURE` and not feasible. Of 24 shapes of eight parts this names two, both of
+   the lever, at 0.7 voxels: on tetrahedra one read from under its limit to 31% over, mesh by
+   mesh, the other 4 to 12 times over. Nothing at 1.3 voxels or more was off by more
+   than 2.4%, but for a bridge (5 to 11%) and a nylon bracket (48%) whose thin shell was no
+   interface's only hold: a stress peak elsewhere is not seen by this.
 3. Re-aim each target. Where $\bar g_i$, $g_i^A$ and $g_i^B$ are nonzero
    and of one sign, hold $\mu_i$ fixed at its measured value. The target
    becomes the model value that would put the shape on its limit:
@@ -4572,6 +4596,7 @@ was a strict `xfail` and now passes.
 | $\phi_s,\ s,\ \varepsilon_s$ (11.11a), (11.11b) | `spline.distance`, `slope_size`, `SLOPE_FLOOR`; `ops.bspline_distance`; `SplineShape.phi`, `.chain` | `spline.py`, `ops.py`, `refine.py` |
 | $t,\ g_t$ (11.11c), (11.11d) | `Process.min_thickness`, `refine(min_thickness=...)`; `MinThickness`, `P_THIN`, `THIN_TOL`, `FACING`, `OPPOSITE`, `MIN_VOXELS`; `SplineShape.look`, `.chain_at`; `spline.scattered` | `interfaces.py`, `thickness.py`, `refine.py`, `spline.py` |
 | $\mathbf B_s$, (11.11), symmetry fold | `spline.LatticeBasis`, `.T`; `SplineShape.chain`; `spline.mirror`, `fold` | `spline.py`, `refine.py` |
+| The start, made whole; necks of a check | `spline.thicken`, `fit_region(least=...)`; `Discretization.necks`, `LEAST_NECK` | `spline.py`, `physics/discretize.py`, `topology.py` |
 | The stage's MMA, bounds, move, best iterate | `refine`, `_refine` | `refine.py` |
 | §11.3 mesh: $h_t$, $\delta_w$, $\vartheta_f$; snapping; validity | `validate(size=)`, `tet_mesh(envelope=)`, `FEATURE_ANGLE`; `_snap_to_features`; `_valid`, `_move_keeping_valid` | `body_fitted.py` |
 | (11.12)–(11.13): $N_a$, Gauss rule, $\mathbf K_e$ | `shape_functions`, `shape_derivatives`, `GAUSS_L`, `GAUSS_W`; `element_stiffness`; `TetElastic` | `physics/tet.py` |
@@ -4637,6 +4662,7 @@ was a strict `xfail` and now passes.
 - Schaefer, S., Ju, T., Warren, J. (2007). Manifold dual contouring. *IEEE Trans. Vis. Comput. Graph.* 13, 610–619.
 - Schillinger, D., Ruess, M. (2015). The finite cell method: a review in the context of higher-order structural analysis of CAD and image-based geometric models. *Arch. Comput. Methods Eng.* 22, 391–455.
 - Schoen, A. H. (1970). Infinite periodic minimal surfaces without self-intersections. *NASA TN D-5541*.
+- Serra, J. (1982). *Image Analysis and Mathematical Morphology.* Academic Press, London.
 - Sethian, J. A. (1999). *Level Set Methods and Fast Marching Methods*, 2nd ed. Cambridge University Press.
 - Sigmund, O. (2007). Morphology-based black and white filters for topology optimization. *Struct. Multidisc. Optim.* 33, 401–424.
 - Sigmund, O., Maute, K. (2013). Topology optimization approaches: a comparative review. *Struct. Multidisc. Optim.* 48, 1031–1055.

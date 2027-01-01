@@ -326,6 +326,45 @@ def test_an_edge_and_a_bolt_hole_are_no_thin_members():
     assert MinThickness(ss, 3.0).evaluate(c)[0] < 0
 
 
+def test_a_shell_beside_a_screwdriver_channel_is_a_thin_member():
+    """The channel runs the length of the part, and the interface says nothing
+    of what is beside it: an aluminium lever kept four arms 2 mm thick there,
+    with sixteen times the stress that the voxel check read."""
+    from jig.thickness import MinThickness
+    ss, _ = _spline_shape("numpy", None)
+    bolt = dataclasses.replace(ss.part.interfaces[0], head_access=True)
+    radius = bolt.fastener.head_diameter / 2
+    ss.part = dataclasses.replace(ss.part, interfaces=[bolt, ss.part.interfaces[1]])
+    top = 5.0
+    while ss.part.voids()[0].evaluate(np.array([[20.0, 5.0, top]]))[0] <= 0 or top < 5 + radius:
+        top += 0.05                                            # where the channel ends
+    slab = G.box_between((-5, -5, -5), (45, 15, top + 1.2))
+    c = spline.fit_region(slab.evaluate, ss.origin, ss.h, ss.shape)
+    ss.phi(c)
+    limit = MinThickness(ss, 3.0)
+    value, g = limit.evaluate(c)
+    assert value > 0 and limit.thinnest(c) < 2.2
+    assert g.sum() > 0                                         # less material would be worse
+
+
+def test_a_thin_neck_starts_whole():
+    """A neck thinner than the spline's spacing is made as thick before the
+    blur, which would cut it; what is thicker, and its edges, stay."""
+    h, ends = 1.0, G.Union([G.box_between((0, 0, 0), (12, 16, 16)), G.box_between((28, 0, 0), (40, 16, 16))])
+    neck = G.Union([ends, G.box_between((10, 7.3, 7.3), (30, 8.7, 8.7))])
+    at = spline.node_points((-2, -2, -2), 0.5, (89, 41, 41))
+    inside = (neck.evaluate(at.reshape(-1, 3)) <= 0).reshape(at.shape[:3])
+    out = spline.thicken(inside, 0.5, 4.0)
+    middle = out[44]                                           # x = 20
+    assert middle.sum() * 0.25 == pytest.approx(np.pi * 2 ** 2, rel=0.3)
+    assert (out[:22] == inside[:22]).all()                     # the block, its corners too
+    origin, cs = spline.coefficient_grid((0, 0, 0), (40, 16, 16), 4.0)
+    x = np.stack([np.linspace(12, 28, 50), np.full(50, 8.0), np.full(50, 8.0)], 1)
+    for least, whole in ((0.0, False), (4.0, True)):
+        c = spline.fit_region(neck.evaluate, origin, 4.0, cs, sigma=1.0, least=least)
+        assert (spline.evaluate(c, origin, 4.0, tuple(x.T)) < 0).all() == whole
+
+
 def test_the_stage_thickens_thin_members(density_result):
     thin = jig.refine(density_result, iters=12, voxel=1.25, min_thickness=0, verbose=False)
     held = jig.refine(density_result, iters=12, voxel=1.25, min_thickness=3.0, verbose=False)

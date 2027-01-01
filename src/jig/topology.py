@@ -442,6 +442,10 @@ class GenerationResult:
                 rows.append(f"  [VIOLATED] one piece: the shape is in {row['pieces'] + bool(row.get('loose_volume'))} "
                             "pieces" + (f" ({', '.join(row['apart'])} apart from the rest)" if "apart" in row else "")
                             + ".  Join them (a jig.KeepIn plate, say), or leave out the interfaces that carry nothing")
+            if row.get("necks"):
+                rows.append("  [UNSURE] necks: " + ", ".join(f"{k} hangs by {v:.2g} mm or less" for k, v in row["necks"].items())
+                            + ", under a voxel of this check, which cannot tell the stress there.  A finer "
+                            "check_voxel or the body-fitted check would; Process(min_thickness=...) asks for more")
             if row.get("loose_volume"):
                 rows.append(f"  LOOSE: {row['loose_volume']:.4g} mm^3 in pieces that touch no support")
             if self.checks:
@@ -574,6 +578,12 @@ def _value(ev: Evaluation, label: str) -> float:
     return ev.peaks.get(label, ev.responses[label])
 
 
+#: The narrowest neck that a voxel check is believed on, in its voxels: an
+#: aluminium lever on necks of 0.7 passed it, and read from under its stress
+#: limit to sixteen times over on tetrahedra, mesh by mesh (theory §12.2).
+LEAST_NECK = 1.0
+
+
 def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | None = None,
                 least_factor: float = 1.0, interfaces=()) -> dict:
     """A shape check's verdict: the shape's values, how many loaded nodes
@@ -584,7 +594,8 @@ def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | No
     errors (``errorbars``), in one piece, and every load
     carried to a support (and every heat source to a sink).  A shape that
     drops a load fails whatever its numbers say.  ``interfaces``: a Part's,
-    to name those on a piece of their own."""
+    to name those on a piece of their own, or on a neck too thin for this
+    grid to tell its stress (``LEAST_NECK``)."""
     shape_vals = {k: _value(ev, k) for k in ev.responses}
     unsupported, pieces, extra = ev.discretization.unsupported_loads(ev.fields["rho"]), ev.discretization.pieces(), {}
     if pieces is not None:
@@ -592,8 +603,11 @@ def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | No
         extra = {"pieces": pieces.held, "loose_volume": float(sum(pieces.loose))}
         if apart := _interfaces_apart(interfaces, pieces):
             extra["apart"] = apart
+        ends = {i.name: s for i in interfaces if (s := i.solid()) is not None}
+        if necks := ev.discretization.necks(ends, LEAST_NECK * ev.discretization.grid.h):
+            extra["necks"] = necks
     worst = worst_case(constraints, shape_vals, errors)
-    feasible = unsupported == 0 and extra.get("pieces", 1) <= 1 and "apart" not in extra \
+    feasible = unsupported == 0 and extra.get("pieces", 1) <= 1 and not extra.keys() & {"apart", "necks"} \
         and keeps_buckling(least_buckling(ev), least_factor, check_tol) \
         and all(over_limit(c, worst[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
@@ -672,7 +686,7 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
                                 "grid": grid, **({} if stage else {"level": design.level}),
                                 "targets": by_label(targets), "model": model, "shape": row["check"],
                                 "feasible": row["feasible"], "error": row["error"],
-                                **{k: row[k] for k in ("pieces", "loose_volume", "apart", "buckling") if k in row},
+                                **{k: row[k] for k in ("pieces", "loose_volume", "apart", "necks", "buckling") if k in row},
                                 "unsupported_loads": row["unsupported_loads"], **warned(ev)},
                       fields_of(ev))
 

@@ -106,3 +106,26 @@ def test_the_body_fitted_check_reads_the_same_share():
     tets, ev = jig.validate(study, {}, 3.0), jig.verify(study, {}, 1.25)
     assert tets.responses["share[main]"] == pytest.approx(ev.responses["share[main]"], rel=0.03)
     assert tets.responses["share[spare]"] == pytest.approx(0.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("symmetry", [None, "y"])
+def test_a_neck_under_a_voxel_leaves_the_check_unsure(symmetry):
+    """It is measured between the interfaces, along the widest way, and the
+    check's row, verdict and report say so."""
+    pad = jig.LoadPad("pad", at=(60, 20, 20), normal="+x", size=(16, 16), force=(0, 0, -50), thickness=5.0)
+    bolts = [jig.BoltHole(n, at=(0, y, 20), axis="-x", size="M5", head_access=False) for n, y in (("l", 8), ("r", 32))]
+    part = jig.Part(name="necked", domain=jig.Domain((0, 0, 0), (60, 40, 40), voxel=5.0, symmetry=symmetry),
+                    material=jig.materials.PLA_FFF, interfaces=[*bolts, pad],
+                    objective=jig.Minimize(jig.Mass()), constraints=[jig.MaxFailureIndex() <= 50.0])
+    block = lambda lo, hi: G.box_between(lo, hi)  # noqa: E731
+    halves = [block((0, 0, 8), (25, 40, 32)), block((35, 0, 8), (60, 40, 32))]
+    for wide, unsure in ((1.6, True), (8.0, False)):
+        r = wide / 2
+        neck = block((20, 20 - r, 20 - r), (40, 20 + r, 20 + r))
+        shape = G.Difference(G.Union([*halves, neck]), G.Union(part.voids()))
+        ev = jig.verify(part.to_study(shape), {}, voxel=2.5)
+        row = judge_check(part.constraints, ev, 0.02, interfaces=part.interfaces)
+        assert ("necks" in row) == unsure and row["feasible"] != unsure
+        if unsure:
+            # Of a half model the other bolt is not seen, so both ends of the neck are named.
+            assert set(row["necks"]) == ({"pad"} if symmetry is None else {"pad", "r"}) and row["necks"]["pad"] == pytest.approx(wide, abs=0.9)

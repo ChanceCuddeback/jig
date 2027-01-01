@@ -192,7 +192,7 @@ class SplineShape:
 # Driver
 # ---------------------------------------------------------------------------
 
-INIT_BLUR = 0.5          # blur of the starting distance, in spacings
+INIT_BLUR = 0.25                 # blur of the starting distance, in spacings
 #: The buckling factor the stage keeps where the part asks for none, or what
 #: it started with if that is less: a lean shape loses it first, unasked.
 KEEP_BUCKLING = 3.0
@@ -319,7 +319,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
 
     # Start: the blurred distance of the result's surface, its level shifted
     # to hold the material the result's shape holds on this grid.
-    c = spline.fit_region(field.evaluate, origin, hs, cshape, sigma=INIT_BLUR * hs)
+    c = spline.fit_region(field.evaluate, origin, hs, cshape, sigma=INIT_BLUR * hs,
+                          least=max(min_thickness, hs))
     want = disc.inside(result.shape.evaluate(disc.sub_points))[0].sum()
     lo, hi = -2.0 * hs, 2.0 * hs                        # material falls as the level rises
     for _ in range(16):
@@ -419,8 +420,10 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             # The best objective of those that meet the targets, else the closest.
             off = missed(ev, t)
             rank = (0.0, sign * ev.responses[obj]) if off <= 0.0 else (off, 0.0)
-            late = 2 * k >= n_iters            # the first steps are close because they are heavy
-            if (off <= 0.0 or late) and (best is None or rank < best[0]):
+            # The first steps meet the targets because they are still heavy: returned,
+            # they would end the stage where it began.
+            late = 2 * k >= n_iters
+            if (late or (off <= 0.0 and state["round"])) and (best is None or rank < best[0]):
                 best = (rank, z.copy(), len(history))
             f0 = sign * ev.responses[obj] / state["f_ref"]
             df0 = sign * grads[obj] / state["f_ref"]

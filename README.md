@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 973 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 977 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -359,7 +359,9 @@ Members are held to a **minimum thickness**: `Process(min_thickness=2.0)`
 (mm), and by default at least two voxels of the stage's grid, because
 thinner members read low there. The report names the thinnest one found. It
 is a constraint of the optimization, not a guarantee, and in the density
-stage it only widens the filter.
+stage it only widens the filter. Where a bolt or load pad hangs by a neck under one
+voxel of the check, the check cannot tell the stress there: the report says
+`[UNSURE] necks`, and the design does not pass.
 
 **Judge its results on a finer grid than the stage's, or on the body-fitted
 mesh.** `generate` runs the body-fitted check by default;

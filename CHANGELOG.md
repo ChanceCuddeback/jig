@@ -33,6 +33,15 @@
 * Contact: where the last design's solution leads every method astray, the solver
   starts again from the tightened state. It gave up ("nothing holds the part") on one
   design in a few.
+* **Lighter parts with thin arms, which hold on tetrahedra.** The shape stage starts from
+  a shape whose thin necks were made whole first, where its smoothing used to cut them;
+  it returns a step of its later half, not an early one that met the limits because it was
+  still heavy; and its minimum thickness now counts the shells beside a
+  screwdriver's channel. On eight test parts: a metal bracket with a stress limit 181.8 to
+  92.8 g, nylon 57.3 to 40.5 g, a hook 38.8 to 30.4 g, and one arm heavier, 49.9 to
+  63.5 g, for its members now keep their minimum.
+* A check is not passed where an interface hangs by a neck under one of its voxels
+  (`necks`, `[UNSURE]` in the report; event schema 1.20).
 * **The shape stage is on by default** where there is a `check_voxel`
   (`shape_stage=False` for the old behaviour). It now runs on the check's grid,
   starts from a design that passed its checks, holds the material that carries an

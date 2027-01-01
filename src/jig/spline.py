@@ -272,17 +272,36 @@ def redistance_samples(phi: np.ndarray, h: float) -> np.ndarray:
     return d
 
 
-def fit_region(sdf, origin, h: float, shape: tuple, sigma: float = 0.0, fine: int = 4) -> np.ndarray:
+def thicken(inside: np.ndarray, h: float, t: float) -> np.ndarray:
+    """The voxel region ``inside`` (voxels of ``h`` mm) with what is thinner than
+    ``t`` mm made that thick, about its own middle.
+
+    Thin is what no ball of diameter ``t`` within the region covers (its
+    opening, Serra 1982, leaves it out)."""
+    r = 0.5 * t
+    depth = h * ndimage.distance_transform_edt(np.pad(inside, 1))[1:-1, 1:-1, 1:-1]
+    core = depth > r
+    thin = inside & (h * ndimage.distance_transform_edt(~core) > r) if core.any() else inside
+    middle = thin & (depth >= ndimage.maximum_filter(depth, size=3) - 0.51 * h)
+    return inside | (h * ndimage.distance_transform_edt(~middle) <= r) if middle.any() else inside
+
+
+def fit_region(sdf, origin, h: float, shape: tuple, sigma: float = 0.0, fine: int = 4,
+               least: float = 0.0) -> np.ndarray:
     """Coefficients of a smooth signed distance to the region where
     ``sdf(points (N, 3)) <= 0``.
 
     The region is sampled ``fine`` times finer than the coefficients, its
     signed distance taken (``signed_distance``), blurred by a Gaussian of
     standard deviation ``sigma`` (mm), and interpolated at the nodes.  Only
-    the sign of ``sdf`` is used, so it need not be a distance."""
+    the sign of ``sdf`` is used, so it need not be a distance.  What is thinner
+    than ``least`` mm is made that thick first (``thicken``): neither the blur
+    nor nodes ``h`` apart keep a thin neck whole."""
     hf = h / fine
     nf = tuple((n - 1) * fine + 1 for n in shape)
     inside = (sdf(node_points(origin, hf, nf).reshape(-1, 3)) <= 0).reshape(nf)
+    if least > 0:
+        inside = thicken(inside, hf, least)
     d = signed_distance(inside, hf)
     if sigma > 0:
         d = ndimage.gaussian_filter(d, sigma / hf, mode="nearest")

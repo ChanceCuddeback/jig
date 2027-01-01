@@ -881,6 +881,51 @@ class Discretization:
             held[3 * np.flatnonzero(self._on_plane()) + a] = False
         return held.reshape(-1, 3).any(1), np.abs(self.F).reshape(len(self.F), n, 3).max(axis=(0, 2)) > 0
 
+    def _solid(self) -> tuple[np.ndarray, tuple]:
+        """Which sub-cells of the shape last analysed hold material, as a box
+        of them, and where in it each of ``sub_points`` is."""
+        m, shape = self.cells, tuple(self.cells * int(k) for k in self.grid.shape)
+        at = tuple(np.floor((self.sub_points - np.asarray(self.grid.origin)) * m / self.grid.h).astype(int).T)
+        solid = np.zeros(shape, bool)
+        solid[at] = self._sdf_memo[2] < 0
+        return solid, at
+
+    def necks(self, ends: dict, width: float) -> dict[str, float]:
+        """Which of ``ends`` (name -> its solid) hang by a neck narrower than
+        ``width`` mm, and how wide at most it is: no ball that large gets from
+        there to any other end through the shape last analysed.  Read on the
+        sub-cell samples, so to about one of them.  The ends' own solids are
+        not judged: a ball that touches one has reached it."""
+        if self._sdf_memo is None or len(ends) < 2:
+            return {}
+        from scipy import ndimage
+        solid, at = self._solid()
+        w = self.grid.h / self.cells
+        most = max(int(np.ceil(0.5 * width / w + 0.5)), 1)           # layers from the middle to the surface
+        box = np.pad(solid, most + 1)
+        a = self.symmetry_axis
+        if a is not None:                    # the modelled half starts at the plane
+            box = np.moveaxis(box, a, 0)
+            box[:most + 1] = box[most + 1:2 * most + 2][::-1]
+            box = np.moveaxis(box, 0, a)
+        depth = ndimage.distance_transform_edt(box)
+        reach = {}
+        for name, shape in ends.items():
+            mine = np.zeros(box.shape, bool)
+            mine[tuple(k + most + 1 for k in at)] = shape.evaluate(self.sub_points) < 0
+            if mine.any():
+                reach[name] = ndimage.distance_transform_edt(~mine)
+        out = {}
+        for k in range(1, most + 1):
+            if 2 * (k - 1) * w >= width:
+                break
+            label, _ = ndimage.label(depth >= k)
+            seen = {n: set(np.unique(label[d <= k])) - {0} for n, d in reach.items()}
+            for n in seen:
+                if n not in out and not any(seen[n] & seen[o] for o in seen if o != n):
+                    out[n] = 2 * (k - 1) * w
+        return out
+
     def pieces(self) -> "Pieces | None":
         """What the shape last analysed falls into, read on its sub-cell
         samples (theory §12.2): two sub-cells are joined when they share a
@@ -890,10 +935,8 @@ class Discretization:
         if self._sdf_memo is None or not self.has_elasticity:
             return None
         from scipy import ndimage
-        m, shape = self.cells, tuple(self.cells * int(k) for k in self.grid.shape)
-        at = tuple(np.floor((self.sub_points - np.asarray(self.grid.origin)) * m / self.grid.h).astype(int).T)
-        solid = np.zeros(shape, bool)
-        solid[at] = self._sdf_memo[2] < 0
+        m = self.cells
+        solid, at = self._solid()
         label, count = ndimage.label(solid)
         # A node is on the pieces that its eight sub-cells belong to.
         i = np.rint((self.nodes - np.asarray(self.grid.origin)) * m / self.grid.h).astype(int)

@@ -196,6 +196,7 @@ parametric design at its current values.
 | `pieces` | integer, *opt.* | (1.18) How many pieces of the part something holds, read on the check's sub-cell samples; `feasible` is false above 1. Absent without elasticity |
 | `loose_volume` | number, *opt.* | (1.18) mm³ in pieces that nothing holds |
 | `apart` | array of strings, *opt.* | (1.18) `generate`: the interfaces on a piece other than the largest |
+| `necks` | object, *opt.* | (1.20) `generate`: interface → mm, the most that the neck it hangs by can be wide, for those under one voxel of the check; `feasible` is then false, since the check cannot tell the stress there. Absent where there are none |
 | `buckling` | object, *opt.* | (1.18) As `validation`'s (§4.7), `{min, factors, not_checked?}`, with `error`: load case → how much less its factor may be; `feasible` counts it |
 | `unsupported_loads` | integer, *opt.* | (1.6) Loaded nodes that reach no support through material (elements at least 5% full); `feasible` is false when it is above 0. (1.7) Counts the sources of every physics that names its sinks, such as heated nodes cut off from every heat sink. Present in `generate` and `refine` checks |
 | `stage` | string, *opt.* | `"shape"` for a check of the shape stage's spline shape (1.4), which has no `level` |
@@ -481,6 +482,7 @@ When the schema changes, update this document, `SCHEMA_VERSION` in
 | 1.17 | `error` in `check` (§4.6) and in an entry of the result's `checks`, and `feasible` counts it. In `generate` with a least-mass or least-volume objective, the last rounds may move only the surface level: such a round has `round.started` with an empty `retargeted` and its `check`, and no `evaluation`. A round that was worse than an earlier one is undone, so a round's `targets` may start from any earlier round's. |
 | 1.18 | `pieces`, `loose_volume`, `apart` and `buckling` in `check` (§4.6) and in the result's `checks`; `not_modelled` without `"buckling"` where a check read it. `generate` runs the shape stage by default where there is a `check_voxel`; its density stage then makes checks of its own first, which carry no `stage`. The result's `checks` are those of the stage its design is from: when that is the density stage's after all, the result has no `stage`, and `run.finished`'s `grid` is `"analysis"`. |
 | 1.19 | Mounts: `generate` adds a constraint `share[<mount>]` (kind `MountShare`, no unit) for each required mount to `constraints`, `responses` and the `definition`'s; `definition`'s `BoltHole` and `HeatSetInsert` have `required`, its `Part` `mount_share`. Optional mounts that were left out are in the result's `dropped` (names, *opt.*) and a `note`, and not in the `definition`. A check's `feasible` is false when it has `apart`. |
+| 1.20 | `necks` in `check` (§4.6) and in the result's `checks`. `generate`'s check is not `feasible` where an interface hangs by less than a voxel. |
 
 ## 11. Building on this interface (informative)
 
