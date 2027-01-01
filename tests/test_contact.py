@@ -375,3 +375,25 @@ def test_the_condensed_equations_are_the_full_ones(ties):
     e[problem.S[0]] = 1.0                          # E takes out all that P^-1 has there: singular
     gone = sp.csr_matrix(-np.outer(e, e) / problem._P(e)[problem.S[0]])
     assert problem.direct(gone, b[0]) is None
+
+
+def test_a_bad_start_from_the_last_design_is_given_up_for_a_fresh_one(monkeypatch):
+    """A design bolted to an elastic body once failed from the answer of the
+    one before, by every method, and was solved at once from the tightened state."""
+    from jig.errors import SolverError
+    from jig.physics.contact import ContactProblem
+    block = B((0, 0, 0), (30, 10, 10))
+    top = jig.Region("top", B((-1, -1, 9.9), (31, 11, 11)))
+    s = study(block, (0, 0, -2), (30, 10, 10), [jig.Force(top, (20.0, 0, -500.0))], [floor(friction=0.3)])
+    an = s.analysis("numpy")
+    right = an.run({}, gradients=False).responses["contact_force[floor]"]
+    newton, tried = ContactProblem.newton, []
+
+    def astray(self, F, springs, old, u, sure=False):
+        tried.append((sure, float(np.abs(u).max())))
+        if len(tried) <= 3:
+            raise SolverError("astray")
+        return newton(self, F, springs, old, u, sure)
+    monkeypatch.setattr(ContactProblem, "newton", astray)
+    assert an.run({}, gradients=False).responses["contact_force[floor]"] == pytest.approx(right, rel=1e-6)
+    assert [t[0] for t in tried] == [False, False, True, True]

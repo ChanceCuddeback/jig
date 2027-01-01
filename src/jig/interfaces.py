@@ -726,11 +726,13 @@ class Part(Node):
         loads = [(ld.case, ld.total if hasattr(ld, "total") else ld.force, getattr(ld, "moment", (0.0, 0.0, 0.0)),
                   getattr(ld, "point", i.at)) for i in self.interfaces if hasattr(i, "at") for ld in i.loads()]
         even = mount_forces(np.array([m.at for m in mounts]), loads)
-        most = max((e.max() for e in even.values()), default=0.0)
+        # A case that loads the group little says nothing of it.  One that by
+        # statics would leave a mount idle asks half an average force of it.
+        most = max((e.mean() for e in even.values()), default=0.0)
+        even = {c: np.maximum(e, 0.5 * e.mean()) for c, e in even.items() if e.mean() > 0.1 * most}
         out = []
         for k, m in enumerate(mounts):
-            # A case that would hardly load it says nothing of it.
-            mine = {c: float(e[k]) for c, e in even.items() if e[k] > 0.1 * most}
+            mine = {c: float(e[k]) for c, e in even.items()}
             if m.required and mine:
                 where = Region(m.name, G.union(*[s.region.selector for s in m.supports()]))
                 out.append(MountShare(where, mine, name=f"share[{m.name}]") >= self.mount_share)

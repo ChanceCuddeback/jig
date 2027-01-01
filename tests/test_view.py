@@ -66,7 +66,7 @@ def test_void_stress_never_colours_the_surface():
 @pytest.fixture(scope="module")
 def recorded(tmp_path_factory):
     root = tmp_path_factory.mktemp("runs")
-    jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, check_rounds=1,
+    jig.generate(stress_part(), maxiter=8, beta_every=4, check_voxel=2.5, shape_stage=False, check_rounds=1,
                  refine_iters=3, verbose=False, on_event=jig.Recorder(root, fields_every=3), validate=False)
     jig.optimize(build_study(voxel=8.0), rounds=1, maxiter=2, verbose=False,
                  on_event=jig.Recorder(root))
@@ -129,7 +129,7 @@ def test_a_body_fitted_check_takes_the_check_panel(tmp_path):
     check panel, and its constraint values are marked on the chart."""
     pytest.importorskip("pytetwild", reason="the body-fitted check needs pytetwild")
     part = stress_part()
-    jig.generate(part, maxiter=4, check_voxel=2.5, check_rounds=0, validate=2.0,
+    jig.generate(part, maxiter=4, check_voxel=2.5, shape_stage=False, check_rounds=0, validate=2.0,
                  verbose=False, on_event=jig.Recorder(tmp_path))
     v = view_of(Path(jig.list_runs(tmp_path)[0]["path"]))
     d = v.validation.data

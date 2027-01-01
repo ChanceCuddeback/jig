@@ -416,7 +416,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
             # The best objective of those that meet the targets, else the closest.
             off = missed(ev, t)
             rank = (0.0, sign * ev.responses[obj]) if off <= 0.0 else (off, 0.0)
-            if best is None or rank < best[0]:
+            late = 2 * k >= n_iters            # the first steps are close because they are heavy
+            if (off <= 0.0 or late) and (best is None or rank < best[0]):
                 best = (rank, z.copy(), len(history))
             f0 = sign * ev.responses[obj] / state["f_ref"]
             df0 = sign * grads[obj] / state["f_ref"]

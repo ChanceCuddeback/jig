@@ -396,7 +396,14 @@ class ContactProblem:
                 except (ModelError, SolverError):
                     self.rebase(self.points.stuck())
         self.hard = not straight
-        return self.newton(F, springs, old, self.descend(F, springs, old, u if warm is None else warm), sure=True)
+        for start in (warm, u):            # the last design's answer can lead even this astray
+            if start is not None:
+                try:
+                    return self.newton(F, springs, old, self.descend(F, springs, old, start), sure=True)
+                except (ModelError, SolverError) as e:
+                    failed = e
+                    self.rebase(self.points.stuck())
+        raise failed
 
     def descend(self, F, springs, old: State, u):
         """Displacements close to equilibrium.  With the most that friction can

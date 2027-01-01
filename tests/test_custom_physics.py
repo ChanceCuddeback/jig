@@ -166,7 +166,7 @@ def test_a_generated_part_falls_back_to_the_voxel_check():
     part = dataclasses.replace(
         part, physics=[ohmic.Ohmic(25e6)], conditions=[ohmic.Ground(wall), ohmic.Current(tip, 100.0)],
         constraints=[jig.Volume() <= 1200.0, ohmic.Voltage(tip) <= 20e-3])
-    result = jig.generate(part, maxiter=12, check_voxel=2.0, check_rounds=1, validate=3.0, verbose=False)
+    result = jig.generate(part, maxiter=12, check_voxel=2.0, shape_stage=False, check_rounds=1, validate=3.0, verbose=False)
     assert set(result.validation.not_checked) == {"voltage"}
     values, _ = result.judged()
     assert values["voltage"] == result.checked["voltage"]

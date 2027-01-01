@@ -180,7 +180,7 @@ def test_generate_with_load_cases_streams_the_stress_envelope():
     part.constraints.append(jig.MaxVonMises(name="s_side", case="side") <= 60.0)
     part.monitor = [jig.Compliance(case="side")]
     seen = []
-    res = jig.generate(part, maxiter=3, beta_every=4, check_voxel=2.5, check_rounds=1,
+    res = jig.generate(part, maxiter=3, beta_every=4, check_voxel=2.5, shape_stage=False, check_rounds=1,
                        refine_iters=1, verbose=False, on_event=seen.append, validate=False)
     check_stream(seen, res.history)
     labels = [r["label"] for r in seen[0].data["responses"]]
@@ -242,7 +242,7 @@ def test_generate_with_a_body_fitted_check_streams_its_surface():
     after the checks: its numbers are the result's, its arrays are the
     analysed mesh's surface, and the result judges the design on it."""
     seen = []
-    res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, check_rounds=0,
+    res = jig.generate(stress_part(), maxiter=4, beta_every=4, check_voxel=2.5, shape_stage=False, check_rounds=0,
                        verbose=False, on_event=seen.append, validate=2.0)
     check_stream(seen, res.history)
     assert seen[0].data["settings"]["validate"] == 2.0

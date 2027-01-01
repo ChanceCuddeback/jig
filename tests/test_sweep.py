@@ -31,7 +31,7 @@ def cantilever(budget: float = 1200.0, material=jig.materials.AL6061_T6, tip=(37
         constraints=[jig.Volume() <= budget])
 
 
-FAST = {"maxiter": 30, "beta_every": 10, "validate": False}
+FAST = {"shape_stage": False, "maxiter": 30, "beta_every": 10, "validate": False}
 
 
 # -- points and routing -----------------------------------------------------------

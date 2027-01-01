@@ -48,6 +48,7 @@ from ..physics.fem import VON_MISES
 from ..physics.voxel_buckling import VoxelBuckling
 from ..responses import (BucklingIndex, Compliance, Displacement, Mass, MaxFailureIndex, MaxVonMises,
                          ReactionForce, ReactionMoment, StressResponse, Volume)
+from ..threads import serial_blas
 from .base import Analysis, AnalysisBackend, Evaluation, register_analysis
 
 # fn(analysis, response) -> (value, {field: gradient}, peak or None)
@@ -276,6 +277,7 @@ class NumpyAnalysis(Analysis):
                           + [w for s in self.solvers for w in s.warnings(self.states)]
                           + self._strength_warnings(self.states, fields["rho"]))
 
+    @serial_blas()
     def run(self, values=None, gradients=True) -> Evaluation:
         vals = self._values(values)
         design = [p.name for p in self.study.design_params()] if gradients else []
@@ -295,6 +297,7 @@ class NumpyAnalysis(Analysis):
         self.model = self.density_model(rho)
         return float(self.backend.implementation(type(response))(self, response)[0])
 
+    @serial_blas()
     def run_density(self, rho, gradients=True) -> Evaluation:
         rho = np.clip(np.asarray(rho, float), 1e-9, 1.0)
         d = self.discretization
@@ -317,6 +320,7 @@ class NumpyAnalysis(Analysis):
             return total
         return self._evaluation(out, fields, chain, {}, [], "density")
 
+    @serial_blas()
     def run_sdf(self, phi, geometry, gradients=True, hold_weights=False) -> Evaluation:
         d = self.discretization
         phi = np.asarray(phi, float)
