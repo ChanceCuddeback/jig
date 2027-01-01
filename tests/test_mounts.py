@@ -62,7 +62,7 @@ def test_a_boss_that_nothing_reaches_has_no_share_and_fails():
     part = dataclasses.replace(part, constraints=[*part.constraints, *part.mount_constraints()])
     shape = G.Union([*part.solids(), G.box_between((0, 0, 0), (40, 15, 15))])
     ev = jig.verify(part.to_study(shape), {}, 1.25, buckling=True)
-    assert ev.responses["share[spare]"] == pytest.approx(0.0, abs=1e-3) and ev.responses["share[main]"] > 1.0
+    assert ev.responses["share[spare]"] == pytest.approx(0.0, abs=1e-3) and ev.responses["share[main]"] == pytest.approx(1.0, rel=1e-3)
     row = judge_check(part.constraints[1:], ev, 0.02, None, 1.0, part.interfaces)
     assert row["apart"] == ["spare"] and not row["feasible"]
 
