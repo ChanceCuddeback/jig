@@ -1028,7 +1028,8 @@ cases ([docs/icd.md](docs/icd.md) §5.3). The maths is in
 would in a group of equally stiff ones, under the real loads, so the arm to it is
 sized by your stress limits like the rest ([theory §9.1](docs/theory.md#91-interfaces-and-passive-elements)).
 The report shows it as `share[name]`. It can cost nothing: an arm on four bolts came
-out at 49.3 g, against 62.9 g when two of them were left standing by themselves.
+out at 49.9 g, against 62.9 g when two of them were left standing by themselves. It can
+also cost: a slender column went from 46.2 to 53.0 g, though both its bolts were loaded anyway.
 
 To let `generate` choose among places, mark them optional. It leaves out those that
 nothing would reach, hole and all, and lists them in `result.dropped`:
