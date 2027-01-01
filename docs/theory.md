@@ -829,7 +829,8 @@ takes over again.
 Where every point slides at once Newton can lose its way. The fallback holds
 friction's limit at $\mu_{\text f}$ times the last pressure. Equilibrium is then
 the least of a convex energy, which Newton steps with an exact line search
-reach, and the limits are updated in turn. If that energy falls without end,
+reach, and the limits are updated in turn. It starts from the last design's solution,
+and again from the tightened state if that fails. If that energy falls without end,
 nothing holds the part, and jig refuses the model instead of returning a
 displacement. A joint that slides off therefore has no result rather than a
 bad one: a safety factor on slip goes on $\mu_{\text f}$.
@@ -3156,11 +3157,22 @@ does not move it) and a move limit of $0.05h_s$ per step, normalized as in
 into regions (§8.6) with $c$ recalibrated every step with damping $1/2$. A
 region that could hold material but holds none at a full recalibration has
 $\sigma^\star = 0$, so $c = 0$ and its constraint pulls on nothing; $c$
-restarts from 1 at the first step that finds material to read there. The
-stage returns the best
+restarts from 1 at the first step that finds material to read there.
+
+The first targets are the limits tightened by the relative error that the density
+stage's last check read, $\hat g_i = G_i/(1 \pm \Delta_i/g_i)$ with $\Delta_i$ of (12.4), $+$
+for $\le$ and by no more than a third (`first_targets`). The stage's own
+check adds about as much again. Aimed at the limits themselves, its longest
+round ended in a design that could not pass: a PLA bracket with a stress limit
+stayed at the density stage's 60.2 g, and this way reaches 40.2 g.
+
+The stage returns the best
 iterate that meets its targets $\hat g_i$ within `check_tol` on its own
-model, or the last one. Then the check and correct of §12 runs on the
-spline shape, continuing the stage for 20 steps per round.
+model. If none does it returns the closest one of the second half, since the first
+steps are close only because they are still heavy. Then the check and correct of
+§12 runs on the spline shape, continuing the stage for 20 steps per round. Its
+rounds aim 3% inside a violated limit, because the stage optimizes the check's own
+model and ends on its target or a hair over.
 
 **Keeping $\phi_s$ a distance.** Coefficient updates let the spline's slope
 drift. Before (11.11a), where it fell toward 0, $\phi$ hovered near 0 over a

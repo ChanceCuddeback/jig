@@ -79,6 +79,24 @@ def worst_case(constraints, values: dict, errors: dict | None) -> dict:
     return out
 
 
+def first_targets(constraints, row: dict | None) -> list:
+    """What a stage should aim at from its first step: each limit, tightened
+    by the relative error that the check before it (``row``) read.  Its own
+    check will add about as much; aimed at the bare limit, its longest round
+    would end in a design that cannot pass.  No tighter than by a third, and
+    the limit itself where value and limit differ in sign."""
+    out = []
+    for c in constraints:
+        v = (row or {}).get("check", {}).get(c.response.label, 0.0)
+        e = ((row or {}).get("error") or {}).get(c.response.label, 0.0)
+        aim = c.limit
+        if v * aim > 0 and np.isfinite(e):
+            out_by = (1.0 if c.sense == "<=" else -1.0) * e / v
+            aim /= float(np.clip(1.0 + out_by, 2 / 3, 1.5))
+        out.append(aim)
+    return out
+
+
 def least_buckling(ev) -> dict:
     """Load case -> its buckling factor less its error."""
     return {c: f - ev.buckling_error.get(c, 0.0) for c, f in ev.buckling.items()}

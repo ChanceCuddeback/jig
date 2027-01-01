@@ -21,6 +21,7 @@ from . import ad, spline
 from . import geometry as G
 from .bodies import Body
 from .correct import Design
+from .errorbars import first_targets
 from .errors import ModelError
 from .events import Emitter, constraint_data, fields_of, listeners_from, response_catalog
 from .expr import EvalContext, from_dict
@@ -229,7 +230,7 @@ def refine(result: GenerationResult, backend="auto", iters: int = 30, voxel: flo
     * Each step moves a coefficient by at most ``move`` spacings.  The stage
       stops after ``iters`` steps, or when no coefficient moves more than
       ``tol`` spacings.  It returns the best step that met its targets on
-      its own model (within ``check_tol``), or the last step.
+      its own model (within ``check_tol``), or the closest of the later ones.
     * Stress gradients leave out the samples' weights (``hold_weights``,
       theory §11.2): exact, they say that cutting the most stressed surface
       lowers the stress.
@@ -352,7 +353,9 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                          if thin else ())
                       + tuple(ConstraintInfo(b.label, "BucklingIndex", "<=", len(part.constraints) + 1)
                               for b in buckles)))
-    targets = [c_.limit for c_ in part.constraints]
+    rows = result.checks or []
+    at = result.chosen_round if result.chosen_round is not None else -1
+    targets = first_targets(part.constraints, rows[at] if rows and check_voxel else None)
     history = list(result.history)
     first = len(history)
     state = {"f_ref": None, "scales": None, "round": 0, "since_reinit": 0, "reinits": [], "index": {}}

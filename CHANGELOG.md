@@ -27,7 +27,8 @@
   behaviour), where before a boss that the design did not need was left standing by
   itself. `required=False` lets `generate` leave a mount out, hole and all
   (`result.dropped`). Event schema 1.19.
-* The shape stage's corrections aim 3% inside a violated limit, and a round in which
+* The shape stage aims from its first step at the limits less the error its check will
+  add, as the check before it measured it. Its corrections aim 3% inside a violated limit, and a round in which
   no step meets every limit returns the closest of its later ones.
 * Contact: where the last design's solution leads every method astray, the solver
   starts again from the tightened state. It gave up ("nothing holds the part") on one
