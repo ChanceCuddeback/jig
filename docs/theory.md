@@ -2334,18 +2334,21 @@ side is a smooth maximum over the cases that never reads high.
 
 It is the real load that the mount must carry, so the arm to it is sized by the same
 stress limits as the rest of the part. $\kappa_{\text m}$ is `Part.mount_share`, 0.25. On 13
-generated parts the mounts that were reached read 0.36 to 1.84, and the three
+generated parts the mounts that were reached read 0.35 to 1.84, and the three
 that nothing reached 0. A joint held by contact (`contact=True`) has no such
 constraint, since its bolt's tension is mostly preload; the checks' count of
 pieces (§12.2) still applies.
 
-The body-fitted check reads it within 7% on those parts, one hook within 22%. For a mount that
+The body-fitted check reads it within 7% on those parts, one hook within 23%. For a mount that
 carries only a few percent of the load a random mesh adds sideways reactions
 of the same size, which cancel between mounts.
 
 A mount with `required=False` is free of this. The density stage is run ahead
 without checks, the optional mounts on a piece of their own are taken out of the part, and
 that repeats until none is; then the design starts from what is left.
+
+The constraint can steer the optimizer even where it ends up slack. A column pressed
+onto two bolts, both at 1.06, came out at 53.0 g with it and 46.2 g without.
 
 Classification uses element centres $\mathbf x_e$:
 
