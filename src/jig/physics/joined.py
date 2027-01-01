@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 
 from .. import kernels
-from .fem import GROUND, LinearElastic
+from .fem import GROUND, LinearElastic, unheld
 from .sparse import make_factor, nested_dissection, pardiso_start_mode, resolve_solver
 
 
@@ -80,8 +80,11 @@ class Joined:
         els, own = number[extra[0]], number[extra[0]] >= 0
         self._factor.pattern.extra = els[own], extra[1][own], *(e[linked] for e in extra[2:])
         if not active.all():
-            springs = springs.copy()
-            springs[:self.ndofs[0]] += GROUND * fem.E * fem.grid.h
+            n = self.ndofs[0]
+            loose = unheld(fem.grid, fem.edof, active, ~self._unheld[:n] | (springs[:n] > 0))
+            if loose.any():
+                springs = springs.copy()
+                springs[:n] += GROUND * fem.E * fem.grid.h * loose
         self._factor.factor(fem.E * fem.basis, springs, weights=fem.scale[active])
         return self.solve
 

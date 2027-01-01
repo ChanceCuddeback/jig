@@ -47,8 +47,10 @@
   onto the unknowns that touch (3 to 0.6 s per design). The PLA bracket takes
   79 s instead of 108, with bolts and wall contact 338 s instead of 1255 (2 cores).
 * Fixed: with PARDISO (x86-64), a shape in two pieces stopped the run with "not
-  positive definite" since the void left the system. Negligible springs hold what
-  the void used to.
+  positive definite" since the void left the system. Negligible springs hold a
+  piece that nothing else does; a sound part is analysed as before, to the last bit.
+* The body-fitted check holds OpenBLAS to one thread, as every other analysis does:
+  with contact it takes half the time on two cores.
 * On the voxel grid a contact point no longer forms at an obstacle's sharp edge,
   past its face: a block overhanging a beam read 108 N of contact for 100 N of load.
 * The body-fitted check averages a region's displacement up to the region's

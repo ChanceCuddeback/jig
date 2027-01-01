@@ -243,12 +243,37 @@ class VoxelGrid:
                 + np.arange(per_node)[None, None, :]).reshape(-1, 8 * per_node)
 
 
-#: Springs to the ground, over E h, that stand in for the void left out of a
-#: system.  A piece of the shape that nothing holds, or an element that hangs on
-#: by one node, would make K singular: a Cholesky factorization (PARDISO's)
-#: stops there.  They are nothing to the part: 10,000 of them have a
-#: millionth of one element's stiffness.
-GROUND = 1e-10
+#: Springs to the ground, over E h, on a piece that the void left out of a
+#: system used to hold and nothing else does: it would make K singular, and a
+#: Cholesky factorization (PARDISO's) stops there.
+GROUND = 1e-9
+
+
+def unheld(grid, edof: np.ndarray, active: np.ndarray, held: np.ndarray) -> np.ndarray:
+    """The unknowns (ndof,), as a mask, of the pieces of ``active`` elements
+    (Ne,) that ``held`` ones (ndof,) do not keep from moving.  Elements are in one piece when
+    they share a face: one that hangs on by an edge or a node can turn there."""
+    from scipy import ndimage
+    loose = np.zeros(held.size, bool)
+    label, count = ndimage.label(active.reshape(grid.shape, order="F"))
+    if count < 2:                       # the supports were checked against the whole grid
+        return loose
+    label, per = label.ravel(order="F"), held.size // grid.n_nodes
+    for k in range(1, count + 1):
+        mine = np.unique(edof[label == k])
+        h = mine[held[mine]]
+        if per == 3 and h.size:         # do they stop all six motions of a rigid body?
+            x = grid.node_coords()[h // 3]
+            x = (x - x.mean(0)) / grid.h
+            axis = np.eye(3)[h % 3]
+            R = np.hstack([axis, np.cross(x, axis)])
+            w = np.linalg.eigvalsh(R.T @ R)
+            if w[0] > 1e-6 * w[-1]:
+                continue
+        elif h.size:
+            continue
+        loose[mine] = True
+    return loose
 
 
 class LinearVoxel:
@@ -329,11 +354,14 @@ class LinearVoxel:
         self._factor.factor(self.E * self.basis, self.grounded_springs(), weights=scale[on])
 
     def grounded_springs(self) -> np.ndarray | None:
-        """The springs, and where the void has been left out ``GROUND`` of them
-        on every unknown."""
+        """The springs, and ``GROUND`` of them on what nothing holds."""
         if self.active.all():
             return self.springs
-        return (0.0 if self.springs is None else self.springs) + np.full(self.ndof, GROUND * self.E * self.grid.h)
+        held = ~self._unheld if self.springs is None else ~self._unheld | (self.springs > 0)
+        loose = unheld(self.grid, self.edof, self.active, held)
+        if not loose.any():
+            return self.springs
+        return (0.0 if self.springs is None else self.springs) + GROUND * self.E * self.grid.h * loose
 
     def _entered(self, extra: tuple | None) -> tuple | None:
         """``extra`` with the elements numbered as they are in the system."""

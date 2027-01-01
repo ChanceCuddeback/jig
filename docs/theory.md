@@ -1175,10 +1175,10 @@ sampled either and its partials are 0. The test is on $\omega$ and not on
 $\mathbf v$, because an element that is almost empty can still have its stress
 read, which would be far off without its stiffness. Elements where a load, a
 spring or a preload acts, and no other element holds, stay in with $\epsilon$, so
-that a load on nothing shows as a huge displacement. Where elements are left
-out, a spring of $10^{-10}E_0h$ on every unknown stands in for the void: a piece of the
-shape that nothing holds, or an element that hangs on by one node, would make
-$\mathbf K$ singular, and a Cholesky factorization stops there. Next to $\epsilon = 10^{-6}$ the
+that a load on nothing shows as a huge displacement. Where the
+elements left in fall into pieces that share no face, a spring of $10^{-9}E_0h$ on
+every unknown stands in for the void on those whose own supports leave them free to move: they
+would make $\mathbf K$ singular, and a Cholesky factorization stops there. Next to $\epsilon = 10^{-6}$ the
 omission changes a response by less than $2\times10^{-4}$, and on a generated
 bracket it leaves a quarter to a third of the unknowns. The density model keeps every
 element: its gradient in the void is what grows material there.

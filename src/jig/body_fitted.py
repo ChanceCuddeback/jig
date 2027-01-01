@@ -71,6 +71,7 @@ from .physics.tet import (TetConduction, TetElastic, TetField, TetMesh, at_gauss
                           TRI_L, TRI_W)
 from .responses import (Compliance, Displacement, Mass, MaxFailureIndex, MaxTemperature,
                         MeanTemperature, ReactionForce, ReactionMoment, StressResponse, Volume)
+from .threads import serial_blas
 
 AXES = {"x": 0, "y": 1, "z": 2}
 
@@ -845,6 +846,7 @@ class TetHeat:
 
 # -- the analysis ------------------------------------------------------------------------
 
+@serial_blas()
 def validate(study, values: dict | None = None, size: float = 1.0,
              surface_resolution: float | None = None, solver: str | None = None) -> Validation:
     """Analyse ``study``'s shape at ``values`` on 10-node tetrahedra of target

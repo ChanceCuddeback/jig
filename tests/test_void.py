@@ -50,6 +50,13 @@ def test_a_load_on_nothing_still_shows():
     assert ev.discretization.unsupported_loads(ev.fields["rho"]) > 0
 
 
+def test_a_sound_part_is_not_touched_by_what_holds_loose_pieces():
+    """To the last bit: nothing is added to its stiffness."""
+    an = bar().analysis("numpy")
+    an.run({}, gradients=False)
+    assert not an.fem.active.all() and an.fem.grounded_springs() is an.fem.springs
+
+
 def test_a_run_without_gradients_reads_the_same():
     study = stress_part().to_study(G.box_between((0, 0, 0), (100, 100, 6)))
     an = study.analysis("numpy")

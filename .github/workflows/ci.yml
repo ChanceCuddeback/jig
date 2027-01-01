@@ -66,7 +66,7 @@ jobs:
 
       - name: pytest
         run: >-
-          uv run pytest -q -n 2 --dist loadfile ${{ env.FULL != 'true' && '-m smoke' || '' }}
+          uv run pytest -q -n 2 --dist loadfile --durations=15 ${{ env.FULL != 'true' && '-m smoke' || '' }}
           --cov --cov-report=xml --cov-report=html --cov-report=term
           --junitxml=junit.xml
 
