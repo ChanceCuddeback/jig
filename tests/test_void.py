@@ -55,3 +55,28 @@ def test_a_run_without_gradients_reads_the_same():
     an = study.analysis("numpy")
     a, b = an.run({}, gradients=True), an.run({}, gradients=False)
     assert a.responses == b.responses and a.peaks == b.peaks
+
+
+@pytest.mark.parametrize("cut", ["a severed end", "a hinge"])
+def test_what_nothing_holds_leaves_the_stiffness_positive_definite(cut, monkeypatch):
+    """PARDISO's Cholesky factorization stops where it is not, which SuperLU
+    lets pass: the void that held a loose piece has left the system."""
+    from jig.physics import sparse
+    seen = []
+    real = sparse.SuperLUFactor.factor
+
+    def keep(self, entries, diag=None, **kw):
+        seen.append(self.pattern.csr(entries, diag, **kw).toarray())
+        return real(self, entries, diag, **kw)
+    monkeypatch.setattr(sparse.SuperLUFactor, "factor", keep)
+    monkeypatch.setenv("JIG_SPARSE_SOLVER", "superlu")
+    s = bar()
+    far = G.box_between((27.5, 0, 0), (40, 10, 10)) if cut == "a severed end" else \
+        G.box_between((20, 0, 10), (40, 10, 20))                                 # joined along one edge
+    s.geometry = G.Union([G.box_between((0, 0, 0), (20, 10, 10)), far])
+    if cut == "a hinge":
+        s.loads = [jig.Force(jig.Region("tip", G.box_between((39, -1, 9), (41, 11, 21))), (0, 0, -10.0))]
+    an = s.analysis("numpy")
+    an.run({}, gradients=False)
+    assert not an.fem.active.all() and np.linalg.eigvalsh(seen[-1])[0] > 0
+    np.linalg.cholesky(seen[-1])

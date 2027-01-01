@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 960 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 962 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```

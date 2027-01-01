@@ -20,12 +20,6 @@ from .buckling import _TENSOR, FACTOR_MAX, _largest
 from .fem import LinearElastic, strain_matrix
 
 
-#: Springs to the ground on every unknown, over E h.  An element that hangs on
-#: by one node swings freely, which would make K singular; this holds it, and
-#: is nothing to the part.
-GROUND = 1e-9
-
-
 class VoxelBuckling:
     """The buckling of one ``Discretization``'s shapes."""
 
@@ -54,8 +48,7 @@ class VoxelBuckling:
             fem.set_bcs(fixed, d.F, springs)
             self._own[which] = fem
         fem = self._own[which]
-        k, extra = like if like is not None else (springs, None)
-        fem.springs, fem.extra = (0.0 if k is None else k) + np.full(fem.ndof, GROUND * self.disc.E0 * self.disc.grid.h), extra
+        fem.springs, fem.extra = like if like is not None else (springs, None)
         return fem
 
     def solve(self, scale, sig, brace=None):

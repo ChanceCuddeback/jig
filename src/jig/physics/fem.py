@@ -243,6 +243,14 @@ class VoxelGrid:
                 + np.arange(per_node)[None, None, :]).reshape(-1, 8 * per_node)
 
 
+#: Springs to the ground, over E h, that stand in for the void left out of a
+#: system.  A piece of the shape that nothing holds, or an element that hangs on
+#: by one node, would make K singular: a Cholesky factorization (PARDISO's)
+#: stops there.  They are nothing to the part: 10,000 of them have a
+#: millionth of one element's stiffness.
+GROUND = 1e-10
+
+
 class LinearVoxel:
     """Assemble / solve / adjoint of a linear, symmetric field equation on a
     voxel grid, ``K_e = E * sum_q scale[e, q] * basis[q]``, with ``E`` the
@@ -318,7 +326,14 @@ class LinearVoxel:
             self._factor = make_factor(self.solver, self.edof[on], self.free, self.ndof, nodes,
                                        self.pardiso_start)
         self._factor.pattern.extra = self._entered(self.extra)
-        self._factor.factor(self.E * self.basis, self.springs, weights=scale[on])
+        self._factor.factor(self.E * self.basis, self.grounded_springs(), weights=scale[on])
+
+    def grounded_springs(self) -> np.ndarray | None:
+        """The springs, and where the void has been left out ``GROUND`` of them
+        on every unknown."""
+        if self.active.all():
+            return self.springs
+        return (0.0 if self.springs is None else self.springs) + np.full(self.ndof, GROUND * self.E * self.grid.h)
 
     def _entered(self, extra: tuple | None) -> tuple | None:
         """``extra`` with the elements numbered as they are in the system."""
