@@ -383,15 +383,17 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
         return [float(np.log(ev.responses[b.label] / state["index"][b.label]))
                 if ev.responses[b.label] > 0 and b.label in state["index"] else -1.0 for b in buckles]
 
-    def meets_targets(ev, thickness):
-        """Every constraint met on the stage's own model, within check_tol of
-        its target this round."""
-        return thickness <= 0.0 and all(v <= check_tol for v in buckling_over(ev)) and all(over_target(c_, _value(ev, c_.response.label), targets[i]) <= check_tol
-                   for i, c_ in enumerate(part.constraints))
+    def missed(ev, thickness):
+        """How far the stage's own model is from its targets this round, and
+        from what the stage keeps itself: 0 or less where it meets them all
+        within check_tol."""
+        return max([thickness * THIN_TOL, *(v - check_tol for v in buckling_over(ev)),
+                    *(over_target(c_, _value(ev, c_.response.label), targets[i]) - check_tol
+                      for i, c_ in enumerate(part.constraints))])
 
     def iterate(z, n_iters):
         """Up to ``n_iters`` steps from ``z``.  Returns the best design that
-        met the targets on the stage's model, or the last one if none did."""
+        met the targets on the stage's model, or the closest if none did."""
         change, best = np.inf, None
         for k in range(n_iters):
             # Full steps, then smaller ones: at the full step the design goes
@@ -411,8 +413,11 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                 state["f_ref"] = abs(ev.responses[obj]) or 1.0
                 state["scales"] = [reference(c_.limit, ev.responses[c_.response.label])
                                    for c_ in part.constraints]
-            if meets_targets(ev, t) and (best is None or sign * ev.responses[obj] < best[0]):
-                best = (sign * ev.responses[obj], z.copy(), len(history))
+            # The best objective of those that meet the targets, else the closest.
+            off = missed(ev, t)
+            rank = (0.0, sign * ev.responses[obj]) if off <= 0.0 else (off, 0.0)
+            if best is None or rank < best[0]:
+                best = (rank, z.copy(), len(history))
             f0 = sign * ev.responses[obj] / state["f_ref"]
             df0 = sign * grads[obj] / state["f_ref"]
             g, dg = [], []
@@ -447,7 +452,8 @@ def _refine(result: GenerationResult, backend, emit: Emitter, *, iters, voxel, s
                 return z, True, f"shape stage converged (max change {change:.4f} mm)"
         message = f"shape stage stopped after {n_iters} iterations (max change {change:.3f} mm)"
         if best is not None:
-            return best[1], False, message + f"; returning iteration {best[2]}, the best within its targets"
+            return best[1], False, message + (f"; returning iteration {best[2]}, the "
+                                              + ("closest to" if best[0][0] > 0.0 else "best within") + " its targets")
         return z, False, message
 
     def finish(z):

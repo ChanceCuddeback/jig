@@ -301,6 +301,7 @@ class GenerationResult:
     level: float = 0.5        # filtered-density level the shape was cut at
     checks: list = field(default_factory=list)   # re-analyses of the shape, per round
     chosen_round: int | None = None              # which check round's design this is
+    dropped: list = field(default_factory=list)  # optional mounts that ``generate`` left out of ``part``
     check_tol: float = 0.02
     internal: list = field(default_factory=list)  # labels of generate's own responses (not reported)
     # The shape stage (``refine``), if it ran: ``shape`` is then its spline
@@ -437,9 +438,9 @@ class GenerationResult:
                 rows.append(f"  [VIOLATED] load path: {dropped} loaded node(s) reach no support "
                             "through material")
             row = self.checks[self.chosen_round] if self.checks and self.validation is None else {}
-            if row.get("pieces", 1) > 1:
-                rows.append(f"  [VIOLATED] one piece: the shape is in {row['pieces']} pieces, each held by its own "
-                            "support" + (f" ({', '.join(row['apart'])} apart from the rest)" if "apart" in row else "")
+            if row.get("pieces", 1) > 1 or "apart" in row:
+                rows.append(f"  [VIOLATED] one piece: the shape is in {row['pieces'] + bool(row.get('loose_volume'))} "
+                            "pieces" + (f" ({', '.join(row['apart'])} apart from the rest)" if "apart" in row else "")
                             + ".  Join them (a jig.KeepIn plate, say), or leave out the interfaces that carry nothing")
             if row.get("loose_volume"):
                 rows.append(f"  LOOSE: {row['loose_volume']:.4g} mm^3 in pieces that touch no support")
@@ -489,6 +490,7 @@ class GenerationResult:
         return {"part": self.part.to_dict(), "final_responses": self.final.responses,
                 "initial_responses": self.initial.responses, "grey": self.grey, "level": self.level, "checks": self.checks,
                 "chosen_round": self.chosen_round, "internal": self.internal,
+                **({"dropped": self.dropped} if self.dropped else {}),
                 "message": self.message, "history": self.history, "seconds": self.seconds,
                 "backend": self.backend, "not_modelled": not_modelled(self.validation or self.final, self._buckling_checked()),
                 **({"stage": self.stage} if self.stage else {}),
@@ -588,12 +590,10 @@ def judge_check(constraints, ev: Evaluation, check_tol: float, errors: dict | No
     if pieces is not None:
         unsupported = max(unsupported, pieces.lost)
         extra = {"pieces": pieces.held, "loose_volume": float(sum(pieces.loose))}
-        apart = [i.name for _, held, loaded, pts in pieces.others if held or loaded
-                 for i in interfaces if (s := i.solid()) is not None and (s.evaluate(pts) < 0).any()]
-        if apart:
-            extra["apart"] = list(dict.fromkeys(apart))
+        if apart := _interfaces_apart(interfaces, pieces):
+            extra["apart"] = apart
     worst = worst_case(constraints, shape_vals, errors)
-    feasible = unsupported == 0 and extra.get("pieces", 1) <= 1 \
+    feasible = unsupported == 0 and extra.get("pieces", 1) <= 1 and "apart" not in extra \
         and keeps_buckling(least_buckling(ev), least_factor, check_tol) \
         and all(over_limit(c, worst[c.response.label]) <= check_tol for c in constraints)
     return {"check": shape_vals, "unsupported_loads": unsupported, "feasible": feasible,
@@ -687,7 +687,7 @@ def correct(part, design: Design, backend, emit: Emitter, *, again, targets, sca
                                             part.domain.voxel), announce, rows,
                 at_level if isinstance(part.objective, Minimize)
                 and isinstance(part.objective.response, (Mass, Volume)) else None,
-                trim=not stage)        # the shape stage's optimizer has done it, and keeps more than the check asks
+                trim=not stage, margin=0.03 if stage else 0.0)        # the shape stage's optimizer has done it, and keeps more than the check asks
     best = loop.run(design, check_rounds, validate_rounds)
     if best.round != len(rows) - 1:
         best.message += f"; returning the design from check round {best.round}"
@@ -873,17 +873,51 @@ def generate(part: Part, backend: "str | AnalysisBackend" = "auto", maxiter: int
     if shape_stage:
         settings["stage"] = dict(iters=shape_iters, voxel=shape_voxel, spacing=shape_spacing)
     try:
+        part, settings["dropped"] = _leave_out(part, backend, optimizer, move, settings)
         return _generate(part, backend, emit, opt, **settings)
     except BaseException as e:
         emit.fail(e)
         raise
 
 
+def _leave_out(part: Part, backend, optimizer, move, settings: dict) -> tuple[Part, list]:
+    """``part`` without the optional mounts that a generated design does not
+    reach, and their names.  A mount that nothing reaches carries nothing, but
+    its boss would stay, as the density model holds it solid.  So the density
+    stage runs ahead, unheard, until it reaches every mount that is left."""
+    names = []
+    while any(not getattr(i, "required", True) for i in part.interfaces):
+        opt = get_optimizer(optimizer, **({} if isinstance(optimizer, Optimizer) or move is None else {"move": move}))
+        ahead = _generate(part, backend, Emitter([]), opt, **{
+            **settings, "check_voxel": None, "validate": None, "stage": None})
+        ev = ahead.check(settings["check_voxel"] or 0.5 * part.domain.voxel)
+        pieces = ev.discretization.pieces()
+        apart = set() if pieces is None else set(_interfaces_apart(part.interfaces, pieces))
+        out = [i for i in part.interfaces if i.name in apart and not getattr(i, "required", True)]
+        if not out:
+            break
+        names += [i.name for i in out]
+        part = replace(part, interfaces=[i for i in part.interfaces if i not in out])
+    return part, names
+
+
+def _interfaces_apart(interfaces, pieces) -> list:
+    """The names of the interfaces whose material is on another piece than
+    the largest."""
+    return list(dict.fromkeys(
+        i.name for _, _, _, pts in pieces.others for i in interfaces
+        if (s := i.solid()) is not None and (s.evaluate(pts) < 0).any()))
+
+
 def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max, beta_every,
               tol, init,
               check_voxel, check_rounds, refine_iters, check_tol, stress_regions,
-              validate=None, validate_rounds=2, stage=None) -> GenerationResult:
+              validate=None, validate_rounds=2, stage=None, dropped=()) -> GenerationResult:
     t0 = time.time()
+    held = part.mount_constraints()
+    labels = {c.response.label for c in part.constraints}
+    if any(c.response.label not in labels for c in held):       # what every required mount must carry
+        part = replace(part, constraints=[*part.constraints, *held])
     study = part.to_study()
     probe = Discretization(study)
     radius = max(part.process.min_feature, part.process.min_thickness, 1.5 * probe.grid.h)
@@ -929,6 +963,9 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
         "constraints": constraint_data(part.constraints),
         "responses": response_catalog(study, hidden),
         "design": {"n_design": dm.n, "filter_radius": dm.radius, "internal": hidden}})
+    if dropped:
+        emit.emit("note", {"level": "warning", "text": "left out, as nothing would have reached "
+                           f"{'it' if len(dropped) == 1 else 'them'}: {', '.join(dropped)} (required=False)"})
     grid = emit.grid("analysis", disc.grid, "analysis", part.domain.symmetry,
                      {"state": np.where(dm.free, 0, np.where(dm.solid, 1, 2)).astype(np.uint8)}
                      if emit.active else None)
@@ -1045,7 +1082,7 @@ def _generate(part, backend, emit: Emitter, opt: Optimizer, *, maxiter, beta_max
     result = GenerationResult(part, design.shape, design.rho, state["initial"], design.final, dm, history,
                               design.converged, design.message, time.time() - t0, design.final.backend,
                               design.level)
-    result.checks, result.chosen_round = checks, chosen
+    result.checks, result.chosen_round, result.dropped = checks, chosen, list(dropped)
     result.check_tol = check_tol
     result.internal = hidden
     result.validation, result.validation_failure = design.validation, design.failure

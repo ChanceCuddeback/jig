@@ -207,6 +207,52 @@ class JointResponse(Response):
 
 
 @dataclass(eq=False)
+class MountShare(JointResponse):
+    """The force a mount takes, over the force it would take if all the
+    part's mounts were equally stiff (``mount_forces``): about 1 for one that
+    pulls its weight, 0 for one that nothing reaches.  With several load cases
+    it is that of the case that uses the mount most, by a smooth maximum that
+    never reads high.  ``generate`` keeps it above ``Part.mount_share``."""
+
+    unit: ClassVar[str] = ""
+    one_case: ClassVar[bool] = False
+    P: ClassVar[int] = 8
+
+    region: Region = None
+    expected: dict = field(default_factory=dict)        # load case -> N
+    name: str = "mount_share"
+    case: str = ""
+
+    def reactions(self) -> list:
+        return [ReactionForce(self.region, tuple(d), case=c) for c in self.expected for d in np.eye(3)]
+
+    def combine(self, R):
+        R, even = np.asarray(R, float).reshape(-1, 3), np.array(list(self.expected.values()), float)
+        size = np.sqrt((R ** 2).sum(1) + (1e-9 * even) ** 2)
+        x = size / even
+        top = x.max()
+        mean = ((x / top) ** self.P).mean() ** (1 / self.P)
+        by_x = (x / top) ** (self.P - 1) * mean ** (1 - self.P) / len(x)
+        return float(top * mean), ((by_x / (even * size))[:, None] * R).ravel()
+
+
+def mount_forces(at: np.ndarray, loads: list) -> dict:
+    """Load case -> the force (N) on each of the mounts ``at`` (n, 3) if they
+    were equally stiff pins: an even share of the force, and what balances its
+    moment about their centre, in proportion to the distance from it (the
+    elastic bolt group of the textbooks).  ``loads``: ``(case, force, moment,
+    point)``.  A moment that mounts in a line cannot take is left out."""
+    r = at - at.mean(0)
+    flexible = np.linalg.pinv((r ** 2).sum() * np.eye(3) - r.T @ r, rcond=1e-6) if r.any() else np.zeros((3, 3))
+    total = {}
+    for case, f, m, p in loads:
+        F, M = total.setdefault(case, [np.zeros(3), np.zeros(3)])
+        F += f
+        M += np.asarray(m, float) + np.cross(np.asarray(p, float) - at.mean(0), f)
+    return {c: np.linalg.norm(F / len(at) + np.cross(flexible @ M, r), axis=1) for c, (F, M) in total.items()}
+
+
+@dataclass(eq=False)
 class BoltStress(JointResponse):
     """A mean stress (MPa) that a bolt's tension T and shear V make:
 

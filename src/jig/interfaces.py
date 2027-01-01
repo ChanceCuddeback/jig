@@ -71,7 +71,12 @@ def _slab(center, n, letter, size2, thickness) -> G.Box:
 
 
 class Interface(Node):
-    """Base: something the part must provide or respect."""
+    """Base: something the part must provide or respect.
+
+    A mount (a fixed ``BoltHole`` or ``HeatSetInsert``) is ``required``: a
+    generated part has to reach it and let it carry ``Part.mount_share`` of
+    what it would in an even group.  With ``required=False`` ``generate`` may
+    leave it out, hole and all, where nothing reaches it."""
 
     def solid(self) -> Shape | None:
         return None
@@ -161,6 +166,7 @@ class BoltHole(Interface):
     contact: bool = False        # held by the bolt's pull on a jig.Contact, not by its face
     through: Node | None = None  # with contact: the jig.Body it is bolted to, instead of fixed ground
     nut: float = 0.0             # with through: how far behind the face the nut bears on that body, mm
+    required: bool = True        # False: generate may leave it out, where nothing reaches it
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
@@ -383,6 +389,7 @@ class HeatSetInsert(Interface):
     force: tuple | dict = (0.0, 0.0, 0.0)
     moment: tuple | dict = (0.0, 0.0, 0.0)
     about: tuple | None = None
+    required: bool = True        # False: generate may leave it out, where nothing reaches it
 
     def __post_init__(self):
         self.at = tuple(float(v) for v in self.at)
@@ -660,9 +667,15 @@ class Part(Node):
     physics: list = field(default_factory=list)      # as Study.physics
     min_buckling_factor: float = 1.0                 # as Study.min_buckling_factor
     contacts: list = field(default_factory=list)     # as Study.contacts, beside the interfaces' own
+    #: What each required mount must carry at least, over its force in a group
+    #: of equally stiff ones (``joints.MountShare``); 0 asks for nothing.
+    mount_share: float = 0.25
 
     def __post_init__(self):
         check_min_buckling_factor(self)
+        if not 0 <= self.mount_share < 1:
+            raise ModelError(f"Part {self.name!r}: mount_share is a fraction of an even share, 0 to 1, "
+                             f"not {self.mount_share!r}")
         self._check_build()
         self._check_preloads()
 
@@ -695,6 +708,33 @@ class Part(Node):
         return [s for i in self.interfaces if (s := i.void()) is not None] + [
             c.obstacle for c in self.all_contacts()
             if c.of is None and c.obstacle.evaluate(x).min() < -1e-6 * np.ptp([lo, hi], 0).max()]
+
+    def mounts(self) -> list:
+        """The interfaces that hold the part by a face or a thread.  A bolt
+        that holds it by its pull on a ``Contact`` is none: what it carries is
+        mostly its own preload."""
+        return [i for i in self.interfaces if isinstance(i, (BoltHole, HeatSetInsert)) and i.fixed
+                and not getattr(i, "contact", False)]
+
+    def mount_constraints(self) -> list:
+        """``MountShare(...) >= mount_share`` of every required mount, if there
+        are two or more to share the load (theory manual §9.1)."""
+        from .joints import MountShare, mount_forces
+        mounts = self.mounts()
+        if len(mounts) < 2 or not self.mount_share:
+            return []
+        loads = [(ld.case, ld.total if hasattr(ld, "total") else ld.force, getattr(ld, "moment", (0.0, 0.0, 0.0)),
+                  getattr(ld, "point", i.at)) for i in self.interfaces if hasattr(i, "at") for ld in i.loads()]
+        even = mount_forces(np.array([m.at for m in mounts]), loads)
+        most = max((e.max() for e in even.values()), default=0.0)
+        out = []
+        for k, m in enumerate(mounts):
+            # A case that would hardly load it says nothing of it.
+            mine = {c: float(e[k]) for c, e in even.items() if e[k] > 0.1 * most}
+            if m.required and mine:
+                where = Region(m.name, G.union(*[s.region.selector for s in m.supports()]))
+                out.append(MountShare(where, mine, name=f"share[{m.name}]") >= self.mount_share)
+        return out
 
     def all_contacts(self) -> list:
         return [c for i in self.interfaces for c in i.contacts()] + list(self.contacts)

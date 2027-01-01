@@ -84,6 +84,9 @@ class Loop:
     at_level: Callable[[Design, float], Design] | None = None
     #: Whether a design that meets its limits is thinned down to them.
     trim: bool = True
+    #: How far inside a violated limit a voxel round aims, a fraction of it:
+    #: an optimizer whose model is the check's own ends on its target, or a hair over.
+    margin: float = 0.0
 
     def run(self, design: Design, check_rounds: int, validate_rounds: int) -> Design:
         design = self._voxel_rounds(design, check_rounds)
@@ -97,7 +100,8 @@ class Loop:
             self.targets[:] = row["targets"]        # those the best design was made with
             # A loosened target can undo what a tightened one mends: one or the other.
             moved = retarget(self.constraints, row["model"], self._judged(row), self.targets,
-                             self.check_tol, self.scales, loosen=self._meets(best))
+                             self.check_tol, self.scales, loosen=self._meets(best),
+                             inside=[self.margin] * len(self.constraints))
             if not moved:
                 break
             self.targets[:] = [a + step * (b - a) for a, b in zip(row["targets"], self.targets)]

@@ -510,11 +510,16 @@ def _contact(an, r):
 def _joint(an, r):
     """A function of reactions (theory §9.1): its partials are those of one
     reaction, weighted by the function's derivatives."""
-    c = an.discretization.response_cases(r)[0]
-    residual, partials = _support_forces(an, c)
-    ls = np.stack([_reaction_vector(an, q) for q in r.reactions()])
-    value, weights = r.combine(ls @ residual)
-    return value, partials(weights @ ls), None
+    reactions = r.reactions()
+    of = np.array([an.discretization.response_cases(q)[0] for q in reactions])
+    ls = np.stack([_reaction_vector(an, q) for q in reactions])
+    forces = {c: _support_forces(an, c) for c in np.unique(of)}
+    value, weights = r.combine(np.array([l @ forces[c][0] for l, c in zip(ls, of)]))
+    total = {}
+    for c, (_, partials) in forces.items():
+        for k, g in partials(weights[of == c] @ ls[of == c]).items():
+            total[k] = total[k] + g if k in total else g
+    return value, total, None
 
 
 @NumpyBackend.implements(MaxVonMises)
