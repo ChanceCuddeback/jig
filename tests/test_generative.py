@@ -336,7 +336,8 @@ def test_stress_constrained_generation_holds_on_the_shape():
     part.objective = jig.Minimize(jig.Volume())
     limit = 60.0
     part.constraints = [jig.MaxVonMises(ignore_near_bcs=2.5) <= limit]
-    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False, validate=False)
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, shape_stage=False, verbose=False,
+                       validate=False)
     assert res.checks and res.checks[res.chosen_round]["feasible"]
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < res.initial.responses["volume"]
@@ -360,7 +361,8 @@ def test_failure_index_constrained_generation_of_a_print_holds_on_the_shape():
     part.objective = jig.Minimize(jig.Volume())
     limit = 0.6
     part.constraints = [jig.MaxFailureIndex(ignore_near_bcs=2.5) <= limit]
-    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, verbose=False, validate=False)
+    res = jig.generate(part, maxiter=150, beta_every=25, check_voxel=1.25, shape_stage=False, verbose=False,
+                       validate=False)
     assert res.checks and res.checks[res.chosen_round]["feasible"]
     assert res.checked["max_failure_index"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < res.initial.responses["volume"]
@@ -380,7 +382,7 @@ def test_stress_constrained_generation_saves_material_when_resolved():
     limit = 60.0
     part.constraints = [jig.MaxVonMises(ignore_near_bcs=1.25) <= limit]
     res = jig.generate(part, maxiter=100, beta_every=20, check_voxel=0.833,
-                      check_rounds=2, verbose=False, validate=False)
+                      check_rounds=2, shape_stage=False, verbose=False, validate=False)
     assert res.checked["max_von_mises"] <= limit * (1 + res.check_tol)
     assert res.final.responses["volume"] < 0.85 * res.initial.responses["volume"]
 

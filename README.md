@@ -82,7 +82,7 @@ uv run examples/bracket_generative/bracket_generative.py --quick # generative, 5
 uv run examples/bracket_generative/bracket_generative.py         # generative, 2.5 mm grid, checked at 1 mm, about 12 min (PARDISO)
 uv run examples/motor_mount/motor_mount.py                       # four load cases, 3.3 mm grid, checked at 2 mm, about 29 min (PARDISO)
 uv run jig-run examples/bracket_generative/bracket_generative.py --voxel 5 --view   # run any part, watch it (below)
-uv run pytest                                                    # 947 tests (one opens a window: skipped by default)
+uv run pytest                                                    # 960 tests (one opens a window: skipped by default)
 uv run pytest -n 2 --dist loadfile                               # ... on two processes: about 6 min on 2 cores, 3 GB of memory
 uv run scripts/test_report.py                                    # the same, plus a report (below)
 ```
@@ -335,7 +335,20 @@ result = jig.generate(part, check_voxel=2.5)      # stage on the check's grid, 3
 smooth = jig.refine(result, check_voxel=1.0)      # or refine a finished result
 ```
 
-@@TABLE@@
+Least mass, density voxel 5 mm, check and stage 2.5 mm, the design then read on the
+body-fitted mesh:
+
+| Part | Density stage | With the shape stage | Its buckling factor |
+|---|---|---|---|
+| PLA bracket, glued to the wall, 1 mm sag | 35.6 g | 29.1 g | 3.5 |
+| The same, bolts and wall contact | 42.4 g | 29.8 g | 3.4 |
+| PLA bracket, clamped, 1 mm sag | 39.9 g | 26.4 g | 2.3 |
+| The same, limited by stress | 56.6 g | 35.2 g | 3.6 |
+| ALSI10MG bracket, 3 kN | 159 g | 88 g | 5.3 |
+| The same, limited by stress | 180 g | 120 g | 8.5 |
+
+All of these meet their limits there within `check_tol` (2%). The stage takes one to
+two minutes of each run on two cores.
 
 It keeps the material that carries an interface, and a buckling factor of
 `min_buckling_factor`, or of 3 where the part asks for no more than 1 (less if it
